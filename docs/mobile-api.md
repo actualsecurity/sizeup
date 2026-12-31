@@ -3133,9 +3133,18 @@ hour at most).
 firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
+**The phone's checks (#1680).** `PUT /api/v1/me/area/checks` takes what the app's checks found, several at once (when,
+what woke it, which firehouse or in the area or outside or not known, what came of telling the hub, the app's version,
+what location or background refresh it lacks, a pause or resume). Never a position. Sent while sharing is on or paused,
+from the phone that reports; at most 20 a request. Kept 7 days, at most 500 a person, in their own table in
+`hub.sqlite`, and deleted when sharing is turned off or the person is deactivated. App admins read them
+(`GET /api/cad/area/checks?person=<id>`), in their activity. It decides nothing: no duty, area or manning reads it. A
+phone that cannot send drops the batch.
+
 **Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival and the firehouse kept beside a duty by hand
 that says none (10.6), is only in the area's overwritten object
-(10.4), as it is now. Nothing of it is in `hub.sqlite`: there is no history of when anyone came or went. Duty set by
+(10.4), as it is now. Nothing of it is in `hub.sqlite`: apart from the phone's checks above (7 days, for admins), there is no history of when
+anyone came or went. Duty set by
 hand is kept 1 year as before. **What others see** of an automatic duty: that the person is on duty and where, with
 `until` null; when it ends is told to that person only (`mine`).
 

@@ -46,6 +46,8 @@ GET  /api/cad/places?q=287 eb mm 10&near=lat,lon&iid=&limit=
 GET  /api/cad/places/map                  the maps' Common places layer: the department's located place names as
                                           GeoJSON, one point per spot (a site at its primary, all its addresses);
                                           ETag (304), the state's places_rev moves with them; read only: viewers too
+GET  /api/cad/area/checks?person=<id>     only with `area` on: that person's phone's automatic duty checks (#1680), newest
+                                          first; admins only (ADMIN_READS), in their activity
 GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
                                           {duty: [{name, callsign, place, since, until}], area: [{name, callsign}],
                                           calls: {<id>: {counts, items: [{name, callsign, status, to, eta_at, at,
@@ -620,6 +622,7 @@ ADMIN_READS = {
     "/api/cad/intel": "the radio pre-alert rules are in Settings > Platform > Alerts > Intel",   # #411: rule phrases
     "/api/cad/intel/export.csv": "the intel export is for admins",           # notes, names, transcripts at once
     "/api/cad/intel/export.jsonl": "the intel export is for admins",
+    "/api/cad/area/checks": "a phone's automatic duty checks are for admins (Settings > Users)",     # #1680
 }
 
 # Who may POST what (enforced only with a verified sign-in, see above): "read" = anyone signed in (a POST that changes
@@ -1517,6 +1520,19 @@ class CadApi:
         body = json.dumps(out, separators=(",", ":"), sort_keys=True).encode()
         return 200, body, JSON, {"ETag": f'"{hashlib.sha256(body).hexdigest()[:16]}"', "Cache-Control": "private, no-cache"}
 
+    def _area_checks(self, service, query: str, who) -> tuple:
+        """GET /api/cad/area/checks?person=<id>: that person's phone's automatic duty checks, newest first (ADMIN_READS
+        has checked who asks); in the reader's activity."""
+        person = (parse_qs(query).get("person") or [""])[0]
+        if not re.fullmatch(r"\d{1,12}", person, re.ASCII):
+            return _json(400, {"error": "person: an id"})
+        checks = service.checks.of(person)
+        if who is not None and who.email:
+            self.cad.activity.record(who.email, "search", "GET /api/cad/area/checks",
+                                     f"Automatic duty checks of person {person}: {len(checks)}")
+        body = json.dumps({"person": person, "checks": checks}, separators=(",", ":")).encode()
+        return 200, body, JSON, {"Cache-Control": "no-store"}
+
     def _notify(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/notify: Settings > Platform > Alerts > Pushes, admins only (ADMIN_READS: a topic's name is its
         only secret)."""
@@ -1731,6 +1747,8 @@ class CadApi:
                 return self._notify(who)
             if path == "/api/cad/responders" and getattr(getattr(self.cad, "responders", None), "consoled", False):
                 return self._responders(self.cad.responders, query, who)
+            if path == "/api/cad/area/checks" and getattr(getattr(self.cad, "responders", None), "shows_area", bool)():
+                return self._area_checks(self.cad.responders, query, who)
             if path == "/api/cad/rigs/people" and getattr(self.cad, "follow", None) is not None:
                 return self._rig_people(self.cad.follow, who)
             if path == "/api/cad/whoami":

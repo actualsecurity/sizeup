@@ -160,6 +160,7 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/area", responding.get_area, "device", "area", "read"),
     Route("PUT", "/api/v1/me/area/sharing", responding.put_area_sharing, "device", "area", "read"),
     Route("PUT", "/api/v1/me/area", responding.put_area, "device", "area", "read"),
+    Route("PUT", "/api/v1/me/area/checks", responding.put_area_checks, "device", "area", "read"),
     # profiles (#1273): one's own, and the company is all that is written
     Route("GET", "/api/v1/me/profile", profiles.get_profile, "device", "profiles", "read"),
     Route("PUT", "/api/v1/me/profile", profiles.put_profile, "device", "profiles", "read"),

@@ -1,0 +1,5 @@
+type: object
+required: [stored, server_time]
+properties:
+  stored: {type: integer, minimum: 0}
+  server_time: {type: number}

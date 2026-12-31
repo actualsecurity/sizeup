@@ -1,0 +1,74 @@
+put:
+  operationId: putMyAreaChecks
+  summary: Send what the phone's automatic duty checks found
+  description: >
+    For finding out why automatic duty did not work: the checks since the last send, also those made without signal. It
+    decides nothing (no duty, area or manning) and `PUT /me/area` never depends on it. Never a position: any field the
+    schema does not name is refused. Sent while sharing is on, or paused by the app itself. Kept 7 days, at most 500 a
+    person, read by app admins only; deleted when sharing is turned off or the person is deactivated. The same `id` from
+    the same phone replaces what was sent before. On any failure (an older hub: 404) the phone drops the batch.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/AreaChecksWrite.yaml
+        example:
+          $ref: ../examples/AreaChecksWrite.yaml
+  responses:
+    "200":
+      description: How many were kept (one found over 7 days ago is not).
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/AreaChecksResult.yaml
+          example:
+            $ref: ../examples/AreaChecksResult.yaml
+    "400":
+      description: "A body that is not the schema's, or breaks a rule in it (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "Sharing is off (area_off), or another of the person's phones reports (other_device)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy or unavailable."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

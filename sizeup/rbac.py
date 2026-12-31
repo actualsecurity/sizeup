@@ -159,6 +159,7 @@ READ_TIER = {
     "/api/cad/hydrants.csv": "app",
     "/api/cad/stt/corrections": "app",
     "/api/cad/stt/corrections.jsonl": "app",
+    "/api/cad/area/checks": "app",             # a person's phone's automatic duty checks (#1680)
     "/api/cad/adapter-password": "platform",   # the station adapter's credentials
     "/api/cad/stations": "platform",           # the station link's tokens
     "/api/cad/stt-workers": "platform",        # the GPU workers' tokens
