@@ -206,7 +206,8 @@ def put_sharing(ctx, reads, rigs):
             rigs.choose_phone(ctx.principal.email, ctx.principal.device)
         except rigs.Refused:
             pass
-    return 200, {"rig_sharing": follow.sharing_of(person, ctx.principal.device),
+    said = follow.sharing_of(person, ctx.principal.device)
+    return 200, {"rig_sharing": said, **({"version": follow.wording(person, ctx.principal.device)} if said == "on" else {}),
                  "my_rig": my_rig(reads, ctx.principal), "server_time": reads.clock()}
 
 

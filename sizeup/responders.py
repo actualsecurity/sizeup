@@ -110,12 +110,16 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS responder_rig_sharing (person TEXT NOT NULL, device TEXT NOT NULL, sharing TEXT NOT "
     "NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
     # which wording each phone's latest yes was to (#1503); a yes from before this has no row and is the first
+    # (acted_at: the yes it came with; a later yes from a hub that didn't know wordings doesn't inherit it)
     "CREATE TABLE IF NOT EXISTS responder_share_wording (person TEXT NOT NULL, device TEXT NOT NULL, version INTEGER NOT "
-    "NULL, PRIMARY KEY (person, device))",
-    # a phone whose rig left without its person, who is shown in their own car (#1503): ids, a firehouse, the time of
-    # their "to the station"; never a place
+    "NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
+    # a phone whose rig left without its person, who is shown in their own car (#1503): ids, a firehouse, times and
+    # how far it has been from the call and a firehouse; never a place. since: their "to the station"; heard: their
+    # newest answer by hand then; state: behind, or in_rig once they said they are in it after all; was: the mark it
+    # ended
     "CREATE TABLE IF NOT EXISTS responder_behind (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
-    "incident INTEGER NOT NULL, place TEXT NOT NULL, since REAL NOT NULL, PRIMARY KEY (person, device))",
+    "incident INTEGER NOT NULL, place TEXT NOT NULL, since REAL NOT NULL, heard REAL NOT NULL, state TEXT NOT NULL, "
+    "seen TEXT NOT NULL, was TEXT NOT NULL, PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow (person TEXT NOT NULL, device TEXT NOT NULL, doc TEXT NOT NULL, "
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "

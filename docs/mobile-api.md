@@ -1951,7 +1951,9 @@ With `driver_lists`, a tie of a rig is moved once into that person's driver list
 have it; in the activity log) and removed; tying a rig in Settings adds it to the list instead. Only chiefs' own cars
 keep a tie. "To station" naming no rig then stands, for the phone's place, for the person's own unit (10.5) if they
 drive it and it is kept at the firehouse they are going to; otherwise the pick decides. The phone is the one that
-answered, with its own yes. What this section says of a tied person of a rig is for a hub without `driver_lists`.
+answered, with its own yes. Somebody who would show no unit without the tie (10.5) has it set as theirs in the move,
+in the activity log too. Switching `driver_lists` off afterwards brings no tie back: the log says what each was.
+What this section says of a tied person of a rig is for a hub without `driver_lists`.
 
 #### The rig leaves without somebody (#1503)
 
@@ -1963,12 +1965,16 @@ with anything saying it may be in the rig is never counted.
 - They are then in their own car: `my_rig.left_behind` ("E99 has left": "To scene", "Another rig", "Stand by at the
   firehouse" are the answers as they are), and `left_behind` on their row among the people. Their place stands for no
   rig, never enters `Cad.positions`, moves no status, recommendation or time, and no track is made.
-- It ends with: not coming, the call closed, arrived at the scene or within 150 m of it, "Not in the rig", sharing taken
-  back, another rig picked, or 60 minutes after their "to the station".
+- It ends with: not coming, the call closed, "arrived", within 150 m of the call, a firehouse reached after leaving one
+  (standing at the first shows no place anyway), much further (800 m) from the call and from every firehouse than they
+  have been, "Not in the rig", sharing taken back, any newer answer or pick of their own (a bare "To scene" on this call
+  excepted: that is what they are shown doing), or 60 minutes after their "to the station". "I'm in the rig" takes it
+  back: they stand as before. A call split off with the rig (#1686) takes them with it.
 - **The wording of the yes.** `PUT /api/v1/me/rig/sharing` takes optional `version`: left out 1, the wording from
   before, which every stored yes is; 2 says they may be shown after their rig has left, and that routes and the crew
   list may be kept (#1643, #1669). Only a yes with 2 is shown away from the firehouse. An older hub answers 400 to
-  `version`: send without it then.
+  `version`: send without it then. The hub says which it holds: `version` in the
+  answer, `rig_sharing_version` in the snapshot.
 
 #### A tied person on their way, in their own car
 

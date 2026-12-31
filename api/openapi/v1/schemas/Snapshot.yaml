@@ -25,6 +25,11 @@ properties:
     oneOf:
       - $ref: ./MyRig.yaml
       - type: "null"
+  rig_sharing_version:
+    type: integer
+    description: >
+      With `rig_sharing` on: the wording the hub holds for this phone's yes (RigSharingWrite). Under 2, the app asks
+      again with the new wording.
   rig_sharing:
     type: string
     enum: [unasked, "on", "off"]

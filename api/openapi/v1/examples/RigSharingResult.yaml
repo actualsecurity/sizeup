@@ -1,4 +1,5 @@
 rig_sharing: "on"
+version: 2
 my_rig:
   unit_id: "3"
   name: E99

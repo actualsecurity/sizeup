@@ -16,6 +16,7 @@ from sizeup.cad import rigs as rig
 from sizeup.manning import Manning
 from sizeup.cad.store import CadError, OosLocked, app_only, assumed
 from sizeup.cloud.hubstore import MonitorDb
+from sizeup.follow import Follow
 from tests.test_api_v1_rigs import fits
 from tests.test_chief_cars import CAR, PB, Hub as Cars, Watched, a_call, going
 from tests.test_follow import AVA, BEN, P1, P2, Api, Hub, call
@@ -1429,3 +1430,127 @@ def test_the_rig_left_without_them_and_they_are_shown_only_to_the_new_wording(tm
     assert hub.cad.positions().get("E60") is None                       # never the rig's place
     hub.f.consent(hub.cy, PC, False)
     assert not (hub.f.my_rig(hub.cy, PC) or {}).get("left_behind")
+
+
+def behind(hub, inc, who=None, phone=PC, version=2, north=0.0):
+    """Their "to the station" for E60, the rig out without them, long enough ago."""
+    who = who or hub.cy
+    hub.f.consent(who, phone, True, version)
+    hub.answer(inc, to="station", unit="E60", who=who, phone=phone)
+    hub.near_call(who, phone, north=north)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "call": inc["id"]})
+    hub.near_call(who, phone, north=north)
+    hub.clock.t += rig.FOLLOW_ASK_S
+    hub.near_call(who, phone, north=north)
+    return hub.f.my_rig(who, phone)
+
+
+def is_behind(hub, who=None, phone=PC):
+    return bool((hub.f.my_rig(who or hub.cy, phone) or {}).get("left_behind"))
+
+
+def test_a_firehouse_reached_after_leaving_one_ends_it(tmp_path):
+    hub = All(tmp_path)
+    assert behind(hub, empty(hub))["left_behind"] is True
+    hub.near_call(north=600.0)
+    assert is_behind(hub)
+    hub.clock.t += 60
+    hub.near_call(north=0.0)
+    assert not is_behind(hub) and hub.f.people() == []
+
+
+@pytest.mark.parametrize("status,to,unit", [("arrived", "station", None), ("responding", "station", "E60"),
+                                            ("responding", "scene", "E60"), ("not_coming", None, None)])
+def test_any_newer_answer_of_their_own_ends_it(tmp_path, status, to, unit):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    assert behind(hub, inc)["left_behind"] is True
+    hub.clock.t += 5
+    hub.answer(inc, to=to, unit=unit, who=hub.cy, phone=PC, status=status)
+    assert not is_behind(hub)
+
+
+def test_a_split_call_takes_the_left_behind_with_the_rig(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    assert behind(hub, inc)["left_behind"] is True
+    new = other(hub)
+    hub.clock.t += 5
+    e60 = str(uid(hub.cad, "E60"))
+    hub.r.hub_answer(hub.cy, new["id"], {"id": e60, "name": "E60"})         # as a split writes it (#1686)
+    hub.r.hub_leave(hub.cy, inc["id"], e60, arrived=False)
+    mine = hub.f.my_rig(hub.cy, PC)
+    assert mine["left_behind"] is True and mine["incident_id"] == str(new["id"])
+    hub.clock.t += 5
+    hub.answer(new, to="station", who=hub.cy, phone=PC, status="not_coming")
+    assert not is_behind(hub)
+
+
+def test_in_the_rig_after_all_takes_it_back(tmp_path):
+    hub = All(tmp_path)
+    assert behind(hub, empty(hub))["left_behind"] is True
+    hub.f.say(hub.cy, PC, True)
+    assert not is_behind(hub) and hub.f.my_rig(hub.cy, PC)["unit_id"] == str(uid(hub.cad, "E60"))
+    hub.clock.t += rig.FOLLOW_ASK_S
+    hub.near_call(north=0.0)
+    assert not is_behind(hub)
+
+
+def test_not_in_the_rig_while_left_behind(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    assert behind(hub, inc)["left_behind"] is True
+    hub.f.say(hub.cy, PC, False)
+    assert not is_behind(hub)
+    assert hub.f.not_in(hub.cy, uid(hub.cad, "E60"), inc["id"])
+
+
+def test_two_people_left_behind_each_have_their_own_end(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    both = ((hub.cy, PC), (hub.dee, PD))
+    for who, phone in both:
+        hub.f.consent(who, phone, True, 2)
+        hub.answer(inc, to="station", unit="E60", who=who, phone=phone)
+        hub.near_call(who, phone, north=0.0)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "call": inc["id"]})
+    for pause in (0, rig.FOLLOW_ASK_S):
+        hub.clock.t += pause
+        for who, phone in both:
+            hub.near_call(who, phone, north=0.0)
+    assert is_behind(hub) and is_behind(hub, hub.dee, PD)
+    hub.f.say(hub.cy, PC, False)
+    assert not is_behind(hub) and is_behind(hub, hub.dee, PD)
+
+
+def test_a_swapped_rig_leaves_them_as_they_were_left(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    assert behind(hub, inc)["left_behind"] is True
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.eta.quarters_status, "call": inc["id"]})
+    hub.cad.store.assign(inc["id"], [uid(hub.cad, "L31")], "x")
+    assert hub.f.my_rig(hub.cy, PC)["name"] == "E60" and is_behind(hub)
+    assert hub.cad.positions().get("L31") is None
+
+
+def test_left_behind_is_kept_across_a_handover_and_places_are_not(tmp_path):
+    hub = All(tmp_path)
+    assert behind(hub, empty(hub))["left_behind"] is True
+    other_hub = Follow(hub.r, hub.cad)
+    assert other_hub.my_rig(hub.cy, PC)["left_behind"] is True and other_hub.people() == []
+
+
+def test_the_first_wording_is_never_listed_left_behind_without_a_fix(tmp_path):
+    hub = All(tmp_path)
+    assert behind(hub, empty(hub), version=1)["share"] is False
+    assert hub.f.people() == []
+
+
+def test_a_later_yes_from_a_hub_without_wordings_is_the_first_wording(tmp_path):
+    hub = All(tmp_path)
+    hub.f.consent(hub.cy, PC, True, 2)
+    assert hub.f.wording(hub.cy, PC) == 2
+    with hub.mdb._lock:                                  # (as that hub would write a no and then a yes)
+        hub.mdb.db.execute("UPDATE responder_rig_sharing SET acted_at = acted_at + 100 WHERE person = ?", (hub.cy,))
+        hub.mdb.db.commit()
+    assert hub.f.wording(hub.cy, PC) == 1

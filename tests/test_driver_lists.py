@@ -529,3 +529,18 @@ def test_tying_a_rig_puts_it_on_the_list_instead(on):
                                                 "operator": "Casey"})
     assert out["rig_location"]["ties"] == {} and out["driver_lists"]["lists"][str(on.hub.id["val"])] == ["E91"]
     assert "X2999" in out["rig_location"]["cars"] and "E91" not in out["rig_location"]["cars"]
+
+
+def test_a_tied_person_with_nothing_else_keeps_their_shown_unit(on):
+    tie(on, "val", "E91")
+    on.cad.settings.move_rig_ties()
+    row = on.cad.store.one("SELECT primary_unit FROM operators WHERE id = ?", (on.hub.id["val"],))
+    assert row["primary_unit"] == "E91"
+    assert profiles.primary_units(on.cad.store, [])[int(on.hub.id["val"])] == "E91"
+
+
+def test_chiefs_cars_alone_are_looked_at_once(on, monkeypatch):
+    tie(on, "jordan", "X2999")
+    on.cad.settings.move_rig_ties()
+    monkeypatch.setattr(on.cad.settings, "drivers_page", lambda *a: pytest.fail("read again"))
+    on.cad.settings.move_rig_ties()

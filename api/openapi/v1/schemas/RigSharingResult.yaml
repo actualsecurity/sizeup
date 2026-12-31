@@ -5,6 +5,9 @@ properties:
     type: [string, "null"]
     enum: [unasked, "on", "off", null]
     description: "As the snapshot's, after the tap; null for a person who is not asked."
+  version:
+    type: integer
+    description: "The wording the hub holds for this phone's yes (RigSharingWrite). Left out unless rig_sharing is on."
   my_rig:
     description: "As the snapshot's, after the tap."
     oneOf:

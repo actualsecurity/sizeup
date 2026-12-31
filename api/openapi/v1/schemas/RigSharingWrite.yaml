@@ -14,4 +14,4 @@ properties:
     description: >
       Which wording the person was shown when they said yes (#1503). Left out: 1, the wording from before, which every
       yes already stored is. 2: the wording that also says they may be shown after their rig has left without them, and
-      that routes and the crew list may be kept (docs/mobile-api.md section 6.2). An older hub refuses this field.
+      that routes and the crew list may be kept (docs/mobile-api.md section 6.2). A hub from before refuses this field.

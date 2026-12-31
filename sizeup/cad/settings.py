@@ -5050,33 +5050,48 @@ class Editor:
                     self.store.rev += 1
         return {"ok": True}
 
+    _ties_looked: tuple = ()
+
     def move_rig_ties(self) -> None:
         """With `driver_lists` (#1503): each tie of a rig becomes an entry on that person's driver list, where the list
         doesn't have it yet, and the tie goes. A chief's own car stays tied, as does a tie to a unit no list can hold.
         Safe to run at any time: once moved there is nothing left to move. Written to the activity log."""
         if not (self.cad.driver_lists and self.cad.may_write()):
             return
-        tied = self.store.q("SELECT id FROM operators WHERE rig_unit != ''")
-        if not tied:
+        # one cheap read, and nothing more while the ties are those already looked at (chiefs' cars stay tied for good)
+        tied = tuple((r["id"], r["rig_unit"]) for r in
+                     self.store.q("SELECT id, rig_unit FROM operators WHERE rig_unit != '' ORDER BY id"))
+        if not tied or tied == self._ties_looked:
             return
         rigs = set(self.drivers_page()["units"])
         moved = []
-        with self._profiles_lock:
-            now = self.store.clock()
-            with self.store.tx() as db:
-                for r in db.execute("SELECT id, name, rigs, rig_unit FROM operators WHERE rig_unit != ''").fetchall():
-                    unit = r["rig_unit"]
-                    if unit not in rigs:
-                        continue
-                    have = driverlists.codes(r["rigs"])
-                    if unit not in have:
-                        self._set_rigs(db, r["id"], r["name"], have, [*have, unit], now, TIES_MOVED)
-                    db.execute("UPDATE operators SET rig_unit = '', rig_phone = '', rig_out = '', updated_at = ? "
-                               "WHERE id = ?", (now, r["id"]))
-                    self._audit(db, now, TIES_MOVED, "users", f"{r['name']} (rig location)", unit, None)
-                    moved.append(r["id"])
-                if moved:
-                    self.store.rev += 1
+        if any(unit in rigs for _, unit in tied):
+            companies = self.profile_lists()["companies"] if self.cad.profiles else []
+            with self._profiles_lock:
+                now = self.store.clock()
+                # who would show no unit once the tie is gone (profiles.primary_units() falls back to it)
+                rows = [dict(r) for r in self.store.q("SELECT id, company, primary_unit, rig_unit FROM operators WHERE "
+                                                      "rig_unit != ''")]
+                others = profiles.primary_units(self.store, companies, [{**r, "rig_unit": ""} for r in rows])
+                with self.store.tx() as db:
+                    for r in db.execute("SELECT id, name, rigs, rig_unit, primary_unit FROM operators WHERE rig_unit "
+                                        "!= ''").fetchall():
+                        unit = r["rig_unit"]
+                        if unit not in rigs:
+                            continue
+                        have = driverlists.codes(r["rigs"])
+                        if unit not in have:
+                            self._set_rigs(db, r["id"], r["name"], have, [*have, unit], now, TIES_MOVED)
+                        db.execute("UPDATE operators SET rig_unit = '', rig_phone = '', rig_out = '', updated_at = ? "
+                                   "WHERE id = ?", (now, r["id"]))
+                        self._audit(db, now, TIES_MOVED, "users", f"{r['name']} (rig location)", unit, None)
+                        if r["id"] not in others and not r["primary_unit"]:
+                            db.execute("UPDATE operators SET primary_unit = ? WHERE id = ?", (unit, r["id"]))
+                            self._audit(db, now, TIES_MOVED, "users", f"{r['name']} (primary unit)", None, unit)
+                        moved.append(r["id"])
+                    if moved:
+                        self.store.rev += 1
+        self._ties_looked = tuple(t for t in tied if t[0] not in moved)
         for oid in moved:
             try:
                 self.on_tie_change(oid)
