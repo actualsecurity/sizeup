@@ -30,7 +30,7 @@ properties:
     type: boolean
     description: >
       A mayday heard by one speech model with no second one agreeing (#1664): show it as not confirmed, and as critical
-      as any mayday. Left out once it is confirmed, otherwise, and by an older hub. It may be confirmed later with no
+      as any mayday. Left out once it is confirmed or a person has given the all clear, otherwise, and by an older hub. It may be confirmed later with no
       second alert, or be ended, with the reason in `clear_by`.
   rev:
     $ref: ./Rev.yaml

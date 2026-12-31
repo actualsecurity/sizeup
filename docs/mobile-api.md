@@ -2648,7 +2648,7 @@ words nor the push payload changes, and the lock screen card is not asked to mar
 (`schemas/Alarm.yaml`) while only one speech model heard a mayday; the field is left out otherwise. The API sends what
 the row says, so the work that sets it (#1672 for units, #1676 for alarms) has to put it on the rows the API reads, not
 only on the console's decorated copies. The app shows "not confirmed" and never styles such a status as a firm one; a
-mayday stays as critical as any. An alarm the hub ends itself has its reason in `clear_by`.
+mayday stays as critical as any. An alarm the hub ends itself has its reason in `clear_by` and keeps the mark; a person's all clear drops it.
 
 **Who is dispatching (#1398).** The snapshot has an optional `dispatching` (`schemas/Dispatching.yaml`), behind the
 `[mobile]` feature `dispatching`, off by default: the department-wide mode of

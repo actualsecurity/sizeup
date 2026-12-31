@@ -429,6 +429,10 @@ def unit(u: dict, lists) -> dict:
             **({"status_role": lists.role(u["status"])} if lists.name_if_any("unit_statuses", u.get("status")) else {})}
 
 
+# clear_by on a mayday the hub ended itself: a new transcript took the word from it (#1664; alarms.WORD_GONE).
+ENDED_BY_HUB = "new transcript: no mayday"
+
+
 def alarm(a: dict, state: str) -> dict:
     """An emergency alarm or notice (no rev yet). `who` is the label the console shows (never a separate radio ID).
     state: open | notice | recent."""
@@ -441,4 +445,6 @@ def alarm(a: dict, state: str) -> dict:
             "incident_id": sid(a.get("incident_id")), "incident_number": a.get("incident_number"),
             "has_clip": bool(a.get("has_clip")), "quiet": bool(a.get("quiet")),
             "ack_by": name_of(a.get("ack_by")), "ack_at": a.get("ack_at"),
-            "clear_by": name_of(a.get("clear_by")), "clear_at": a.get("clear_at"), **_unconfirmed(a)}
+            "clear_by": name_of(a.get("clear_by")), "clear_at": a.get("clear_at"),
+            # (an all clear a person gave settles it: only the hub's own ending keeps the mark)
+            **(_unconfirmed(a) if not a.get("clear_at") or a.get("clear_by") == ENDED_BY_HUB else {})}
