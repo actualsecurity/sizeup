@@ -111,6 +111,9 @@ The hub looks at them at start and every 5 minutes (a conditional GET: an unchan
 - A change is used once a read a minute later finds the same files, so an upload of all five is used together.
 - A file deleted takes its list away (and its AWS vocabularies).
 - A file that can't be read (S3 error, not UTF-8) keeps what was read before, and the hub's log says why.
+- Lines with an alarm word are never used (#1693, `sizeup/stt_alarmwords.py`): the alarm phrases (built-in, and Settings'
+  own), one of ours in trouble in other words ("members trapped"), a declared emergency. Left out before anything is
+  built from the list: whisper's prompt, the context lists, the station's copy, the AWS vocabularies, the correction.
 - No terms are ever logged, and no AWS error text (it can quote a phrase): only counts, versions and error codes.
 
 All-in-one (dev) reads them from a folder instead: `[stt] terms_dir`, holding `<name>.txt` or `terms/<name>.txt`.

@@ -108,7 +108,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
-from sizeup import channels, sourcekeys, stt_quality, stt_terms, tiers
+from sizeup import channels, sourcekeys, stt_alarmwords, stt_quality, stt_terms, tiers
 from sizeup import tz, updatenotice
 from sizeup import app as app_mod
 from sizeup.cad import alarms, proof
@@ -2896,8 +2896,11 @@ class HubApp(SecondReading, App):
                                                                self._hub_time(getattr(item, "end", None))),
                                               atc.telephony_words())
             ts = self._terms_for_item(item)
-            terms = stt_terms.prompt_terms(ts.terms)[:sttmodels.CONTEXT_MAX] if ts is not None and ts.terms else []
-            job.context = sttmodels.context_list(names, calls, planes, terms)
+            kws = stt_alarmwords.of_app(self)          # (#1693: nothing that raises an alarm, from any of the four)
+            names, calls, planes = (stt_alarmwords.clean_list(x, kws) for x in (names, calls, planes))
+            terms = stt_alarmwords.clean_list(stt_terms.prompt_terms(ts.terms), kws, sttmodels.CONTEXT_MAX) \
+                if ts is not None and ts.terms else []
+            job.context = stt_alarmwords.clean_context(sttmodels.context_list(names, calls, planes, terms), kws)
             # (#869: what of the context names a unit or an aircraft: a ref among them never scores for a model)
             job.extra["ctx_names"] = [*names, *calls, *planes]
             if terms and any(t in job.context for t in terms):

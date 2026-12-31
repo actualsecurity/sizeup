@@ -106,7 +106,7 @@ from sizeup.radio.tap import LiveTap
 from sizeup.cad import tonelist
 from sizeup.radio.tones import ToneEvent, TonePlan, base_name
 from sizeup.talkers import hint_names, talker_prompt
-from sizeup import channels, stt_quality, stt_terms
+from sizeup import channels, stt_alarmwords, stt_quality, stt_terms
 from sizeup.cad import proof
 from sizeup import stt_correct
 from sizeup.stt import (CATCHUP, CATCHUP_MAX_CLIP_S, CATCHUP_NOTE, CLASS_NAMES, CONTEXT, CONTEXT_FALLBACK, HIGH, LIVE, LOW,
@@ -1390,7 +1390,12 @@ class App:
         except Exception as e:  # noqa: BLE001 - the source's own prompt then
             log(f"speech-to-text terms: {type(e).__name__}")
             text, vocab_v = base, ""
-        return text, vocab_v
+        # (#1693: no word that raises an alarm is ever suggested to a model, wherever it came from)
+        try:
+            return stt_alarmwords.clean_text(text, stt_alarmwords.of_app(self)), vocab_v
+        except Exception as e:  # noqa: BLE001 - no prompt is still a transcript
+            log(f"speech-to-text: a prompt not checked for alarm words, not sent: {type(e).__name__}")
+            return "", ""
 
     def _base_prompt(self, item, short: bool = False) -> str:
         """The source's own prompt: the configured text, plus (stt.talker_prompt) the talkers on this call as they're
@@ -4369,7 +4374,8 @@ class App:
         files = stt_terms.files_from(os.environ, self.cfg.stt_terms_dir)
         if files is None:
             return
-        self.stt_terms = stt_terms.TermStore(files, log=log, on_read=self._terms_read)
+        self.stt_terms = stt_terms.TermStore(files, log=log, on_read=self._terms_read,
+                                             keep=lambda terms: stt_alarmwords.clean_list(terms, stt_alarmwords.of_app(self)))
         # post-ASR vocabulary correction (#879, sizeup/stt_correct.py): the text of record corrected before its radio
         # log row is written (_corr_put), each engine's run records its own (HubApp._vocab_fix)
         self.stt_correct = stt_correct.Corrector(lambda: self.stt_terms, self._own_for_key,
