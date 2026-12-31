@@ -427,7 +427,7 @@ def test_setting_one_ties_nothing(api):
     units_of(api)
     admin(api, action="assign", id=api.ids["Jordan"], primary_unit="E99")
     assert api.cad.rigs.unit_of(JORDAN) is None
-    assert CadRigs(api.cad).asked(str(api.ids["Jordan"])) == (False, None)
+    assert not CadRigs(api.cad).may(str(api.ids["Jordan"]))
 
 
 def test_a_retired_unit_is_kept_and_not_shown_a_deleted_one_comes_off(api):

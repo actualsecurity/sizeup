@@ -255,7 +255,7 @@ PC, PD = "phone-cy", "phone-dee"
 
 class All(Cars):
     """rig_follow, chief_cars and driver_lists: Ava and Ben are chiefs tied to their cars, Cy drives, Dee is tied to
-    E60."""
+    E60. All four have every one of the department's apparatus on their driver list: only a driver moves a rig."""
 
     def __init__(self, tmp_path, chiefs=True):
         super().__init__(tmp_path)
@@ -267,6 +267,8 @@ class All(Cars):
             add(self.cad, name, email)
         with self.cad.store.tx() as db:
             db.execute("UPDATE operators SET rank = 'lt' WHERE email IN (?, ?)", (CY, DEE))
+            db.execute("UPDATE operators SET rigs = ? WHERE email IN (?, ?, ?, ?)",
+                       (",".join(u["name"] for u in self.cad.store.units() if u["kind"] != "chief"), AVA, BEN, CY, DEE))
         self.cy, self.dee = str(person(self.cad, CY)), str(person(self.cad, DEE))
 
     heard = True                                    # the rig's radio keys up with each tap
@@ -419,18 +421,26 @@ def test_take_off_never_takes_what_the_board_confirmed(tmp_path):
     assert hub.on(inc, "E60")
 
 
-def test_scene_rigs_go_by_the_driver_list(tmp_path):
+def test_scene_rigs_come_in_two_groups_by_the_driver_list(tmp_path):
     hub = All(tmp_path)
     inc = empty(hub)
 
-    def offered():
-        choice = hub.r.responders(inc["id"], hub.cy, PC)["rig_choice"]
-        return {r["name"] for r in choice["scene_rigs"]}, choice.get("from_list")
+    def offered(group="scene_rigs"):
+        return {r["name"] for r in hub.r.responders(inc["id"], hub.cy, PC)["rig_choice"][group]}
 
-    assert offered()[0] >= {"E60", "L31"} and offered()[1] is None
+    assert offered() >= {"E60", "L31"}
     with hub.cad.store.tx() as db:
         db.execute("UPDATE operators SET rigs = 'E60' WHERE email = ?", (CY,))
-    assert offered() == ({"E60"}, True)
+    assert offered() == {"E60"} and "L31" in offered("scene_others")
+
+
+def test_crew_with_the_rig_never_puts_it_on(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (CY,))
+    hub.there(inc=inc)
+    assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy) is None
 
 
 def tied(tmp_path):

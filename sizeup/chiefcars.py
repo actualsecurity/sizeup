@@ -161,11 +161,19 @@ class ChiefCars:
     def _name(self, person: str) -> str:
         return (self.responders.people.active().get(person) or {}).get("name") or f"member {person}"
 
-    def _wants(self, body: dict, car: int | None) -> int | None:
+    def _crew(self, person: str, unit: int) -> bool:
+        """Is this a rig they don't drive (#1678)? Their answer then never puts it on a call or keeps it there."""
+        rigs = self.responders.rigs
+        what = rigs.find(str(unit)) if rigs is not None else None
+        return what is not None and not rigs.drives(person, what["name"])
+
+    def _wants(self, person: str, body: dict, car: int | None) -> int | None:
         """The unit an answer asks for: the rig "with the rig" names (`rig_follow`), else their car to the scene, and a
         chief's picked rig to the station (`chief_cars`)."""
         picked = str((body.get("rig") or {}).get("id") or "")
         picked = int(picked) if picked.isdigit() else None
+        if picked not in (None, car) and self._crew(person, picked):
+            return None                                     # (crew: not their car either, they are with that rig)
         if body.get("to") == "scene":
             return picked if picked is not None and self.follow.following else car
         if body.get("to") != "station" or car is None or picked in (None, car):
@@ -300,7 +308,7 @@ class ChiefCars:
                 return
             ties = self._ties()
             eff = self._effective(person, self._standing(card).get(person))
-            want = self._wants(eff["body"], self._tie(person, ties)["unit"]) if eff is not None else None
+            want = self._wants(person, eff["body"], self._tie(person, ties)["unit"]) if eff is not None else None
             cards, gone = self._family(card), False
             marks = ",".join("?" * len(cards))
             if want is not None:
@@ -370,7 +378,8 @@ class ChiefCars:
             body = row["body"]
             named = str((body.get("rig") or {}).get("id") or "") == str(uid)
             car = (ties.get(other) or {}).get("unit")
-            if not (named and body.get("to") in ("station", "scene") or self._wants(body, car) == uid) \
+            if not (named and body.get("to") in ("station", "scene") and not self._crew(other, uid)
+                    or self._wants(other, body, car) == uid) \
                     or self.follow.not_in(other, uid, iid):
                 continue
             return True                     # (whatever became of their own put: they still say they're coming with it)
@@ -383,7 +392,7 @@ class ChiefCars:
                 continue
             if row["body"]["status"] == "arrived":
                 row = self._said(other, row)
-            if row is None or row["body"].get("auto") or self._wants(row["body"], tie["unit"]) != uid:
+            if row is None or row["body"].get("auto") or self._wants(other, row["body"], tie["unit"]) != uid:
                 continue
             rec = self._record(row, other)
             if rec is None or rec["state"] != "not_put":
@@ -423,7 +432,7 @@ class ChiefCars:
                 return ""
             tie = self._tie(person, self._ties())
             eff = self._effective(person, self._standing(card).get(person))
-            if eff is None or self._wants(eff["body"], tie["unit"]) != unit:
+            if eff is None or self._wants(person, eff["body"], tie["unit"]) != unit:
                 return ""
             self._units = None
             try:
@@ -477,7 +486,7 @@ class ChiefCars:
 
     def _one(self, person: str, tie: dict, eff: dict) -> None:
         """One standing answer: put its unit on, or say why not."""
-        want = self._wants(eff["body"], tie["unit"])
+        want = self._wants(person, eff["body"], tie["unit"])
         if want is None:
             return
         car = want == tie["unit"]
@@ -748,12 +757,12 @@ class ChiefCars:
         row = self._standing(iid).get(person)
         eff = self._effective(person, row)
         car = tie["unit"] if tie else None
-        want = self._wants(eff["body"], car) if eff is not None else None
+        want = self._wants(person, eff["body"], car) if eff is not None else None
         cards = self._family(iid)
         if eff is None and row is not None and row["body"]["status"] == "arrived":
             # arrived with another destination: what was put on for them is still on, and still said
             said = self._said(person, row)
-            was = self._wants(said["body"], car) if said is not None else None
+            was = self._wants(person, said["body"], car) if said is not None else None
             if was is not None and self._on(was, cards):
                 eff, want = said, was
 

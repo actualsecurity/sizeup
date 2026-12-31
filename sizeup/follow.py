@@ -184,6 +184,9 @@ class Follow:
         return bool(email) and self.rigs.unit_of(email) is None and self.responders.rigs is not None \
             and self.responders.rigs.may(person)
 
+    def _drives(self, person: str, unit: str) -> bool:
+        return self.responders.rigs is None or self.responders.rigs.drives(person, unit)
+
     def picks(self) -> dict[str, dict]:
         """person -> their latest standing pick of a rig on an open call, by hand: {incident, acted_at, device, rig,
         place, status}."""
@@ -929,7 +932,7 @@ class Follow:
             if pick["to"] != "station" or not pick["rig"] and now - pick["acted_at"] > rig.FOLLOW_PICK_S:
                 continue
             if self.rigs.unit_of(self._email(person)) == unit and self.rigs.phone_of(unit) == pick["device"] \
-                    and not self._said_no(person, u["id"], pick["incident"]):
+                    and not self._said_no(person, u["id"], pick["incident"]) and self._drives(person, unit):
                 return {**pick, "rig": rig_id, "person": person, "unit_id": u["id"]}
         return None
 
@@ -1346,7 +1349,8 @@ class Follow:
                 continue
             u = self._unit(pick["rig"])
             if u is None or u["name"] != unit or self.rigs.unit_of(self._email(person)) != unit \
-                    or self.rigs.phone_of(unit) != pick["device"] or self._said_no(person, u["id"], pick["incident"]):
+                    or self.rigs.phone_of(unit) != pick["device"] or self._said_no(person, u["id"], pick["incident"]) \
+                    or not self._drives(person, unit):
                 continue
             return {**pick, "person": person, "unit_id": u["id"]}
         return None
@@ -1663,8 +1667,10 @@ class Follow:
             if unit not in feeding:
                 self._clash.pop(unit, None)             # its phones have gone: a later difference is a new one
         for unit, got in feeding.items():
-            got.sort(key=lambda x: (x[0], x[2]))
+            driving = self._driving(unit, got)
+            got.sort(key=lambda x: (x[2][0] not in driving, x[0], x[2]))
             fresh = [x for x in got if not mapview.stale_position(x[3], now)]
+            fresh = [x for x in fresh if x[2][0] in driving] or fresh     # (crew's only while no driver's is fresh)
             apart = any(eta.haversine_km([a[3]["lon"], a[3]["lat"]], [b[3]["lon"], b[3]["lat"]]) * 1000.0
                         > rig.FOLLOW_APART_M + (a[3].get("accuracy") or 0.0) + (b[3].get("accuracy") or 0.0)
                         for i, a in enumerate(fresh) for b in fresh[i + 1:])
@@ -1679,6 +1685,14 @@ class Follow:
             best = (fresh or got)[0]
             out[unit] = (best[2], best[3])
         return out
+
+    def _driving(self, unit: str, got: list) -> set[str]:
+        """Who of these phones' people drives the unit (#1678); everybody where nobody can be told from crew."""
+        people = {x[2][0] for x in got}
+        drive = None
+        if len(people) > 1 and self.responders.rigs is not None:
+            drive = self.responders.rigs.drivers(sorted(people))
+        return people if drive is None else {p for p in people if unit in drive.get(p, ())}
 
     def _holders(self) -> dict[str, tuple]:
         return {unit: key for unit, (key, _) in self._choose().items()}

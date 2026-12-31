@@ -2,17 +2,36 @@ type: object
 description: The firehouses, and the rigs still there to be taken.
 required: [places, rigs]
 properties:
+  drives:
+    type: boolean
+    description: >
+      Only with the `driver_lists` feature (#1678). True: this person has a driver list, and `rigs` holds those of it
+      that can be taken now. False: they have none, and `rigs` holds their company's, main one first. Either way it may
+      be empty, and every other rig is in `others`.
   from_list:
     type: boolean
     description: >
-      Only with the `driver_lists` feature. True: an admin gave this person a list of the rigs they drive, and `rigs`
-      holds only those of it that can be taken now, so it may be empty. Left out: false, everyone is offered all.
+      For builds from before `drives`: true exactly when `drives` is true. Left out otherwise.
+  others:
+    type: array
+    description: >
+      Only with `driver_lists`: every other rig that can be taken now, never one of `rigs`. The app keeps them under
+      "Other rigs". A pick from here is crew.
+    items:
+      $ref: ./RigOption.yaml
+  scene_others:
+    type: array
+    description: >
+      Only where `scene_rigs` is, with `driver_lists`: the rest of those "Responding with the rig" can name, grouped as
+      `others` is.
+    items:
+      $ref: ./RigOption.yaml
   scene_rigs:
     type: array
     description: >
       Only with the `rig_follow` feature (#1401): the rigs this person can answer "Responding with the rig" for, to the
-      scene: of their driver list (else of all the department's apparatus), those available, in quarters or already on
-      this call in any status. Left out: the app doesn't offer it.
+      scene: those available, in quarters or already on this call in any status. With `driver_lists` only those of the
+      same group as `rigs`; the rest are in `scene_others`. Left out: the app doesn't offer it.
     items:
       $ref: ./RigOption.yaml
   places:
@@ -24,9 +43,8 @@ properties:
     type: array
     description: >
       The department's apparatus that is available or in quarters and on no call, or dispatched to this call and not
-      out yet; those first, spares last. Who else is getting one is in `items`. Titles and qualifications do not narrow
-      it. Only a driver list does (`from_list`): then only those on it (and the unit they are tied to), of any kind of
-      the department's own, the person's company's rigs before the others among them (#1475). The list is empty when
-      none of theirs can be taken. `scene_rigs` is in the same order.
+      out yet; those first, spares last, and the person's company's before the others (#1475). Who else is getting one
+      is in `items`. Titles and qualifications do not narrow it. With `driver_lists` it is the first of two groups
+      (`drives`; the second is `others`). `scene_rigs` is in the same order.
     items:
       $ref: ./RigOption.yaml
