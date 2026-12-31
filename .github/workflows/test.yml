@@ -11,9 +11,8 @@ permissions:
   contents: read
 
 # A PR's new push cancels its older run. A run on main whose tests have begun is NEVER cancelled or queued behind
-# another (before that: `settle` below): each has its own
-# group (the run id), so merging PRs back to back tests every merge to the end, and deploy.yml (which starts when
-# one passes) deploys the newest commit that passed. One shared group for main would cancel them: GitHub keeps at
+# another: each has its own group (the run id), and deploy.yml (which starts when one passes) deploys the newest commit
+# that passed. (Before its tests begin a merge may step aside for a newer one: `settle` below.) One shared group for main would cancel them: GitHub keeps at
 # most one pending run per group even without cancel-in-progress.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('test-{0}', github.ref) || format('test-{0}-{1}', github.ref, github.run_id) }}
@@ -22,22 +21,39 @@ concurrency:
 jobs:
   settle:
     # Merges come in groups (six or seven within 3 min), and testing each in full took a group 40-60 min instead of ~20:
-    # they shared the runners. So a merge waits 90 s before its tests begin; a newer merge meanwhile takes its place (this
-    # job is cancelled, so the run is "cancelled": deploy.yml's pick neither takes nor waits for it), and only the last
-    # is tested, which holds them all. Past the wait nothing cancels a run, so merges that keep coming never starve the
-    # deploys. A red run then stands for its group: `git bisect` by hand. A pull request doesn't wait (the job still
-    # runs: one skipped would skip everything behind it).
+    # they shared the runners. So a merge waits 90 s before its tests begin, and steps aside when main has a newer commit
+    # by then: that one holds it, and is tested. It cancels its own run (deploy.yml's pick neither takes nor waits for a
+    # cancelled one), and never another's: main's tip is always tested, whatever order the runs start in. Past the wait
+    # nothing cancels a run, so merges that keep coming never starve the deploys. A red run stands for its group: `git
+    # bisect` by hand. A run started again by hand is tested without asking. Not for a pull request (skipped: a job more
+    # is a wait for a runner more, minutes in a busy hour), so what needs this job lets "skipped" through.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    concurrency:
-      group: ${{ github.event_name == 'push' && format('settle-{0}', github.ref) || format('settle-{0}', github.run_id) }}
-      cancel-in-progress: true
+    timeout-minutes: 6
+    permissions:
+      actions: write        # to cancel this run, nothing else (no checkout here: no code of the repo runs with it)
+      contents: read
     steps:
-      - if: github.event_name == 'push'
-        run: sleep 90
+      - if: github.run_attempt == 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newer() {         # main's tip is another commit (not known: no, and the tests run)
+            tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/$GITHUB_REF_NAME" --jq .commit.sha) || return 1
+            [[ "$tip" =~ ^[0-9a-f]{40}$ && "$tip" != "$GITHUB_SHA" ]]
+          }
+          newer || sleep 90
+          if newer; then
+            echo "::notice::$GITHUB_REF_NAME is at ${tip:0:7} now, which holds this merge: tested there, this run is cancelled"
+            gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || true
+            sleep 120       # (the cancel ends this)
+            echo "::error::this run could not be cancelled: not tested"
+            exit 1          # (never green without tests)
+          fi
 
   shard:
     needs: settle
+    if: ${{ !cancelled() && (needs.settle.result == 'success' || needs.settle.result == 'skipped') }}
     # The suite in parallel shards (tools/ci_shard.py): whole test files, balanced by recorded durations, so the
     # same tests run under the same `--dist loadfile`. The shard count is the matrix's own size (strategy.job-total),
     # and the `pytest` job below fails unless every shard passed. Four (#984): with three, one shard's workers held
@@ -158,21 +174,23 @@ jobs:
   # cannot be conditional, hence a PR variant and a main variant of each, one `if:` apart.
   ui:
     needs: settle
-    if: github.event_name != 'pull_request'
+    if: ${{ github.event_name != 'pull_request' && !cancelled() && (needs.settle.result == 'success' || needs.settle.result == 'skipped') }}
     uses: ./.github/workflows/ui.yml
 
   ui-pr:
-    if: github.event_name == 'pull_request'
+    # (not only `needs`: the skipped `settle` before the shards would skip this too)
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.shard.result == 'success' }}
     needs: shard
     uses: ./.github/workflows/ui.yml
 
   image:
     needs: settle
-    if: github.event_name != 'pull_request'
+    if: ${{ github.event_name != 'pull_request' && !cancelled() && (needs.settle.result == 'success' || needs.settle.result == 'skipped') }}
     uses: ./.github/workflows/image.yml
 
   image-pr:
-    if: github.event_name == 'pull_request'
+    # (not only `needs`: the skipped `settle` before the shards would skip this too)
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.shard.result == 'success' }}
     needs: shard
     uses: ./.github/workflows/image.yml
 
@@ -183,6 +201,7 @@ jobs:
     # Only after the pytest shards pass: one runner fewer per PR while they run (the queue), none for a failing PR.
     name: ui (firefox)
     needs: shard
+    if: ${{ !cancelled() && needs.shard.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -214,7 +233,7 @@ jobs:
   pytest:
     # One check named `pytest`, as before: green only when the shards, the browser jobs (incl. ui (firefox)) and the image job are.
     # No checkout: it only reads the results. The jobs of the other variant are skipped by design; the ones that must run, not.
-    # (a merge that a newer one replaced in `settle`: no verdict, the run is cancelled, not failed)
+    # (a merge that stepped aside in `settle`: no verdict, the run is cancelled, not failed)
     needs: [settle, shard, ui, ui-pr, ui-firefox, image, image-pr]
     if: always() && needs.settle.result != 'cancelled'
     runs-on: ubuntu-latest
