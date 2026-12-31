@@ -209,9 +209,9 @@ class SignIn:
 class Hub(Console):
     """A real hub with `area` on; the phone's requests go through /api/v1."""
 
-    def __init__(self, keys, hub, tmp_path):
+    def __init__(self, keys, hub, tmp_path, also=()):
         super().__init__(keys, hub, tmp_path, feature=False)
-        self.flags = {"reads": True, "responders": True, "area": True}
+        self.flags = {"reads": True, "responders": True, "area": True, **dict.fromkeys(also, True)}
         self.signin, self.said = SignIn(), []
         make_responders(hub_cfg(tmp_path), hub.app, Switches(lambda: True, lambda: self.flags), auth=self.signin,
                         log=self.said.append)

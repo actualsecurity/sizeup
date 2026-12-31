@@ -6,11 +6,18 @@ import time
 
 import pytest
 
+from tests.test_access import hub, jwks, keys  # noqa: F401  (fixtures)
+from tests.test_api_v1_area_checks import Hub, check as sent
+from tests.test_cad import uid
+from tests.test_console_responders import SITE, Console
+from tests.test_console_responders import open_page as console_page
 from tests.test_driver_lists import add_units
 from tests.test_person_page_ui import open_page
 from tests.test_profiles_ui import browser, jordan, on  # noqa: F401  (fixtures)
 from tests.test_reminders_ui import shot, site  # noqa: F401  (fixtures)
+from tests.test_roles import AMY, JORDAN
 from tests.test_roles_ui import PLATFORM
+from tests.test_settings import post
 
 WIDTHS = [1400, 390]
 
@@ -250,3 +257,76 @@ def test_recent_checks_are_closed_and_read_again_at_the_next_visit(on, browser, 
     pg.locator("#s-recent tbody tr").first.wait_for()
     assert len(asked) == 2
     done(pg)
+
+
+# -- the real hub's own answers, nothing put into them --------------------------------------------------------------
+
+
+@pytest.fixture
+def real(keys, hub, tmp_path):  # noqa: F811
+    """A hub with Access, answers, the rig choice, the area and drivers lists. Val is on E91's list; Jordan has a
+    driving qualification and no list."""
+    r = Hub(keys, hub, tmp_path, also=("rig_choice",))
+    add_units(r.cad, (("E91", "engine"), ("L92", "ladder")))
+    r.cad.driver_lists = r.cad.profiles = True
+    r.r = r.service.responders                                     # (what Console.answer writes through)
+    r.r.places = lambda: [SITE]
+    post(r.cad, "driver_lists", action="add", id=int(r.ids["Val"]), unit="E91")
+    post(r.cad, "profiles", action="assign", id=int(r.ids["Jordan"]), quals=["ecc"])
+    return r
+
+
+@pytest.mark.parametrize("width", [1600, 390])
+def test_a_driver_and_a_crew_member_as_the_hub_says_them(browser, real, width):  # noqa: F811
+    both, alone = real.call(), real.call("9 Example Lane")
+    e91 = str(uid(real.cad, "E91"))
+    real.answer(both, "Val", place="st1", rig=e91)
+    real.answer(both, "Jordan", place="st1", rig=e91)
+    real.answer(alone, "Jordan", place="st1", rig=str(uid(real.cad, "L92")))
+    pg = console_page(browser, real, AMY, width=width, height=900)
+    box = "#coming-list" if width > 1100 else "#d-resp-list"
+    pg.click(f"#q-pending li[data-key='{both}']")
+    pg.wait_for_selector(f"{box} .resp-crew")
+    rows = pg.locator(f"{box} .resp-row")
+    assert rows.count() == 2 and "crew" not in rows.filter(has_text="Val").inner_text()
+    assert rows.filter(has_text="Jordan").locator(".resp-crew").count() == 1
+    assert pg.locator(f"{box} .resp-nodriver").count() == 0                     # E91 has its driver
+    shot(pg, f"real-driver-{width}", box)
+    pg.goto(real.hub.url + "/cad")
+    pg.click(f"#q-pending li[data-key='{alone}']")
+    pg.wait_for_selector(f"{box} .resp-nodriver")
+    assert pg.locator(f"{box} .resp-crew").count() == 1
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_recent_checks_from_the_real_route(browser, real):  # noqa: F811
+    real.share("on")
+    body = {"checks": [sent(1, 7200, found="firehouse", at="st1"),
+                       sent(2, 3600, woke="opened", found="unknown", told="not_sent", missing=["precise"], event="paused"),
+                       sent(3, 60, woke="refresh", told="failed", answer="offline")]}
+    assert real.phone("PUT", "/api/v1/me/area/checks", body)[0] == 200
+    pg = console_page(browser, real, AMY, path=f"/cad#settings/app/users/{real.ids['Val']}")
+    pg.locator("#s-recent summary").click()
+    pg.locator("#s-recent tbody tr").first.wait_for()
+    assert "Precise Location off" in pg.locator("#s-recent .s-pause").inner_text()
+    text = pg.locator("#s-recent tbody").inner_text()
+    assert pg.locator("#s-recent tbody tr").count() == 3
+    for want in ("Sample Station", "Background refresh", "Failed: offline", "Not sent", "Paused: Precise Location off"):
+        assert want in text, want
+    shot(pg, "real-checks", "#s-recent")
+    pg.goto(real.hub.url + f"/cad#settings/app/users/{real.ids['Jordan']}")     # nothing sent: an empty list
+    pg.locator("#s-recent:not([open]) summary").click()
+    pg.wait_for_function("document.querySelector('#s-recent > div').textContent === 'None in 7 days'")
+    assert pg.errors == []
+    pg.context.close()
+    pg = console_page(browser, real, JORDAN, path=f"/cad#settings/app/users/{real.ids['Val']}")     # a dispatcher
+    pg.locator(".s-person-page").wait_for()
+    assert pg.locator("#s-recent").count() == 0 and real.checks(JORDAN)[0] == 403
+    assert pg.errors == []
+    pg.context.close()
+
+
+def test_a_hub_without_the_area_has_no_checks_route(keys, hub, tmp_path):  # noqa: F811
+    site = Console(keys, hub, tmp_path)                                       # answers on, `area` off
+    assert site.get(AMY, f"/api/cad/area/checks?person={site.ids['Val']}")[0] == 404
