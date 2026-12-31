@@ -985,6 +985,7 @@ class Rigs:
         r = self.cad.store.one("SELECT id FROM operators WHERE email = ?", (email,)) if email else None
         if r:
             self._unmark(r["id"])
+            self.cad.trips.drop(r["id"])
 
     def _drop(self, email: str) -> None:
         if not email:

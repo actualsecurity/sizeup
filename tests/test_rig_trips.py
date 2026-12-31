@@ -7,6 +7,7 @@ from sizeup.cad.api import CadApi
 from sizeup.cad.trips import CSV_COLUMNS, Trips
 from sizeup.cloud.access import Identity
 from tests.test_follow import AVA, BEN, P1, P2, Hub
+from tests.test_rig_responding import key_up
 from tests.test_rig_location import add, uid
 
 
@@ -35,6 +36,9 @@ class TripHub(Hub):
             self.trips.consent(who, phone, version)
 
     crew = False                    # True: Ben's phone rides with every go()
+    says = True                     # the rig's own "on location", as the phones get to the call
+    said = False
+    call_at = 3000.0
 
     def two(self, inc):
         """Both on this call, riding together: what "sure" takes."""
@@ -50,10 +54,19 @@ class TripHub(Hub):
                 self.at(n + 5, who=self.ben, phone=P2, after=0)
             self.clock.t += 2
             self.trips.turn(self.f)
+            if self.says and not self.said and abs(n - self.call_at) <= 100:
+                self.there()
+
+    def there(self):
+        """The rig's own sign of arriving (a dispatcher's status), and the hub's next look."""
+        self.said = True
+        self.cad.unit_status(uid(self.cad, "E60"), {"status": "OL", "operator": "Lt. Test"})
+        self.clock.t += 2
+        self.trips.turn(self.f)
 
     def out(self, **kw):
         self.go(5, 5, **kw)
-        self.cad.unit_status(uid(self.cad, "E60"), {"status": "RS"})
+        self.cad.unit_status(uid(self.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
 
     def clear(self):
         self.cad.unit_status(uid(self.cad, "E60"), {"status": "OL"})
@@ -97,7 +110,7 @@ def test_a_whole_trip(hub):
     hub.go(400)
     left = hub.clock.t - 2
     hub.go(*ROAD[1:])
-    arrived = hub.clock.t - 2
+    arrived = hub.clock.t - 4                          # the last fix, before the rig said so
     hub.go(2905, 2890)                                   # about the scene: nothing kept
     hub.clear()
     hub.go(2880, after=30)                               # still there
@@ -111,8 +124,9 @@ def test_a_whole_trip(hub):
     assert min(p[1] for p in path["out"]) > hub.home[0] + 250 / 111_000          # nothing at the firehouse
     (c,) = hub.trips.crew(inc["id"])                    # alone: the route is the rig's, the name only a "maybe"
     assert (c["name"], c["unit"], c["maybe"]) == ("Ava Sample", "E60", True)
-    assert c["why"] == "left with it, arrived, no other phone with them"
-    assert c["since"] == t["left_at"] and c["until"] is not None
+    assert c["why"] == "no other phone with them"
+    (a,) = hub.cad.store.q("SELECT enroute_at, cleared_at FROM assignments")
+    assert (c["since"], c["until"]) == (a["enroute_at"], a["cleared_at"]) and c["since"] != t["left_at"]
     got = hub.trips.read(inc["id"])["trips"][0]
     assert got["drive_s"] == round(arrived - t["left_at"]) and got["estimate_s"] > 0 and got["route"]
 
@@ -126,8 +140,7 @@ def test_the_two_records_dont_mix(hub):
         return [r["name"] for r in hub.cad.store.q(f"PRAGMA table_info({table})")]
     assert columns("rig_trips") == ["incident_id", "unit", "at", "left_at", "arrived_at", "scene_left_at", "back_at"]
     assert columns("rig_points") == ["incident_id", "unit", "leg", "at", "lat", "lon"]
-    assert columns("call_crew") == ["id", "incident_id", "unit", "person", "since", "until", "matched", "arrived_at",
-                                    "together", "apart", "sure", "removed_at", "removed_by", "maybe", "confirmed_at",
+    assert columns("call_crew") == ["id", "incident_id", "unit", "person", "assigned_at", "matched", "together", "apart", "sure", "removed_at", "removed_by", "maybe", "confirmed_at",
                                     "confirmed_by"]
     hub.trips.flush()
     kept = json.dumps(hub.rows("rig_trips") + hub.rows("rig_points"))
@@ -163,7 +176,7 @@ def test_a_no_to_sharing_withdraws_the_wordings_yes_too(hub):
 
 def test_a_tap_alone_puts_nobody_on(hub):
     inc = hub.call()
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
     hub.ready(inc)
     hub.go(2900, 2950, 3000)                             # met at the scene: never seen at the firehouse
     hub.f.say(hub.ava, P1, True)
@@ -171,16 +184,16 @@ def test_a_tap_alone_puts_nobody_on(hub):
     assert not hub.names(inc) and hub.nothing()
 
 
-def test_in_the_rig_by_a_tap_from_near_is_not_sure_either(hub):
+def test_a_tap_from_near_without_the_radio_keeps_nothing(hub):
     hub.r.scene = hub.f.following = True
     hub.f.put_on = lambda *a: ""
     inc = hub.call()
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
     hub.yes()
     hub.trips.consent(hub.ava, P1, 1)
     hub.pick(inc, to="scene")
     hub.go(1500, 2300, 2900, 3000)
-    assert hub.mine()["phase"] == "in_rig" and not hub.names(inc) and hub.nothing()
+    assert not hub.f.positions() and hub.nothing()
 
 
 def test_left_at_another_time_than_the_rig_is_not_on_it(hub):
@@ -246,17 +259,16 @@ def test_a_phone_that_is_not_the_maps_rig_feeds_no_route(hub, monkeypatch):
     assert not hub.rows("rig_trips") and not hub.rows("rig_points") and hub.maybes(inc) == ["Ava Sample"]
 
 
-def test_two_on_one_rig_count_each_and_riding_together_is_enough(hub):
+def test_two_on_one_rig_short_of_the_call_are_maybes_and_not_in_the_rig_takes_one_off(hub):
     inc = hub.call()
     hub.ready(inc)
     hub.ready(inc, who=hub.ben, phone=P2)
     hub.go(5, 5, both=True)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
-    hub.go(400, 800, 1300, 1800, both=True)              # short of the call
-    assert hub.names(inc) == ["Ava Sample", "Ben Sample"]
-    assert all("rode with another" in c["why"] for c in hub.trips.crew(inc["id"]))
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
+    hub.go(400, 800, 1300, 1800, both=True)              # no arrival yet: nobody is sure
+    assert hub.maybes(inc) == ["Ava Sample", "Ben Sample"] and not hub.names(inc)
     hub.f.say(hub.ben, P2, False)
-    assert hub.names(inc) == ["Ava Sample"]
+    assert hub.maybes(inc) == ["Ava Sample"]
 
 
 def test_one_who_drove_apart_from_the_rig_is_not_listed_for_arriving(hub):
@@ -264,7 +276,7 @@ def test_one_who_drove_apart_from_the_rig_is_not_listed_for_arriving(hub):
     hub.ready(inc)
     hub.ready(inc, who=hub.ben, phone=P2)
     hub.go(5, 5, both=True)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
     for ava, ben in ((900, 400), (1700, 800), (2500, 1300), (2900, 1800)):
         hub.at(ava)
         hub.at(ben, who=hub.ben, phone=P2, after=0)
@@ -312,6 +324,7 @@ def test_a_standby_writes_nothing(hub):
     hub.ready(hub.call())
     hub.out()
     hub.cad.may_write = lambda: False
+    hub.says = False
     hub.go(*ROAD)
     assert not hub.cad.store.q("SELECT * FROM rig_points") and not hub.cad.store.q("SELECT * FROM rig_trips")
 
@@ -367,7 +380,7 @@ def test_a_tied_phone_is_listed_only_with_an_answer(tmp_path):
             hub.clock.t += 2
             hub.trips.turn(hub.f)
     tied(5, 5)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
     tied(*ROAD)
     assert hub.rows("rig_points") and hub.rows("rig_trips")[0]["arrived_at"]
     assert not hub.names(inc)                            # nothing said they were coming
@@ -488,7 +501,7 @@ def test_a_chief_who_drove_there_is_listed_and_the_car_has_no_route(tmp_path):
     hub, inc, car = chiefs(tmp_path)
     drive(hub, inc, 2000, 1500, 900, 400, 50)
     (c,) = hub.cad.trips.crew(inc["id"])
-    assert (c["name"], c["unit"], c["why"]) == ("Ava Sample", car, "own car, arrived")
+    assert (c["name"], c["unit"], c["why"]) == ("Ava Sample", car, "own car")
     hub.cad.trips.flush()
     assert not hub.cad.store.q("SELECT * FROM rig_points") and not hub.cad.store.q("SELECT * FROM rig_trips")
 
@@ -511,10 +524,12 @@ def test_those_in_a_rig_sent_on_are_listed_on_the_next_call_too(hub):
     second = hub.cad.create({"type": "STRU", "address": "200 Example Ave", "lat": hub.home[0] + 6000 / 111_000,
                              "lon": hub.home[1], "operator": "x"})
     hub.cad.dispatch(second["id"], {"unit_ids": [uid(hub.cad, "E60")], "operator": "x"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
+    hub.call_at, hub.said = 6000.0, False
     hub.go(3300, 3900, 4600, 5300, 5990)
     got = hub.trips.crew(second["id"])
     assert [c["name"] for c in got if not c["maybe"]] == ["Ava Sample", "Ben Sample"]
-    assert all(c["why"] == "stayed with it, rode with another, arrived" for c in got)
+    assert all(c["why"] == "stayed with it" for c in got)
     trip = hub.trips.read(second["id"])["trips"][0]
     assert trip["left_at"] is None and trip["arrived_at"] and trip["drive_s"] is None
 
@@ -524,49 +539,46 @@ def test_with_no_admin_yet_a_sign_in_still_sees_nothing(hub):
 
 
 def pair_row(hub, done, apart):
-    """#1666's table, as that branch makes it, with this phone's row for the pick that stands."""
+    """This phone's row in #1666's table for the pick that stands."""
     ((person, answer),) = hub.f.picks().items()
-    hub.f._write(
-        ("CREATE TABLE IF NOT EXISTS responder_follow_pair (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT "
-         "NOT NULL, tap REAL NOT NULL, done INTEGER NOT NULL DEFAULT 0, apart INTEGER NOT NULL DEFAULT 0, PRIMARY "
-         "KEY (person, device))", ()),
-        ("INSERT INTO responder_follow_pair VALUES (?, ?, ?, ?, ?, ?)",
-         (person, P1, str(uid(hub.cad, "E60")), answer["acted_at"], done, apart)))
+    hub.f._write(("INSERT OR REPLACE INTO responder_follow_pair (person, device, unit, tap, done, apart) VALUES "
+                  "(?, ?, ?, ?, ?, ?)", (person, P1, str(uid(hub.cad, "E60")), answer["acted_at"], done, apart)))
 
 
-def with_the_rig(tmp_path, pair=None, ben=False):
-    """"Responding with the rig", with #1666's table as that branch makes it (pair: (done, apart); None: no table)."""
+def with_the_rig(tmp_path, radio=True, ben=False):
+    """"Responding with the rig" (#1656): seen at its firehouse, then the rig's radio, and the hub's own pair row."""
     hub = TripHub(tmp_path)
     hub.r.scene = hub.f.following = True
     inc = hub.call()
     hub.yes()
     hub.pick(inc, to="scene")
     hub.trips.consent(hub.ava, P1, 1)
-    if pair is not None:
-        pair_row(hub, *pair)
     if ben:
         hub.ready(inc, who=hub.ben, phone=P2)
         hub.crew = True
     hub.go(5, 5)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
+    if radio:
+        key_up(hub, after=2)
+        hub.f.turn()
+        hub.go(5)                                        # in the rig, still at the firehouse
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
     hub.go(*ROAD)
     return hub, inc
 
 
-@pytest.mark.parametrize("pair", [None, (0, 0)])
-def test_without_a_settled_pair_its_own_evidence_decides(tmp_path, pair):
-    hub, inc = with_the_rig(tmp_path, pair)       # never timed leaving the firehouse: not sure
-    assert hub.names(inc) == [] and hub.rows("rig_points") == []
+def test_a_tap_without_the_radio_is_not_in_the_rig(tmp_path):
+    hub, inc = with_the_rig(tmp_path, radio=False)
+    assert hub.nothing()
 
 
 def test_picked_heard_and_seen_with_the_rig_alone_is_still_a_maybe(tmp_path):
-    hub, inc = with_the_rig(tmp_path, (1, 0))
+    hub, inc = with_the_rig(tmp_path)
     assert hub.maybes(inc) == ["Ava Sample"] and not hub.names(inc) and hub.rows("rig_points")
 
 
 def test_picked_heard_and_seen_with_the_rig_and_another_phone_is_sure(tmp_path):
-    hub, inc = with_the_rig(tmp_path, (1, 0), ben=True)
-    assert "Ava Sample" in hub.names(inc)
+    hub, inc = with_the_rig(tmp_path, ben=True)
+    assert hub.names(inc) == ["Ava Sample", "Ben Sample"]
 
 
 @pytest.mark.parametrize("apart", [0, 1])
