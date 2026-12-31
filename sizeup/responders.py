@@ -1027,10 +1027,8 @@ class Responders:
                    "body) VALUES (?, ?, ?, ?, '', ?, ?, 1, ?)",
                    (person, HUB, f"call:{iid}", seq, now, now, json.dumps(body)))
 
-    def hub_answer(self, person: str, iid: int, rig: dict, to: str = "scene", rig_at: float | None = None,
-                   as_was: dict | None = None) -> None:
-        """Responding to the scene with this rig, unless they have answered this call by hand. as_was: that answer
-        instead (one moved from another call); rig_at: when they first named the rig."""
+    def hub_answer(self, person: str, iid: int, rig: dict) -> None:
+        """Responding to the scene with this rig, unless they have answered this call by hand."""
         self._leader()
         self._link(iid)
         scope = self._call(iid)
@@ -1040,12 +1038,11 @@ class Responders:
             cur = self._current(db, person, scope.since, None, scope.cuts, scope.stood)
             if cur is not None and not cur["body"].get("by_hub") and not cur["body"].get("auto"):
                 return
-            body = as_was or {"status": "responding", "to": to, "eta_at": None, "rig": rig}
-            self._hub_row(db, person, iid, {**body, "by_hub": True, **({"rig_at": rig_at} if rig_at else {})})
+            self._hub_row(db, person, iid, {"status": "responding", "to": "scene", "eta_at": None, "rig": rig,
+                                            "by_hub": True})
         self._changed()
 
-    def hub_leave(self, person: str, iid: int, rig: str, arrived: bool, only_hub: bool = False,
-                  station: bool = False) -> None:
+    def hub_leave(self, person: str, iid: int, rig: str, arrived: bool, only_hub: bool = False) -> None:
         """The answer with this rig on a call they are not going to any more: "arrived" where they got there, else
         not listed. A closed call, another answer, and with only_hub one of their own, are left as they are."""
         self._leader()
@@ -1058,7 +1055,6 @@ class Responders:
             cur = self._current(db, person, scope.since, None, scope.cuts, scope.stood)
             body = cur["body"] if cur else {}
             if str((body.get("rig") or {}).get("id")) != rig or body["status"] == "arrived" \
-                    and not (station and body.get("to") == "station") \
                     or only_hub and not body.get("by_hub"):
                 return
             if arrived:

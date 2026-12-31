@@ -63,58 +63,12 @@ class ResponderService:
                 out.add(int(unit))
         return out
 
-    def rigs_moved(self, was: int, to: int, units: list[int]) -> bool:
-        """Rigs that left one call for another with a page (#1665): the answers with them go along. Taken in the order
-        of each person's first pick of that rig on the old call, written as the moved answer's `rig_at` (the first
-        driver to name a rig is its driver). Somebody at the firehouse for it goes too (on the way to the scene once
-        it is out); somebody who arrived at the scene, or said "Not in the rig", stays. A call they answered by hand
-        keeps that answer. Safe to run again. -> False: not this task's to do (not the leader)."""
-        if not self.leader():
-            return False
+    def rigs_moved(self, was: int, to: int, units: list[int]) -> None:
+        """Rigs that left one call for another with a page's split (#1665). The answers do what they do when a person
+        moves a rig: the phones in it follow (follow.py), nothing else (#1689 takes the other answers along)."""
         follow = getattr(self.cad, "follow", None)
         if follow is not None:
-            follow.follow_rigs()                      # first: a phone in the rig moves with its share, as ever
-        r, ids = self.responders, {str(u) for u in units}
-        cards = sorted({was, *r.calls.family(was)[1]})
-        marks = ",".join("?" * len(cards))
-        tables = {x[0] for x in r._rows("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        out = {(x[0], str(x[1])) for t in ("responder_follow_no", "responder_tie_out") if t in tables
-               for x in r._rows(f"SELECT person, unit FROM {t} WHERE incident IN ({marks})", cards)}
-        picks: dict[str, tuple[float, str]] = {}
-        for person, at, text in r._rows(
-                f"SELECT person, acted_at, body FROM responder_changes WHERE thing IN ({marks}) ORDER BY acted_at, id",
-                [f"call:{c}" for c in cards]):
-            unit = str((json.loads(text).get("rig") or {}).get("id"))
-            if unit in ids:
-                picks.setdefault(person, (at, unit))
-        old, new = r.standing(was), r.standing(to)
-        rigs_out = {str(x["unit_id"]) for x in self.cad.store.q(
-            "SELECT unit_id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL AND (enroute_at IS NOT NULL "
-            "OR onscene_at IS NOT NULL)", (to,))}
-
-        def of(answer, unit):
-            body = answer["body"] if answer else {}
-            return body if str((body.get("rig") or {}).get("id")) == unit else None
-
-        for person, (at, unit) in picks.items():
-            if (person, unit) in out:
-                continue
-            body, got = of(old.get(person), unit), of(new.get(person), unit)
-            followed = got is not None and got.get("by_hub") and not got.get("rig_at")
-            if followed:                               # moved by the phone in the rig: its time of pick with it
-                r.hub_answer(person, to, got["rig"], rig_at=at, as_was=got)
-            if body is None:
-                continue
-            station = body.get("status") == "arrived" and body.get("to") == "station"
-            if body.get("status") != "responding" and not station:
-                continue
-            if not followed:
-                goes = {**body, "eta_at": None}
-                if station and unit in rigs_out:
-                    goes = {"status": "responding", "to": "scene", "eta_at": None, "rig": body["rig"]}
-                r.hub_answer(person, to, body["rig"], rig_at=at, as_was=goes)
-            r.hub_leave(person, was, unit, arrived=False, station=True)     # after: never on neither call
-        return True
+            follow.follow_rigs()
 
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
@@ -169,7 +123,7 @@ class ResponderService:
         except Exception:  # noqa: BLE001
             return
         failed = ""
-        for step in (self._settle, self._sweep, self._follow, self._splits, self._cars, self.responders.work_out_circles,
+        for step in (self._settle, self._sweep, self._follow, self._cars, self.responders.work_out_circles,
                      self._reconcile, self._manning):
             try:
                 step()
@@ -208,9 +162,6 @@ class ResponderService:
             self.log(f"responders: my unit: {type(e).__name__}")
             return {}
         return {} if mine is None else {"my_unit": mine}
-
-    def _splits(self) -> None:
-        self.cad.finish_splits()                  # (a page split's answers still owed)
 
     def _sweep(self) -> None:
         now = self.clock()

@@ -3521,23 +3521,12 @@ class Cad:
                         self.store.on_assigned(iid, [n for _, n in moved])
                 except Exception as e:  # noqa: BLE001 - the move stands whatever a listener does
                     self.log(f"CAD: page split: {type(e).__name__}")
+                try:
+                    if app is not None:
+                        app.rigs_moved(was, iid, [u for u, _ in moved])
+                except Exception as e:  # noqa: BLE001 - the split is made: never undone for the answers
+                    self.log(f"CAD: page split: answers: {type(e).__name__}")
             self.auto.on_page(iid, d["units"], r["at"], named=True)
-        self.finish_splits()
-
-    def finish_splits(self) -> None:
-        """A split's answers, in the app's own database, moved after its transaction. One that fails is owed: tried
-        again here at the next county report and the app's next look."""
-        app = getattr(self, "responders", None)
-        for r in self.store.q("SELECT card_id, into_id, split_into, moved FROM page_joins WHERE moved != ''"):
-            try:
-                if app is not None and not app.rigs_moved(r["into_id"], r["split_into"], json.loads(r["moved"])):
-                    continue                               # not the leader's to do
-                with self.store.tx() as db:
-                    db.execute("UPDATE page_joins SET moved = '' WHERE card_id = ?", (r["card_id"],))
-            except FencedWrite:
-                raise
-            except Exception as e:  # noqa: BLE001 - owed, not lost
-                self.log(f"CAD: page split: answers: {type(e).__name__}")
 
     def _move_rigs(self, db, r: dict, d: dict, was: int, to: int, named: set[int]) -> list[tuple[int, str]]:
         """The split's rigs, moved inside the split's transaction, never off the old call without being on the new one:
@@ -3581,7 +3570,6 @@ class Cad:
             self.store._event(db, to, "status", f"{x['name']} moved here with its page", "Paging · auto", uid, now)
             out.append((uid, x["name"]))
         if out:
-            db.execute("UPDATE page_joins SET moved = ? WHERE card_id = ?", (json.dumps([u for u, _ in out]), r["card_id"]))
             self.store._staffed(db, to, "Paging · auto", now)
         return out
 

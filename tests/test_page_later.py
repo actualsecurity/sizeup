@@ -538,8 +538,6 @@ def split_by_hand(hub, tmp_page_at=None, units=("E60",)):
 
         def split_join(card, into, to, move=None):
             with hub.cad.store.tx() as db:
-                db.execute("INSERT OR REPLACE INTO page_joins (card_id, into_id, at, page, known, split_into) VALUES "
-                           "(?, ?, ?, '{}', 0, ?)", (card, into, at, to))
                 move(db)
 
         hub.cad.sources.split_join = split_join
@@ -587,7 +585,7 @@ def answered(hub, inc, who):
     return next((i for i in hub.r.responders(inc, who, PC)["items"] if i["person"]["id"] == who), None)
 
 
-def test_an_answer_with_the_rig_given_after_the_page_goes_with_it(tmp_path):
+def test_an_answer_of_somebody_not_in_the_rig_stays_as_after_a_persons_move(tmp_path):
     hub = All(tmp_path)
     hub.cad.responders = hub.service
     a, split = split_by_hand(hub)
@@ -596,7 +594,7 @@ def test_an_answer_with_the_rig_given_after_the_page_goes_with_it(tmp_path):
     b = split()
     hub.turn()
     assert open_row(hub)["incident_id"] == b
-    assert answered(hub, a, hub.cy) is None and answered(hub, b, hub.cy)["rig"]["name"] == "E60"
+    assert answered(hub, a, hub.cy)["rig"]["name"] == "E60" and answered(hub, b, hub.cy) is None
 
 
 def test_an_answer_that_named_the_old_call_before_the_page_keeps_the_rig_there(tmp_path):
@@ -613,7 +611,6 @@ def test_an_answer_that_named_the_old_call_before_the_page_keeps_the_rig_there(t
 def test_a_phone_in_the_rig_follows_the_split(tmp_path):
     hub = FollowHub(tmp_path)
     hub.cad.responders = ResponderService(hub.r, hub.cad, lambda: hub.mdb.may_write(), hub.log.append)
-    hub.cad.follow = hub.f                                  # (as wire.py has it)
     inc = board_call(hub.cad, "E60")                              # as test_rig_follow's inside(), the page before her tap
     hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})
     a, at = inc["id"], hub.clock.t + 1
@@ -640,73 +637,6 @@ def test_a_phone_in_the_rig_follows_the_split(tmp_path):
     assert hub.listed({"id": a}) is None and hub.listed({"id": b})["rig"]["name"] == "E60"
 
 
-def test_moved_answers_keep_the_order_of_the_first_pick(tmp_path):
-    hub = All(tmp_path)
-    hub.cad.responders = hub.service
-    a, split = split_by_hand(hub)
-    hub.clock.t += 10
-    first = hub.clock.t
-    responding(hub, a, hub.dee)
-    hub.clock.t += 10
-    second = hub.clock.t
-    responding(hub, a, hub.cy)
-    hub.clock.t += 10
-    responding(hub, a, hub.dee)                              # said again: her first pick still counts
-    b = split()
-    moved = hub.r.standing(b)
-    assert (moved[hub.dee]["body"]["rig_at"], moved[hub.cy]["body"]["rig_at"]) == (first, second)
-    assert moved[hub.dee]["id"] < moved[hub.cy]["id"]
-
-
-def at_station(hub, a, who):
-    responding(hub, a, who, to="station")
-    hub.seq += 1
-    hub.r.set_response(who, PC, a, {"status": "arrived", "seq": hub.seq, "age_s": 0})
-
-
-@pytest.mark.parametrize("out", [True, False])
-def test_somebody_at_the_firehouse_for_the_rig_goes_with_it(tmp_path, out):
-    hub = All(tmp_path)
-    hub.cad.responders = hub.service
-    a, split = split_by_hand(hub)
-    hub.clock.t += 10
-    at_station(hub, a, hub.cy)
-    if out:
-        hub.cad.store.set_unit_status(open_row(hub)["unit_id"], hub.cad.store.lists.status_for("enroute"),
-                                      "Radio · auto", by="radio")
-    b = split()
-    got = answered(hub, b, hub.cy)
-    assert answered(hub, a, hub.cy) is None
-    assert (got["status"], got["to"]) == (("responding", "scene") if out else ("arrived", "station"))
-
-
-def test_arrived_at_the_scene_stays(tmp_path):
-    hub = All(tmp_path)
-    hub.cad.responders = hub.service
-    a, split = split_by_hand(hub)
-    hub.clock.t += 10
-    responding(hub, a, hub.cy)
-    hub.seq += 1
-    hub.r.set_response(hub.cy, PC, a, {"status": "arrived", "seq": hub.seq, "age_s": 0})
-    b = split()
-    assert answered(hub, a, hub.cy)["status"] == "arrived" and answered(hub, b, hub.cy) is None
-
-
-@pytest.mark.parametrize("table", ["responder_follow_no", "responder_tie_out"])
-def test_not_in_the_rig_stays_behind(tmp_path, table):
-    hub = All(tmp_path)
-    hub.cad.responders = hub.service
-    a, split = split_by_hand(hub)
-    hub.clock.t += 10
-    responding(hub, a, hub.cy)
-    with hub.r._tx() as db:
-        db.execute(f"CREATE TABLE IF NOT EXISTS {table} (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER "
-                   "NOT NULL, PRIMARY KEY (person, unit, incident))")
-        db.execute(f"INSERT INTO {table} VALUES (?, ?, ?)", (hub.cy, str(open_row(hub)["unit_id"]), a))
-    b = split()
-    assert answered(hub, a, hub.cy) and answered(hub, b, hub.cy) is None
-
-
 def test_a_guessed_times_mark_moves_with_the_rig(tmp_path):
     hub = All(tmp_path)
     a, split = split_by_hand(hub)
@@ -723,23 +653,18 @@ def test_a_guessed_times_mark_moves_with_the_rig(tmp_path):
         assert (r["assignment_id"], r["incident_id"], r["marked"]) == (open_row(hub)["id"], b, 1)
 
 
-def test_answers_that_could_not_be_moved_are_moved_at_the_next_look(tmp_path):
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_app_is_told_once_of_a_split_and_its_failure_undoes_nothing(tmp_path, fails):
     hub = All(tmp_path)
     hub.cad.responders = hub.service
     a, split = split_by_hand(hub)
-    hub.clock.t += 10
-    responding(hub, a, hub.cy)
-    real = hub.r.hub_leave
+    unit, told = open_row(hub)["unit_id"], []
 
-    def broken(*x, **k):
-        raise OSError("disk")
+    def rigs_moved(*x):
+        told.append(x)
+        if fails:
+            raise OSError("disk")
 
-    hub.r.hub_leave = broken
+    hub.service.rigs_moved = rigs_moved
     b = split()
-    assert answered(hub, a, hub.cy)
-    hub.r.hub_leave = real
-    hub.log.clear()
-    hub.turn()
-    assert answered(hub, a, hub.cy) is None and answered(hub, b, hub.cy)["rig"]["name"] == "E60"
-    hub.turn()                                                       # and again: nothing more
-    assert answered(hub, b, hub.cy) and answered(hub, a, hub.cy) is None
+    assert told == [(a, b, [unit])] and open_row(hub)["incident_id"] == b
