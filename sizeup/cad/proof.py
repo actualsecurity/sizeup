@@ -52,8 +52,9 @@ HEARD, NOT_HEARD, ASKING = "second_model", "second_reads_else", "asking"
 CONSOLE_BARE, NO_ANSWER, NO_WORDS = "console_time", "no_answer", "no_words"
 
 # What may stand beside the word, or a time, in a bare text: these exact phrases, and no other word
-_FILLER = ("let me see", "the time is", "time is", "the time", "time", "hours", "hrs", "at", "sixty control", "60 control",
+_FILLER = ("let me see", "the time is", "time is", "the time", "time", "hours", "hrs", "sixty control", "60 control",
            "control")
+_FILLER_CONSOLE = ("at",)        # (from a radio "at 1412" may be a house number)
 _ACKS = ("copy", "copied", "received", "roger", "okay", "ok", "affirmative", "affirm", "10-4", "10 4")
 _WORD = re.compile(r"\d+(?:[:.,\-]\d+)*|[^\W\d_]+(?:'[^\W\d_]+)*")      # (any script: nothing is skipped over)
 
@@ -101,7 +102,8 @@ def _left(text: str, keywords: Sequence[str], acks: bool) -> tuple[list[str], bo
     words = _WORD.findall(str(text or "").lower())
     said = {i for _a, _n, got in _matches(words, keywords) for i in got}
     words = [w for i, w in enumerate(words) if i not in said]
-    drop = [(p.split(), False) for p in _FILLER] + ([(p.split(), True) for p in _ACKS] if acks else [])
+    drop = [(p.split(), False) for p in _FILLER + (_FILLER_CONSOLE if acks else ())] + (
+        [(p.split(), True) for p in _ACKS] if acks else [])
     drop.sort(key=lambda d: (-len(d[0]), not d[1]))                  # longest first
     left, acked, i = [], False, 0
     while i < len(words):

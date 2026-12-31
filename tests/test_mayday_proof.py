@@ -165,6 +165,23 @@ def test_a_restart_or_new_leader_settles_a_pending_one_at_once(tmp_path):
     assert rows(again) == [("t1", 1, END - 2)]
 
 
+def test_one_pending_through_a_long_outage_is_shown_not_lost(tmp_path):
+    cad, clock, _, _ = setup(tmp_path)
+    cad.alarms.on_traffic(one())
+    clock.t = END + 31 * 60
+    again = make_cad(tmp_path, clock=clock)
+    again.alarms.settle()
+    assert rows(again) == []                                     # (too late to sound)
+    assert [p["traffic_id"] for p in again.alarms.possible(clock.t)] == ["t1"]
+
+
+@pytest.mark.parametrize("who", ["rig", "unknown"])
+def test_a_radios_at_and_a_number_may_be_a_house(who):
+    assert D("Mayday at 1412", who, second="at 1412").action == "raise"
+    assert D("Mayday, 1412.", who, second="at 1412").action == "raise"
+    assert D("Mayday at 1412", "console", second="at 1412").action == "quiet"
+
+
 def test_a_second_transmission_within_a_minute_is_proof(tmp_path):
     cad, _, _, _ = setup(tmp_path)
     cad.alarms.on_traffic(one())

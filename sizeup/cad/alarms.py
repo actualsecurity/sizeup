@@ -1375,6 +1375,8 @@ class Alarms:
                 try:
                     cfg = cfg or self.config()
                     v = self._decide_check(chk, cfg, None, float("inf"))
+                    if now - float(chk["at"]) > MAX_AGE_S:           # (a long outage: too late to alarm, never lost:
+                        v = proof.Verdict(proof.QUIET, v.reason)     #  the console's line and the Intel entry)
                     if v.action != proof.RAISE:
                         todo: list = []
                         with self._lock:

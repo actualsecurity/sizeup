@@ -3874,7 +3874,8 @@ as before; one not pushed says **No push: not ours** on its card, the reason in 
 nothing by itself; the button near, the word twice, a second transmission or a drill do at once. Else another speech
 model reads the clip, 8 s at most from the text's arrival. It hears the word: raised. Only two bare texts keep it
 quiet (an Intel entry; for a radio also a silent line on the console). Anything else raises, marked **not confirmed**;
-with no answer, 60 Control saying the word beside only a time or an acknowledgement stays quiet.
+with no answer, 60 Control saying the word beside only a time or an acknowledgement stays quiet. A check still
+waiting when the hub is back after more than 30 minutes doesn't sound any more; it is shown as such a line.
 
 | what each text may hold | a rig's or an unknown radio | 60 Control's console |
 |---|---|---|

@@ -338,7 +338,7 @@ window.Alarm = (() => {
   function possibleRow(p) {
     const r = mk("div", "alarm-notice alarm-possible");
     r.append(mk("b", "", "Possible mayday, not confirmed"), mk("span", "", ` ${p.who} on ${ch(p)} at ${hms(p.at)}`),
-      mk("span", "dim", `“${p.text}” · 2nd: “${p.second}”`), mk("span", "spacer"));
+      mk("span", "dim", `“${p.text}” · ` + (p.second ? `2nd: “${p.second}”` : "no second reading")), mk("span", "spacer"));
     if (p.has_clip) {
       const key = `p${p.id}`;
       const b = btn(st.playing === key ? "Stop" : "Play", "sm", (x) => replay({ id: key, traffic_id: p.traffic_id }, x));
