@@ -31,6 +31,8 @@ JUST_DISPATCHED, THIS_HOUR = 10, 5      # within AROUND_S, within STREET_ONLY_S:
 OTHER_KIND = 15                         # taken off
 VERY, LIKELY, POSSIBLE = 70, 45, 20     # the least score of each level; under POSSIBLE: not listed
 AT_MOST = 3
+LISTED_AFTER_S = 30 * 60.0   # a call dispatched this long after the page is still listed; past AROUND_S at most
+#                              "possible" unless it is the same address
 # unsure(): the two best closer than this. Above what the time alone adds, below what any evidence of its own does
 CLOSE_SCORES = 15
 
@@ -277,7 +279,9 @@ def level(score: int) -> str:
 
 
 def _place(page: Page, addresses: Sequence[str], call: Open) -> tuple[int, str, bool]:
-    """(score, words, one digit off) of the best tie between the page's place and the call's; (0, "", False): none."""
+    """(score, words, one digit off) of the best tie between the page's place and the call's; (0, "", False): none.
+    One digit off: in or out ("misread"). Another digit of the same length ("near": the house next door may be it) is
+    only a number close by (pagematch: neither for nor against)."""
     from sizeup.cad import pagematch
     from sizeup.cad.sources import halved
     from sizeup.cad.upgrade import fit
@@ -294,10 +298,10 @@ def _place(page: Page, addresses: Sequence[str], call: Open) -> tuple[int, str, 
                 got = (STREET_NO_NUMBER, "same street", False)
             elif number in ("exact", "doubled", "range"):
                 got = (SAME_ADDRESS, "same address", False)
-            elif number in ("misread", "near"):
+            elif number == "misread":
                 got = (DIGIT_OFF, "one digit off", True)
-            elif apart is not None and apart <= FEW_NUMBERS:
-                got = (CLOSE_BY, f"{apart} numbers away", False)
+            elif apart is not None and (number == "near" or apart <= FEW_NUMBERS):
+                got = (CLOSE_BY, f"{apart} number{'s' * (apart != 1)} away", False)
             else:
                 got = (FAR_ON_STREET, "same street", False)
         elif page.said and fit(page.said, address) == "same":            # an intersection, a mile marker
@@ -321,7 +325,15 @@ def _ago(page: Page, call: Open) -> tuple[int, str]:
     return JUST_DISPATCHED if abs(gap) <= AROUND_S else THIS_HOUR, words
 
 
-def _rate_one(page: Page, call: Open, theirs: bool, last: int | None) -> Rating | None:
+def _may_be_very(page: Page, call: Open, place: int, evidence: bool, chosen: bool) -> bool:
+    """What "very likely" may rest on: the same address; a named place with other evidence; a digit in or out that a
+    join accepts; the upgrade rules' own choice. Never a number close by, a cross street or the street alone."""
+    if place == SAME_ADDRESS or chosen or place == NAMED_PLACE and evidence:
+        return True
+    return place == DIGIT_OFF and same_place(page, call)
+
+
+def _rate_one(page: Page, call: Open, theirs: bool, last: int | None, chosen: bool) -> Rating | None:
     from sizeup.cad.upgrade import usable
     addresses = [a for a in call.addresses if a and _in_town(page, a)]
     if call.addresses and not addresses:                            # another town
@@ -343,6 +355,10 @@ def _rate_one(page: Page, call: Open, theirs: bool, last: int | None) -> Rating 
     reasons = [where, f"{rigs[0]} is on it" if len(rigs) == 1 else f"{', '.join(rigs)} on it" if rigs else "",
                "same kind of call" if kin else "", "says upgrade of the last alarm" if upgraded else "", ago,
                "another kind of call" if differ else ""]
+    if not _may_be_very(page, call, place, kin or bool(rigs) or upgraded, chosen and upgraded):
+        score = min(score, VERY - 1)
+    if call.dispatched > page.at + AROUND_S and place != SAME_ADDRESS:     # the county's event came well after
+        score = min(score, LIKELY - 1)
     against = [w for w, so in (("another address", elsewhere),
                                ("says another call", bool(_SEPARATE.search(page.text or ""))),
                                ("another town's or department's page", theirs)) if so]
@@ -352,12 +368,15 @@ def _rate_one(page: Page, call: Open, theirs: bool, last: int | None) -> Rating 
     return Rating(call.id, named, score, tuple(x for x in (*reasons, *against) if x)) if named else None
 
 
-def rate(page: Page, calls: Sequence[Open], theirs: bool = False, last: int | None = None) -> list[Rating]:
+def rate(page: Page, calls: Sequence[Open], theirs: bool = False, last: int | None = None,
+         chosen: bool = False) -> list[Rating]:
     """The open calls the page is at all plausibly part of, best first, at most AT_MOST. calls: no notices. theirs:
-    another town's or department's page. last: the call the upgrade rules say "your last alarm" is (upgrade.which_call).
+    another town's or department's page. last: the call the upgrade rules say "your last alarm" is (upgrade.which_call);
+    chosen: they chose it (else they only ask).
     Read by no join: page_call alone joins."""
     then = {c.id: abs(page.at - c.dispatched) for c in calls}
-    got = [r for c in calls if c.dispatched <= page.at + AROUND_S and (r := _rate_one(page, c, theirs, last))]
+    got = [r for c in calls
+           if c.dispatched <= page.at + LISTED_AFTER_S and (r := _rate_one(page, c, theirs, last, chosen))]
     return sorted(got, key=lambda r: (-r.score, then[r.id], r.id))[:AT_MOST]
 
 

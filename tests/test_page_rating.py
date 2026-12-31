@@ -10,6 +10,7 @@ import pytest
 from sizeup.cad import laterpage
 from sizeup.cad import sources as src
 from sizeup.cad.laterpage import CLOSE_SCORES, LIKELY, POSSIBLE, VERY, Open, Page, Rating, rate, unsure
+from sizeup.fence import FencedWrite
 from sizeup.intel.events import KEEP_EVENTS_S
 from tests.test_page_later import Whole, later, phone_title, rigs, scene
 from tests.test_page_later import streets  # noqa: F401 - the made-up street map, for every test here
@@ -37,8 +38,8 @@ def got(p, *calls, **kw):
     (page(family=frozenset(), at=240.0), call(), "very likely", ["same address", "dispatched 4 min before"]),
     (page("4 Sampleford Avenue"), call(), "likely",
      ["one digit off", "same kind of call", "dispatched 30 min before"]),
-    (page("48 Sampleford Avenue"), call(), "likely",
-     ["one digit off", "same kind of call", "dispatched 30 min before"]),
+    (page("48 Sampleford Avenue"), call(), "likely",                     # "near": neither for nor against
+     ["4 numbers away", "same kind of call", "dispatched 30 min before"]),
     (page("52 Sampleford Avenue"), call(), "likely",
      ["8 numbers away", "same kind of call", "dispatched 30 min before"]),
     (page("312 Sampleford Avenue"), call(), "possible",
@@ -75,6 +76,48 @@ def towns(monkeypatch):
     for name in ("TOWNS", "TOWN_OF"):
         monkeypatch.setattr(src, name, getattr(src, name))
     src.set_towns(["Port Chester", "Rye Brook"])
+
+
+# never "very likely" for a neighbouring house, however much else agrees
+@pytest.mark.parametrize("p,c,words", [
+    (page("49 Sampleford Avenue", at=240.0, units=("E60",)), call(address="47 SAMPLEFORD AVE"), "2 numbers away"),
+    (page("45 Sampleford Avenue", at=240.0, units=("E60",)), call(), "1 number away"),
+    (page("52 Sampleford Avenue", at=240.0, units=("E60",)), call(), "8 numbers away"),
+    (page("7 Modelton Street", at=240.0, units=("E60",)), call(crosses="Modelton St and Specimen Pl"), "cross street"),
+    (page("Sampleford Avenue", at=240.0, units=("E60",)), call(), "same street"),
+])
+def test_close_by_is_at_most_likely(p, c, words):
+    [r] = rate(p, [c])
+    assert r.level == "likely" and r.score < VERY and r.reasons[0] == words
+    [r] = rate(p, [c], last=1)                              # the upgrade rules only asking about it
+    assert r.level == "likely"
+
+
+def test_what_may_be_very_likely():
+    def one(p, c, **kw):
+        [r] = rate(p, [c], **kw)
+        return r.level
+
+    short = page("4 Sampleford Avenue", at=240.0, units=("E60",))         # a digit short: page_call takes it
+    assert one(short, call()) == "very likely"
+    assert one(page(at=240.0), call(address="42-46 SAMPLEFORD AVE")) == "very likely"
+    assert one(page("4444 Sampleford Avenue", at=240.0), call()) == "very likely"          # said twice
+    named = call(address="9 MODELTON ST : @SPECIMEN COURT", names=("SPECIMEN COURT",))
+    assert one(page("Specimen Court", text="at Specimen Court"), named) == "very likely"
+    assert one(page("Specimen Court", text="at Specimen Court", family=frozenset()), named) != "very likely"
+    near = page("45 Sampleford Avenue", at=240.0, units=("E60",))
+    assert one(near, call(), last=1, chosen=True) == "very likely"
+
+
+@pytest.mark.parametrize("p,level_,listed", [
+    (page(at=1800.0, units=("E60",)), "very likely", True),                    # the same address
+    (page("48 Sampleford Avenue", at=1800.0, units=("E60",)), "possible", True),
+    (page("", at=1800.0, units=("E60",)), "possible", True),
+])
+def test_a_county_event_dispatched_well_after_the_page(p, level_, listed):
+    [r] = rate(p, [call(disp=1800.0 + 20 * 60)])
+    assert r.level == level_ and "dispatched 20 min after" in r.reasons
+    assert rate(p, [call(disp=1800.0 + 31 * 60)]) == []
 
 
 def test_another_towns_page_is_only_possible():
@@ -180,11 +223,43 @@ def test_a_person_merges_and_undoes(tmp_path):
     assert [r["outcome"] for r in stored(rig) if r["card_id"] == card] == ["undone"]
 
 
-def test_left_alone(tmp_path):
+def test_a_dismissed_card_is_dismissed_not_left_alone(tmp_path):
     rig, a, card = ask(tmp_path)
     rig.cad.store.dismiss(card, operator="JD", reason="test")
     rig.cad.sources.tick()
+    assert [r["outcome"] for r in stored(rig) if r["card_id"] == card] == ["dismissed"]
+
+
+def test_an_accepted_card_is_left_alone(tmp_path):
+    rig, a, card = ask(tmp_path)
+    rig.cad.store.accept(card, operator="JD")
+    rig.cad.sources.tick()
     assert [r["outcome"] for r in stored(rig) if r["card_id"] == card] == ["alone"]
+
+
+def test_a_call_rated_after_the_outcome_settled_gets_it_too(tmp_path):
+    rig, a, card = ask(tmp_path)
+    rig.cad.sources.merge_page(card, a, "JD")
+    rig.cad.sources.tick()
+    with rig.cad.store.tx() as db:
+        db.execute("INSERT INTO page_ratings (ref, call_id, card_id, level, score, reasons, unsure, at) SELECT ref, 999, "
+                   "card_id, level, score, reasons, unsure, at FROM page_ratings WHERE card_id = ?", (card,))
+    rig.cad.sources.tick()
+    assert {(r["outcome"], r["outcome_call"]) for r in stored(rig) if r["card_id"] == card} == {("person", a)}
+
+
+def test_a_hub_that_is_not_the_leader_says_nothing(tmp_path, monkeypatch):
+    rig, a, card = ask(tmp_path)
+    rig.cad.store.dismiss(card, operator="JD", reason="test")
+    said = []
+    rig.cad.sources.log = said.append
+
+    def fenced():
+        raise FencedWrite("standby")
+
+    monkeypatch.setattr(rig.cad.store, "tx", fenced)
+    rig.cad.sources._settle_ratings(rig.clock.t)
+    assert said == []
 
 
 def test_the_countys_own_event_splits_it_off(tmp_path):

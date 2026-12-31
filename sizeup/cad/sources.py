@@ -210,7 +210,7 @@ the rigs it brought move there (split_join) and it sounds as a new call. The rec
 
 Every page is also rated against the open calls (#1707, laterpage.rate; either dispatch mode), before any join and again,
 while its card waits, when the county reports: page_ratings, shown on its card and on the call it is on, with what
-became of it (rule, person, split, undone, alone). Nothing reads a rating to join or alert.
+became of it (rule, person, split, undone, alone, dismissed). Nothing reads a rating to join or alert.
 """
 
 from __future__ import annotations
@@ -394,7 +394,8 @@ CREATE TABLE IF NOT EXISTS page_ratings (     -- how likely a page is each open 
   unsure INTEGER NOT NULL,              -- laterpage.unsure, of this page's whole rating
   at REAL NOT NULL,
   current INTEGER NOT NULL DEFAULT 1,   -- 0: a later rating of the page no longer lists this call
-  outcome TEXT NOT NULL DEFAULT '',     -- rule | person (joined) | split | undone | alone; '': still waiting
+  outcome TEXT NOT NULL DEFAULT '',     -- rule | person (joined) | split | undone | alone (accepted on its own) |
+  --                                       dismissed (a false page, say: not against the rules); '': still waiting
   outcome_call INTEGER,                 -- the call it was joined to, split to or taken out of
   PRIMARY KEY (ref, call_id)
 );
@@ -3875,10 +3876,11 @@ class Sources:
         try:
             said, choice = self.upgrade_choice(at, location, data, exclude=card)
             last = (choice.join or choice.ask) if said == "upgrade" and choice is not None else None
+            chosen = last is not None and choice.join is not None
             theirs = bool(data.get("other_town")) or str((data.get("f") or {}).get("type_note") or "").startswith("mutual aid")
             got = laterpage.rate(self.later_page(at, location, data),
                                  self._rated_calls(card) if calls is None else [c for c in calls if c.id != card],
-                                 theirs, last)
+                                 theirs, last, chosen)
             self._keep_rating(ref, card, got, laterpage.unsure(got))
         except FencedWrite:
             raise
@@ -3941,8 +3943,8 @@ class Sources:
             return "rule", on
         if m := next((m for m in merges if m["separate_at"] is not None), None):
             return "split", m["into_id"]
-        if card and self.store.incident(card)["status"] != "queued":
-            return "alone", None
+        if card and (status := self.store.incident(card)["status"]) != "queued":
+            return "dismissed" if status == "dismissed" else "alone", None
         return "", None
 
     def _settle_ratings(self, now: float) -> None:
@@ -3950,16 +3952,18 @@ class Sources:
             if self.store.q("SELECT 1 FROM page_ratings WHERE at < ? LIMIT 1", (now - KEEP_EVENTS_S,)):
                 with self.store.tx() as db:
                     db.execute("DELETE FROM page_ratings WHERE at < ?", (now - KEEP_EVENTS_S,))
-            seen = set()
-            for r in self.store.q("SELECT ref, card_id, outcome, outcome_call FROM page_ratings WHERE at > ?",
-                                  (now - RATING_SETTLES_S,)):
-                if r["ref"] in seen:
-                    continue
-                seen.add(r["ref"])
-                got = self._outcome(r["ref"], r["card_id"])
-                if got != (r["outcome"], r["outcome_call"]):
+            # every row of a page looked at lately: a call rated after its outcome settled gets it too
+            pages: dict[str, list] = {}
+            for r in self.store.q("SELECT ref, card_id, outcome, outcome_call FROM page_ratings WHERE ref IN "
+                                  "(SELECT ref FROM page_ratings WHERE at > ?)", (now - RATING_SETTLES_S,)):
+                pages.setdefault(r["ref"], []).append(r)
+            for ref, rows in pages.items():
+                got = self._outcome(ref, next((r["card_id"] for r in rows if r["card_id"]), None))
+                if any(got != (r["outcome"], r["outcome_call"]) for r in rows):
                     with self.store.tx() as db:
-                        db.execute("UPDATE page_ratings SET outcome = ?, outcome_call = ? WHERE ref = ?", (*got, r["ref"]))
+                        db.execute("UPDATE page_ratings SET outcome = ?, outcome_call = ? WHERE ref = ?", (*got, ref))
+        except FencedWrite:
+            return                                           # not the leader: the leader's to write, nothing to say
         except Exception as e:  # noqa: BLE001 - a record only: the ticker goes on
             self.log(f"incident sources: page ratings: {type(e).__name__}")
 
