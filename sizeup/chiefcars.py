@@ -22,6 +22,7 @@ begins under the CAD's lock, and the CAD's lock is never taken inside one.
     car_of(email), is_car(unit), allowed(email, device)   for the car's own location (cad/rigs.py, follow.py)"""
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 from collections.abc import Callable
@@ -199,13 +200,15 @@ class ChiefCars:
             self.refresh()
             if not self.cad.may_write() or not self.responders.mdb.may_write():
                 return
-            for step in (self._take_off, self._put_on):
-                try:
-                    step()
-                except FencedWrite:
-                    return                                 # no longer the leader: the next one looks
-                except Exception as e:  # noqa: BLE001 - the class only; tried again at the next turn
-                    self.log(f"chief cars: {type(e).__name__}")
+            rigs = self.responders.rigs
+            with rigs.one_read() if rigs is not None else contextlib.nullcontext():
+                for step in (self._take_off, self._put_on):
+                    try:
+                        step()
+                    except FencedWrite:
+                        return                             # no longer the leader: the next one looks
+                    except Exception as e:  # noqa: BLE001 - the class only; tried again at the next turn
+                        self.log(f"chief cars: {type(e).__name__}")
 
     def _take_off(self) -> None:
         """A changed answer: what the app put on, and nothing has confirmed since, comes off."""

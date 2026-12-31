@@ -504,7 +504,7 @@ def test_a_rig_tie_moves_to_the_drivers_list_once_and_is_logged(on):
     assert stored(on, "val") == "L92,E91" and tied_to(on, "val") == ""
     assert stored(on, "jordan") == "" and tied_to(on, "jordan") == "X2999"
     log = on.cad.settings.audit_log("users")
-    assert sum(r["operator"].endswith("drivers lists") for r in log) == 2       # the list, and the tie gone
+    assert sum(r["operator"].endswith("drivers lists") for r in log) == 3       # the list, the tie gone, the unit
 
 
 def test_a_tie_the_list_already_has_adds_nothing(on):

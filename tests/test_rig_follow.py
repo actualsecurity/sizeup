@@ -886,7 +886,7 @@ def test_not_in_the_rig_keeps_the_order_of_the_locks(tmp_path, monkeypatch, who)
 
 def test_the_two_locks_are_never_taken_both_ways_round(tmp_path, monkeypatch):
     hub = All(tmp_path)
-    post(hub.cad, action="tie", id=person(hub.cad, DEE), unit="L31")
+    tie_from_before(hub, DEE, "L31")
     hub.cad.rigs.choose_phone(DEE, PD)
     bad = watch(hub, monkeypatch)
     first = assumed_on(hub)
@@ -1414,7 +1414,7 @@ def test_the_rig_left_without_them_and_they_are_shown_only_to_the_new_wording(tm
     hub.f.consent(hub.cy, PC, True, version)
     hub.answer(inc, to="station", unit="E60", who=hub.cy, phone=PC)
     hub.near_call(north=0.0)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "call": inc["id"]})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": inc["id"]})
     hub.near_call(north=0.0)
     hub.clock.t += rig.FOLLOW_ASK_S
     hub.near_call(north=0.0)
@@ -1431,7 +1431,7 @@ def behind(hub, inc, who=None, phone=PC, version=2, north=0.0):
     hub.f.consent(who, phone, True, version)
     hub.answer(inc, to="station", unit="E60", who=who, phone=phone)
     hub.near_call(who, phone, north=north)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "call": inc["id"]})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": inc["id"]})
     hub.near_call(who, phone, north=north)
     hub.clock.t += rig.FOLLOW_ASK_S
     hub.near_call(who, phone, north=north)
@@ -1490,7 +1490,7 @@ def test_two_people_left_behind_each_have_their_own_end(tmp_path):
         hub.f.consent(who, phone, True, 2)
         hub.answer(inc, to="station", unit="E60", who=who, phone=phone)
         hub.near_call(who, phone, north=0.0)
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "call": inc["id"]})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": inc["id"]})
     for pause in (0, rig.FOLLOW_ASK_S):
         hub.clock.t += pause
         for who, phone in both:
@@ -1504,7 +1504,7 @@ def test_a_swapped_rig_leaves_them_as_they_were_left(tmp_path):
     hub = All(tmp_path)
     inc = empty(hub)
     assert behind(hub, inc)["left_behind"] is True
-    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.eta.quarters_status, "call": inc["id"]})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.eta.quarters_status, "incident_id": inc["id"]})
     hub.cad.store.assign(inc["id"], [uid(hub.cad, "L31")], "x")
     assert hub.f.my_rig(hub.cy, PC)["name"] == "E60" and is_behind(hub)
     assert hub.cad.positions().get("L31") is None
@@ -1531,3 +1531,20 @@ def test_a_later_yes_from_a_hub_without_wordings_is_the_first_wording(tmp_path):
         hub.mdb.db.execute("UPDATE responder_rig_sharing SET acted_at = acted_at + 100 WHERE person = ?", (hub.cy,))
         hub.mdb.db.commit()
     assert hub.f.wording(hub.cy, PC) == 1
+
+
+def test_everybody_asked_which_rig_is_asked_where_they_are(tmp_path):
+    hub = All(tmp_path)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '', rank = '' WHERE email = ?", (CY,))
+    assert hub.r.rigs.may(hub.cy) and hub.f.sharing_of(hub.cy, PC) == "unasked"
+
+
+def test_crews_with_the_rig_is_never_noted_as_having_put_it_on(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (CY,))
+    hub.there(inc=inc)
+    mark = hub.f._mark((hub.cy, PC))
+    assert mark["in_rig"] and not mark.get("put") and hub.on(inc, "E60") is None

@@ -485,6 +485,7 @@ class CadRigs:
     def __init__(self, cad):
         self.cad, self.store = cad, cad.store
         self._units: tuple[int, list[dict]] | None = None        # (the CAD's rev, ours(): 60 phones ask for one board)
+        self._memo = threading.local()                           # one_read()
 
     def may(self, person: str) -> bool:
         """Is this person asked which rig (see choosing)."""
@@ -520,20 +521,39 @@ class CadRigs:
         drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
         return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None, []
 
+    @contextmanager
+    def one_read(self):
+        """drives() reads every driver list once inside this (one turn's look at the answers, on this thread)."""
+        if getattr(self._memo, "got", None) is not None:
+            yield
+            return
+        self._memo.got = []
+        try:
+            yield
+        finally:
+            self._memo.got = None
+
     def drives(self, person: str, unit: str) -> bool:
         """May this person's word move this unit (#1678)? With `driver_lists` only its driver's; without, anybody's
         who is asked, as before."""
-        got = self.drivers([person])
+        memo = getattr(self._memo, "got", None)
+        if memo is None:
+            got = self.drivers([person])
+        else:
+            if not memo:
+                memo.append(self.drivers(None))
+            got = memo[0]
         return got is None or unit in got.get(person, ())
 
-    def drivers(self, people: list[str]) -> dict[str, frozenset] | None:
+    def drivers(self, people: list[str] | None) -> dict[str, frozenset] | None:
         """person -> the units they drive (#1678): their driver list, and a chief's own car. None without
-        `driver_lists`: nobody can be told from crew by it."""
+        `driver_lists`: nobody can be told from crew by it. people None: everybody."""
         if not getattr(self.cad, "driver_lists", False):
             return None
         rows = self.store.q(
             "SELECT o.id, o.rigs, u.name AS car FROM operators o LEFT JOIN units u ON u.name = o.rig_unit AND "
-            f"u.kind = 'chief' WHERE o.id IN ({','.join('?' * len(people))})", tuple(people))
+            f"u.kind = 'chief'" + ("" if people is None else f" WHERE o.id IN ({','.join('?' * len(people))})"),
+            tuple(people or ()))
         return {str(r["id"]): driverlists.drives(driverlists.codes(r["rigs"])) | ({r["car"]} if r["car"] else set())
                 for r in rows}
 
