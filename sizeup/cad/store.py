@@ -189,6 +189,20 @@ def scene_unsure(a: str = "a") -> str:
     return f"(EXISTS (SELECT 1 FROM auto_onscene WHERE assignment_id = {a}.id AND marked = 1))"
 
 
+def live_guess(t: str = "t", s: str = "s", u: str = "u", a: str = "a") -> str:
+    """SQL: the status a rig has is still only worked out (talking.py): marked on the row `t` (auto_talking or
+    auto_onscene), its step `s` (auto_steps) not undone and still the status of the unit `u`, the assignment `a` open.
+    The one rule: the rows the console and the app are sent (guessed()) and Talking._live() both use it."""
+    return f"{t}.marked = 1 AND {s}.undone_at IS NULL AND {u}.status = {s}.status AND {a}.cleared_at IS NULL"
+
+
+def guessed(a: str = "a", u: str = "u") -> str:
+    """SQL: live_guess() of either table, for the assignments row `a` of the unit `u`."""
+    return "(" + " OR ".join(f"EXISTS (SELECT 1 FROM {table} g JOIN auto_steps gs ON gs.id = g.step_id WHERE "
+                             f"g.assignment_id = {a}.id AND {live_guess('g', 'gs', u, a)})"
+                             for table in ("auto_talking", "auto_onscene")) + ")"
+
+
 def assumed(a: str = "a") -> str:
     """SQL: the assignments row `a` is a full department rig nothing says went."""
     return (f"({a}.enroute_at IS NULL AND {a}.onscene_at IS NULL AND EXISTS "      # (a lookup by id: flat as rows pile up)
@@ -637,6 +651,7 @@ class Store:
         # transmission on no incident and not in the 60 Control feed), so such a write rebuilds nothing
         self.log = print
         self.state_rev = 0
+        self._guess_tables = False          # auto_talking, auto_onscene and auto_steps are all there (_guess_column)
         self._state_quiet = False
         self.rev = 0          # bumped on every committed change (a row written): the page refetches nothing, it's pushed
         # after a transaction is committed / rolled back (tx()); touch(id, system): a row of the radio log changed in
@@ -2815,10 +2830,20 @@ class Store:
     @staticmethod
     def _mark_assumed(a: dict) -> dict:
         """An assignment row with `assumed: True` while only the full department rule has it on the call (assumed()),
-        else without the key: what the console and the app draw lighter."""
-        if a.pop("assumed", None):
-            a["assumed"] = True
+        else without the key: what the console and the app draw lighter. `unconfirmed: True` the same way while its
+        status is only worked out (live_guess())."""
+        for key in ("assumed", "unconfirmed"):
+            if a.pop(key, None):
+                a[key] = True
         return a
+
+    def _guess_column(self) -> str:
+        """The `unconfirmed` column of an assignments query (rows a, units u). 0 on a database without the tables yet
+        (one no new build has started on); looked for again until it has them, then never."""
+        if not self._guess_tables:
+            self._guess_tables = len(self.q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN "
+                                            "('auto_talking', 'auto_onscene', 'auto_steps')")) == 3
+        return f"{guessed() if self._guess_tables else 0} AS unconfirmed"
 
     def _attach(self, rows: list[dict], max_events: int = 300) -> list[dict]:
         """Each event with its assignments, chronology and dispatch log."""
@@ -2826,8 +2851,8 @@ class Store:
             return rows
         ids = [r["id"] for r in rows]
         marks = ",".join("?" * len(ids))
-        assigns = self.q(f"SELECT a.*, u.name, u.kind, u.status, u.board, a.cleared_at IS NULL AND {assumed('a')} AS assumed "
-                         f"FROM assignments a JOIN units u ON u.id = a.unit_id "
+        assigns = self.q(f"SELECT a.*, u.name, u.kind, u.status, u.board, a.cleared_at IS NULL AND {assumed('a')} AS assumed, "
+                         f"{self._guess_column()} FROM assignments a JOIN units u ON u.id = a.unit_id "
                          f"WHERE a.incident_id IN ({marks}) ORDER BY a.id", ids)
         events = self.q(f"SELECT * FROM events WHERE incident_id IN ({marks}) ORDER BY at, id", ids)
         disp = self.q(f"SELECT id, incident_id, at, operator, kind, text, unit_ids, audio_path != '' AS has_audio, audio_note, "
@@ -2901,7 +2926,7 @@ class Store:
               for r in rows}
         self._mark_notices(list(by.values()))
         for a in self.q("SELECT a.incident_id, a.unit_id, a.dispatched_at, a.enroute_at, a.onscene_at, a.cleared_at, "
-                        f"u.name, u.status, a.cleared_at IS NULL AND {assumed('a')} AS assumed "
+                        f"u.name, u.status, a.cleared_at IS NULL AND {assumed('a')} AS assumed, {self._guess_column()} "
                         "FROM assignments a JOIN units u ON u.id = a.unit_id "
                         "WHERE a.incident_id IN (SELECT value FROM json_each(?)) ORDER BY a.id", (ids,)):
             by[a["incident_id"]]["assignments"].append(self._mark_assumed(a))
