@@ -2495,7 +2495,8 @@ class App:
     def _mayday_proof(self, tid: str, how: str, text: str, model: str) -> None:
         self.cad.intel.mayday(tid, how, text)
 
-    def _alarm(self, t: Traffic, text: str | None = None, model: str | None = None, replaced: bool = False) -> None:
+    def _alarm(self, t: Traffic, text: str | None = None, model: str | None = None, replaced: bool = False,
+               was: tuple[str, str] = ("", "")) -> None:
         """A transmission (new, or new text) to the alarms: the CAD of record raises them. A station forwarding
         to a hub doesn't (the hub does, from the same transmission). Another P25 system's (#409) raises none,
         whichever way it comes (new, a re-run's text, the hub's copy). A late one (#747: from while sizeup was down) still
@@ -2511,12 +2512,26 @@ class App:
              "model": str(getattr(t, "model", "") or "") if model is None else model,
              "alt": str(getattr(t, "alt_text", "") or ""), "alt_model": str(getattr(t, "alt_model", "") or ""),
              "replaced": replaced}
+        if not d["alt"].strip() and was[0].strip():      # (#1697: what another engine read there before)
+            d["alt"], d["alt_model"] = was
         if getattr(t, "late_fill", False):
             d["late_fill"] = True       # (#927: words that came long after air: labelled late; too old, a notice)
         d["unit"] = ", ".join(x.removesuffix(" EMERGENCY") for x in (t.unit or "").split(", ") if x)
         try:
             self.cad.alarms.on_traffic(d)
         except Exception as e:  # the alarms must never stop the monitor (it logs; the next text tries again)
+            log(f"alarms: {t.id}: {type(e).__name__}: {e}")
+
+    def _alarm_quiet(self, t: Traffic, words: str, model: str, was: tuple[str, str] = ("", "")) -> None:
+        """The catch-up's words (#1697): to the alarms only when they hold an alarm phrase, by the alarms' own rules for
+        late words (labelled late; too old to push, a notice or nothing; never twice for one transmission). Any other
+        words of a caught-up clip set off nothing, its emergency button (alarmed at its close) neither. The same proof as
+        a live one's (#1664). was: the row's text before and its model (another engine read the clip meanwhile): the
+        second answer, when it is another model's."""
+        try:
+            if words and self.cad.alarms.says(words):
+                self._alarm(t, words, model, replaced=True, was=was)
+        except Exception as e:  # the alarms must never stop the monitor
             log(f"alarms: {t.id}: {type(e).__name__}: {e}")
 
     def _alarm_now(self, t: Traffic) -> None:
@@ -2786,14 +2801,20 @@ class App:
     def stt_held(self, ids) -> dict:
         """(station; the hub's call, #927, read only) After this process started again: which of these clips, sent at
         their close, it still has for whisper (saved at the stop and queued again, or new): held; whose text went up
-        (or is about to): sent; and the ones it doesn't know (lost with a crash): unknown, the hub marks them shed at
-        once. Nothing is withdrawn. -> {held, sent, unknown}."""
+        (or is about to: still in the outbox, from the process before this one too, #1697): sent; and the ones it doesn't
+        know (lost with a crash): unknown, the hub marks them shed at once. Nothing is withdrawn.
+        -> {held, sent, unknown}."""
         if not isinstance(ids, list) or len(ids) > HELD_MAX or not all(isinstance(x, str) for x in ids):
             raise ValueError(f"ids: a list of clip ids (at most {HELD_MAX})")
         out: dict[str, list[str]] = {"held": [], "sent": [], "unknown": []}
         with self._landed_lock:
             for cid in dict.fromkeys(ids):
                 out["held" if cid in self._landed else "sent" if cid in self._sent else "unknown"].append(cid)
+        outbox = getattr(self.link, "outbox", None)
+        if out["unknown"] and outbox is not None:
+            queued = outbox._ids_waiting("retext")      # (what the stopping process handed over, not on the hub yet)
+            out["sent"] += [cid for cid in out["unknown"] if cid in queued]
+            out["unknown"] = [cid for cid in out["unknown"] if cid not in queued]
         return out
 
     def _page_reread(self, page_id: str, d, picked: str = "") -> None:
@@ -3640,8 +3661,9 @@ class App:
         sent the hub, or Amazon Transcribe's), the old text kept in its history. True = the text changed.
         alt {text, model}: the other engine's transcript, kept to compare ("both"). quiet: a shed clip caught up
         (sizeup/sttcatchup.py): its words may be hours old, so the text, history and change log are written as ever
-        but nothing that alerts hears it: no alarm, no ATC or airport pre-alert, no status hint, possible incoming or
-        dispatch step (Comms.retext notify=False), here and on the hub ("catchup" on the retext event); only intel, on a
+        but nothing that alerts hears it: no ATC or airport pre-alert, no status hint, possible incoming or dispatch step
+        (Comms.retext notify=False), here and on the hub ("catchup" on the retext event); only the alarms, when the words
+        hold an alarm phrase (#1697, _alarm_quiet: a mayday first read by the catch-up is still one), and intel, on a
         source it pushes from (Comms.retext intel=True), which scores it at its air time and pushes only while fresh
         (a row that had words and has none now: intel too, to withdraw them). vocab_v: the term
         list or vocabulary that biased the new text (sizeup/stt_terms.py), on the row and the event. late: a P25
@@ -3660,6 +3682,7 @@ class App:
             (x for x in list(self.store.loose) + [x for i in self.store.incidents for x in i.traffic] if x.id == cid), None)
         had = item is not None and getattr(item, "status", "") == "done" and bool(
             getattr(item, "raw" if page is not None else "text", ""))
+        was = (str(getattr(item, "text", "") or ""), str(getattr(item, "model", "") or ""))     # (what it said before)
         text, status, unclear = self._screen(item, text, status, language)    # (sizeup/stt_quality.py)
         if unclear and had:                  # a re-run (or a late engine) that looped never blanks clean words: they
             for k in ("quality", "unclear_text"):      # stay; only its run is kept (stt_runs, "unclear")
@@ -3712,6 +3735,8 @@ class App:
             self._alarm(t, text or unclear["unclear_text"], model, replaced=bool(text))
             if not late and text:
                 self._atc(t, text)
+        elif t is not None and quiet:
+            self._alarm_quiet(t, text or (unclear or {}).get("unclear_text", ""), model, was)
         if changed:
             # (no transcript's words are ever in a log: CloudWatch; #419 masked only another P25 system's)
             log(f"{why} {cid}: text changed ({logscrub.said(text)}{', unclear' if unclear and not text else ''}, "

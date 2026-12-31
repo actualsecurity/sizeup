@@ -930,6 +930,10 @@ class Alarms:
         Anyone else's (DOT Dispatch 1's buses, #190) is a notice, and its flag may turn out stuck (Windows.flag)."""
         return self.channel_key(t) in self.config()["channels"] or self._ours(str(t.get("rig") or ""))
 
+    def says(self, text: str) -> bool:
+        """These words hold one of the alarm phrases (as set in Settings)."""
+        return bool(find(text, self.config()["keywords"])[0])
+
     def on_traffic(self, t: dict) -> dict | None:
         """A transmission (new, or with new text): the alarm it raises or updates, None for none.
         t: {id, start, end, source, talkgroup, unit, rig, radio_id, text, emergency?}. The emergency button on a
@@ -1044,6 +1048,13 @@ class Alarms:
                         self.log(f"alarms: {tid}: mayday check: {type(e).__name__}")
                         verdict = proof.Verdict(proof.RAISE, proof.NO_ANSWER)
                     if verdict.action != proof.RAISE:
+                        return None
+                    unconfirmed = not verdict.confirmed
+                elif heard and not emergency:      # (too late to push, so nobody is asked: what is known decides, #1697)
+                    verdict = self._late_verdict(t, tid, text, cfg)
+                    if verdict.action != proof.RAISE:
+                        self.log(f"alarms: {tid} on {t.get('source')}: possible mayday, {(now - end) / 60:.0f} min after it "
+                                 f"ended, not confirmed ({verdict.reason}): logged only")
                         return None
                     unconfirmed = not verdict.confirmed
                 if heard and not unconfirmed:           # (the intel entry of the same words, if held: let go)
@@ -1185,6 +1196,25 @@ class Alarms:
             self.log(f"alarms: {tid} on {t.get('source')}: an alarm word, one model: asking a second")
             todo.append(lambda: self._ask(tid, t))
         return v
+
+    def _late_verdict(self, t: dict, tid: str, text: str, cfg: dict) -> proof.Verdict:
+        """Alarm words that came too late to push (a notice on the screens): the proof there is now, with no second model
+        asked. Without any it says "not confirmed"; quiet only when another engine already read it as something else."""
+        try:
+            start = float(t.get("start") or 0.0)
+            end, who, second = float(t.get("end") or start), self._who(t), self._second_of(t)
+            if second and not proof.hears(second, cfg["keywords"]) and not (
+                    may_clear(str(t.get("alt_model") or ""), str(t.get("model") or ""))
+                    and proof.clears(text, second, cfg["keywords"], who, end)):
+                second = None
+            v = proof.decide(text, cfg["keywords"], who, button_near=self._button_near(t, start), end=end, second=second,
+                             others=self._others((tid, str(t.get("alarm_key") or tid)), t, start),
+                             waited_s=float("inf"), drill=bool(cfg["drill"]))
+            if v.confirmed or second:
+                return v
+        except Exception as e:  # noqa: BLE001 - never lost for a failed check
+            self.log(f"alarms: {tid}: mayday check: {type(e).__name__}")
+        return proof.Verdict(proof.RAISE, proof.NO_ANSWER)
 
     def _set_check(self, tid: str, state: str, reason: str, second: str | None = None, model: str = "") -> None:
         with self.store.tx() as db:

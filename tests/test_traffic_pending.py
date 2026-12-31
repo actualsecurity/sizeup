@@ -838,3 +838,73 @@ def test_every_retext_of_a_station_says_its_engine(made):
     st.app._retext(tid, "Engine 5 on location, investigating", "done", 0.9, "m2.bin")
     st.app._retext(tid, "Engine 5 on location", "done", 0.9, "aws-transcribe")
     assert [d["engine"] for d in st.of("retext", tid)] == [STATION_WHISPER, STATION_WHISPER, "station-aws"]
+
+
+# -- #1697: a restart and what it handed over ---------------------------------------------------------------------------
+
+def test_a_hand_over_still_in_the_outbox_is_sent_not_unknown(made, tmp_path):
+    from sizeup.cloud.outbox import Outbox
+    st = made({3: SAID})
+    box = Outbox(tmp_path / "outbox.sqlite")          # (as the process that stopped left it)
+    box.add("retext", {"id": "FG1-1", "text": "", "status": "remote", "fill": True, "transcript_pending": "pool"})
+    box.add("retext", {"id": "FG1-2", "text": SAID, "status": "done", "fill": True})
+    box.add("traffic", {"id": "FG1-3", "text": "", "status": "pending"})
+    box.db.execute("INSERT INTO outbox (at, kind, data) VALUES (1, 'retext', 'not json')")
+    st.app.link = link((PENDING_CAP,), outbox=box)
+    try:
+        assert st.app.stt_held(["FG1-1", "FG1-2", "FG1-3", "FG1-4"]) == {
+            "held": [], "sent": ["FG1-1", "FG1-2"], "unknown": ["FG1-3", "FG1-4"]}
+        box.ack(10)                                   # (the hub has them: it no longer asks about them)
+        assert st.app.stt_held(["FG1-1"])["unknown"] == ["FG1-1"]
+    finally:
+        box.close()
+
+
+def test_a_hand_over_that_lands_while_the_hub_asks_is_not_shed(hub, made, monkeypatch):
+    st = made({3: SAID})
+    tid = fm(st, time.time() - 30)
+    st.flush(hub)
+    pooled = []
+    monkeypatch.setattr(hub.app, "_pool_clip", lambda item, *a, **k: pooled.append(item.id))
+
+    def answer(ids):               # (its outbox went up between the question and the answer)
+        st.post(hub, "retext", {"id": tid, "text": "", "status": "remote", "model": "pool", "fill": True,
+                                "transcript_pending": "pool", "engine": STATION_WHISPER})
+        return {"held": [], "sent": [], "unknown": list(ids)}
+    asked = restarted(hub, monkeypatch, answer)
+    assert wait(lambda: asked and not hub.app._held_busy, 10)
+    r = row(hub, tid)
+    assert pooled == [tid] and r["status"] == "pending" and SHED not in r["model"]
+
+
+@pytest.mark.parametrize("in_memory", [True, False])
+@pytest.mark.parametrize("ago, level, pushes, says", [(30, "alarm", 1, ""), (5 * 60, "alarm", 1, "late"), (3 * 3600, "notice", 0, "")])
+def test_a_mayday_first_read_by_the_catch_up_alarms_once(hub, made, ago, level, pushes, says, in_memory):
+    from tests.test_p25_replay import Push
+    push = hub.app.cad.alarms.notifier = Push()
+    st = made({3: SAID})
+    tid = fm(st, time.time() - ago)
+    st.flush(hub)
+    assert hub.app._station_gave_up(tid, "the station stopped") == 1
+    if not in_memory:
+        with hub.app._lock:
+            for t in held(hub.app, tid):
+                hub.app.store.loose.remove(t)
+    for _ in range(2):                                # (a second catch-up text: the same alarm)
+        hub.app._retext(tid, MAYDAY, "done", 0.9, "m.bin", why="catch-up", quiet=True)
+    rows = hub.app.cad.store.q("SELECT * FROM alarms")
+    assert [(r["traffic_id"], r["level"]) for r in rows] == [(tid, level)]
+    assert wait(lambda: len(push.sent) == pushes, 5)
+    time.sleep(0.2)
+    assert len(push.sent) == pushes and (not says or says in push.sent[0][0])
+
+
+def test_ordinary_words_the_catch_up_reads_still_reach_no_alarm(hub, made, monkeypatch):
+    st = made({3: SAID})
+    tid = fm(st, time.time() - 30)
+    st.flush(hub)
+    hub.app._station_gave_up(tid, "the station stopped")
+    seen = []
+    monkeypatch.setattr(hub.app.cad.alarms, "on_traffic", lambda d: seen.append(d["id"]))
+    hub.app._retext(tid, SAID, "done", 0.9, "m.bin", why="catch-up", quiet=True)
+    assert row(hub, tid)["text"] == SAID and seen == []

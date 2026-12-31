@@ -877,6 +877,19 @@ class Outbox:
         with self._lock:
             return int(self.db.execute("SELECT COUNT(*) FROM outbox WHERE kind = ?", (kind,)).fetchone()[0])
 
+    def _ids_waiting(self, kind: str) -> set[str]:
+        """The clip ids of the events of this kind waiting (App.stt_held: a text or a hand-over an earlier process of
+        this station queued and the hub hasn't had yet). As _waiting: no outbox operation."""
+        with self._lock:
+            rows = self.db.execute("SELECT data FROM outbox WHERE kind = ?", (kind,)).fetchall()
+        out = set()
+        for (data,) in rows:
+            try:
+                out.add(str(json.loads(data).get("id") or ""))
+            except (ValueError, AttributeError, TypeError):     # (a damaged row: the sender's to deal with)
+                continue
+        return out - {""}
+
     def close(self) -> None:
         """Stopped in order: this opener's marker out (release), then the file closed."""
         with self._lock:
