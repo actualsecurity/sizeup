@@ -4708,6 +4708,9 @@ Two records in `cad.sqlite` that don't mix:
   chief's car, nothing at the firehouse or on foot at the scene. Nothing on a drill or a test call.
 - On the call for **officers** (the app role) and **admins**, with a CSV of the crew list; to anyone else there is no
   such route (404). Not in the pages' state, the settings file, the other exports or `/api/v1`.
+- The app is sure of a name only when a second phone moved along (a chief in their own car: by their own). One seen
+  going alone is a "maybe": shown apart, on the list only once an officer or admin confirms it (who and when are in the
+  CSV), dropped after 7 days if nobody does.
 - Routes are deleted after 365 days (Settings) and with the call; the crew list stays with the call.
 - **In the backups** a deleted route lives on until Litestream's next snapshots drop it (about a day) and the backup
   bucket's old versions expire (30 days, sizeup-aws `1-base.sh`): about a month. A copy restored by hand holds what was
