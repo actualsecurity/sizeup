@@ -2672,6 +2672,13 @@ rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never
 It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
 words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
 
+**Worked out, not confirmed (#1672, #1664).** A unit of a call (`schemas/Assignment.yaml`) carries
+`unconfirmed: true` while its Responding or On scene was worked out and not said, and an alarm
+(`schemas/Alarm.yaml`) while only one speech model heard a mayday; the field is left out otherwise. The API sends what
+the row says, so the work that sets it (#1672 for units, #1676 for alarms) has to put it on the rows the API reads, not
+only on the console's decorated copies. The app shows "not confirmed" and never styles such a status as a firm one; a
+mayday stays as critical as any. An alarm the hub ends itself has its reason in `clear_by` and keeps the mark; a person's all clear drops it.
+
 **Who is dispatching (#1398).** The snapshot has an optional `dispatching` (`schemas/Dispatching.yaml`), behind the
 `[mobile]` feature `dispatching`, off by default: the department-wide mode of
 [#311](https://github.com/actualsecurity/sizeup/issues/311) (`sizeup/cad/automode.py`), for every signed-in person, as
