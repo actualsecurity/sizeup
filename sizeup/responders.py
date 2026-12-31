@@ -115,7 +115,7 @@ SCHEMA = (
     "NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
     # the answers whose share of a place on the way is over (#1503): that answer starts nothing again
     "CREATE TABLE IF NOT EXISTS responder_share_over (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
-    "incident INTEGER NOT NULL, at REAL NOT NULL, PRIMARY KEY (person, device))",
+    "incident INTEGER NOT NULL, at REAL NOT NULL, PRIMARY KEY (person, device, incident))",
     # a phone whose rig left without its person, who is shown in their own car (#1503): ids, a firehouse, times and
     # how far it has been from the call and a firehouse; never a place. since: their "to the station"; heard: their
     # newest answer then; state: behind, or in_rig once they said they are in it after all; was: the mark it

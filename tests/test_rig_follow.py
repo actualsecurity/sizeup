@@ -1744,3 +1744,40 @@ def test_a_shown_unit_that_cant_be_taken_falls_back_to_one_they_drive(tmp_path, 
         hub.cad.unit_status(uid(hub.cad, "L31"), {"status": "OS", "note": "x", "operator": "x"})
     hub.answer(inc, to="station", who=hub.cy, phone=PC, place=site["id"])
     assert hub.f.picks()[hub.cy]["rig"] == str(uid(hub.cad, "E60"))
+
+
+def test_an_end_holds_when_the_answer_named_no_rig_and_now_stands_for_another(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    station = hub.f._unit(str(uid(hub.cad, "E60")))["station"]
+    site = next(s for s in hub.r._sites() if s["name"] == station)
+    other_rig = next(u["name"] for u in hub.r.rigs.ours() if u["station"] == station and u["name"] != "E60")
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET primary_unit = 'E60' WHERE email = ?", (CY,))
+        hub.cad.store.rev += 1
+    hub.f.consent(hub.cy, PC, True, 2)
+    hub.answer(inc, to="station", who=hub.cy, phone=PC, place=site["id"])
+    stands(hub, 3000)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": inc["id"]})
+    hub.f._rigs_at = (hub.clock.t + 3600, {"E60": {"lat": CALL[0], "lon": CALL[1]}})
+    stands(hub, 2900)
+    hub.clock.t += rig.FOLLOW_ASK_S
+    stands(hub, 2800)
+    assert is_behind(hub) and stands(hub, 100)["share"] is False
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OS", "note": "x", "operator": "x"})
+    assert hub.f.picks()[hub.cy]["rig"] == str(uid(hub.cad, other_rig))
+    assert stands(hub, 2000)["share"] is False and hub.f.my_rig(hub.cy, PC) is None
+
+
+def test_an_end_on_a_second_call_does_not_undo_the_first(tmp_path):
+    hub = All(tmp_path)
+    first, second = empty(hub), a_call(hub)
+    on_the_way(hub, first, True)
+    assert stands(hub, 100)["share"] is False
+    hub.clock.t += 60
+    on_the_way(hub, second, True)
+    assert stands(hub, 100)["share"] is False
+    hub.cad.close(second["id"], {"disposition": "COMPLETE", "operator": "x"})
+    hub.turn()
+    assert [r[0] for r in hub.r._rows("SELECT incident FROM responder_share_over")] == [first["id"]]
+    assert stands(hub, 2000)["share"] is False and hub.f.my_rig(hub.cy, PC) is None

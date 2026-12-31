@@ -233,7 +233,7 @@ class Follow:
                 bare = {p: a for p, a in latest.items() if a["to"] == "station" and not a["rig"]
                         and (p not in best or best[p]["acted_at"] < a["acted_at"])}
                 for person, own in self._own_rigs(bare).items():
-                    best[person] = {**bare[person], "rig": own}
+                    best[person] = {**bare[person], "rig": own, "bare": True}
             kept = self._picks = (key, best, latest, declined)
         return kept[1]
 
@@ -327,23 +327,38 @@ class Follow:
 
     # -- the end of the way there (#1503) --------------------------------------------------------------------------
 
-    def _shut(self, key, unit_id: int, incident: int, acted_at: float) -> bool:
-        """Is this answer's share over? Only a newer answer of theirs, or "I'm in the rig", starts one again."""
-        row = self._one("SELECT unit, incident, at FROM responder_share_over WHERE person = ? AND device = ?", key)
-        return bool(row) and row[0] == str(unit_id) and acted_at <= row[2] and row[1] in self._family(incident)
+    def _shut(self, key, unit_id: int, incident: int, acted_at: float, bare: bool) -> bool:
+        """Is this answer's share over? Only a newer answer of theirs, or "I'm in the rig", starts one again. bare: it
+        named no rig, so whichever one it stands for now is the same answer."""
+        family = None
+        for unit, card, at in self.responders._rows(
+                "SELECT unit, incident, at FROM responder_share_over WHERE person = ? AND device = ?", key):
+            family = self._family(incident) if family is None else family
+            if card in family and acted_at <= at and (bare or unit == str(unit_id)):
+                return True
+        return False
 
     def _shut_for(self, key, unit_id: int, incident: int) -> None:
-        now = self.cad.clock()
-        self._write(("DELETE FROM responder_share_over WHERE at < ?", (now - rig.FOLLOW_PICK_S * 4,)),
-                    ("INSERT OR REPLACE INTO responder_share_over (person, device, unit, incident, at) VALUES "
-                     "(?, ?, ?, ?, ?)", (*key, str(unit_id), incident, now)))
+        self._write(("INSERT OR REPLACE INTO responder_share_over (person, device, unit, incident, at) VALUES "
+                     "(?, ?, ?, ?, ?)", (*key, str(unit_id), incident, self.cad.clock())))
 
-    def _reopen(self, key) -> None:
-        if self._one("SELECT 1 FROM responder_share_over WHERE person = ? AND device = ?", key) is None:
+    def _shut_closed(self) -> None:
+        """A closed call's answers stand for nothing any more."""
+        for (card,) in self.responders._rows("SELECT DISTINCT incident FROM responder_share_over"):
+            states = (self.responders.calls.state(c) for c in self._family(card))     # (merged cards: all of them)
+            if not any(s is not None and s.open for s in states):
+                self._write(("DELETE FROM responder_share_over WHERE incident = ?", (card,)))
+
+    def _reopen(self, key, incident: int) -> None:
+        cards = self._family(incident)
+        over = [c for (c,) in self.responders._rows(
+            "SELECT incident FROM responder_share_over WHERE person = ? AND device = ?", key) if c in cards]
+        if not over:
             return
         self._still.pop(key, None)
         mark = self._mark(key)
-        self._write(("DELETE FROM responder_share_over WHERE person = ? AND device = ?", key),
+        self._write(*(("DELETE FROM responder_share_over WHERE person = ? AND device = ? AND incident = ?", (*key, c))
+                      for c in over),
                     *([("DELETE FROM responder_follow WHERE person = ? AND device = ?", key)]
                       if mark and "ended" in mark else []))
 
@@ -473,7 +488,7 @@ class Follow:
     def _behind_in(self, key, b: dict) -> None:
         """"I'm in the rig", said while left behind: as said at any other time."""
         person, unit, now = key[0], b["unit"], self.cad.clock()
-        self._reopen(key)
+        self._reopen(key, b["incident"])
         self._behind_undo(key, b)
         mark = {**(b["was"] or {"pick": b["incident"], "call": b["incident"], "unit": unit["id"], "picked": b["since"]}),
                 "at": now, "tap": True, "yes": now}
@@ -591,7 +606,7 @@ class Follow:
         if pick is None:
             return None
         unit = self._unit(pick["rig"])
-        if unit is None or self._shut(key, unit["id"], pick["incident"], pick["acted_at"]):
+        if unit is None or self._shut(key, unit["id"], pick["incident"], pick["acted_at"], pick.get("bare", False)):
             return None
         if pick["to"] == "scene":
             return self._direct(key, unit, pick, mark, now)
@@ -890,7 +905,7 @@ class Follow:
         consent = self._own_consent(key, unit)
         if consent is None or consent[0] != "on":
             return None
-        if self._shut(key, unit["id"], answer["incident"], answer["acted_at"]):
+        if self._shut(key, unit["id"], answer["incident"], answer["acted_at"], not answer["rig"]):
             return None
         since = self._own_since(person, answer)
         if now - since > rig.FOLLOW_ON_WAY_S or self.not_in(person, unit["id"], answer["incident"]):
@@ -1946,8 +1961,8 @@ class Follow:
                         self.responders.hub_leave(person, b["incident"], str(unit["id"]), arrived=False, only_hub=True)
                     self.responders.moved()
                     return
-            if in_rig:
-                self._reopen(key)                     # (their word starts an ended way there again)
+            if in_rig and (pick := self.picks().get(person)):
+                self._reopen(key, pick["incident"])   # (their word starts an ended way there again)
             st = self._stand(person, device)
             if st is None:
                 return
@@ -2169,6 +2184,7 @@ class Follow:
         if not self.responders.mdb.may_write():
             return
         with self._lock:
+            self._shut_closed()
             for person, device, doc in self.responders._rows("SELECT person, device, doc FROM responder_follow_own"):
                 mark = _doc(doc)
                 if not mark or self.cad.clock() - mark["since"] > 2 * rig.FOLLOW_PICK_S:
