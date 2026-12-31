@@ -24,7 +24,13 @@ properties:
   quiet: {type: boolean, description: "Someone else's emergency on a service the department does not list: no toast."}
   ack_by: {type: string}
   ack_at: {type: [number, "null"]}
-  clear_by: {type: string}
+  clear_by: {type: string, description: "Who gave the all clear; on an alarm the hub ended itself, why."}
   clear_at: {type: [number, "null"]}
+  unconfirmed:
+    type: boolean
+    description: >
+      A mayday heard by one speech model with no second one agreeing (#1664): show it as not confirmed, and as critical
+      as any mayday. Left out once it is confirmed, otherwise, and by an older hub. It may be confirmed later with no
+      second alert, or be ended, with the reason in `clear_by`.
   rev:
     $ref: ./Rev.yaml
