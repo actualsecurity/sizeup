@@ -452,13 +452,13 @@ class FakeAws:
 @pytest.mark.parametrize("answer, alarmed", [("1412.", False), ("mayday", True), (None, True), ("", True)])
 def test_the_aws_second_read(tmp_path, answer, alarmed):
     hub = HubRun(hub_cfg(tmp_path))
+    app = hub.app
+    real_aws, app.aws = app.aws, FakeAws()
     try:
-        app = hub.app
-        real_aws, app.aws = app.aws, FakeAws()
         app._catchup_pcm = lambda *a: numpy.zeros(8000, "int16")
         app.sttpool.workers = {}                           # (no GPU: AWS)
         at = time.time() - 3
-        said = time.strftime("%H%M", time.localtime(at + 3))
+        said = datetime.datetime.fromtimestamp(at + 3, TZ).strftime("%H%M")     # the app's time zone, not the machine's
         app.cad.alarms.on_traffic(dict(tx("FG1-8", f"Mayday, {said}.", rig="E1", at=at), model="first (GPU g)"))
         for _ in range(500):
             if app.aws.sent:
@@ -471,6 +471,6 @@ def test_the_aws_second_read(tmp_path, answer, alarmed):
         else:
             app._aws_done(job, said if answer == "1412." else answer, None)
         assert bool(app.cad.store.q("SELECT * FROM alarms")) is alarmed
-        app.aws = real_aws
     finally:
+        app.aws = real_aws
         hub.close()
