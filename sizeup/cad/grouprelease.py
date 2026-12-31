@@ -687,8 +687,10 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
             town = (L.department_of(u["name"]) or "").lower()
             if towns and not any(x and x in town for x in towns):
                 continue                                     # "the balance of <town>": theirs only
-            if u["name"] in keep | since | back or a["onscene_at"] is not None or u["status"] == staging \
-                    or L.role(u["status"]) not in ("dispatched", "enroute") or not rel.newer(iid, u, a, t["start"]):
+            doubt = self._scene_unsure(a)                    # (On scene by the sound alone: asked, below)
+            if u["name"] in keep | since | back or u["status"] == staging or not rel.newer(iid, u, a, t["start"]) \
+                    or (a["onscene_at"] is not None and (not doubt or a["onscene_at"] > t["start"])) \
+                    or L.role(u["status"]) not in ("dispatched", "enroute", *(("onscene",) if doubt else ())):
                 continue
             if (a["enroute_at"] or 0.0) > t["start"]:
                 continue                                     # signed on after it was said
@@ -731,15 +733,25 @@ CREATE TABLE IF NOT EXISTS auto_group (        -- each time the words were acted
                 continue
             if sure and not doubt and not unsure and not self.unclear(iid, stay)[0]:
                 self._mark(iid, ref, stay, t["start"])
-                self._release(iid, t, said, go, ref)
+                asked = [x for x in go if self._scene_unsure(x[1])]
+                self._release(iid, t, said, [x for x in go if x not in asked], ref)
+                if asked:
+                    self._ask_release(iid, t, said, asked, ref)
             elif not self.store.one("SELECT 1 AS x FROM auto_steps s JOIN auto_group g ON g.ref = s.ref WHERE "
                                     "s.incident_id = ? AND s.kind = 'release?' AND g.at > ? AND "
                                     "COALESCE(s.undone_by, '') != ?", (iid, t["start"] - ASK_AGAIN_S, TAKEN)):
                 self._mark(iid, ref, stay, t["start"])
-                self._close_questions(iid, "60 Control · auto")      # one open question: the newest words'
-                names = ", ".join(u["name"] for u, _ in go)
-                self.auto._step(iid, "release?", "radio", f"All other units back: release {names}? (radio: “{said}”)",
-                                t["start"], ref=ref, own_event=True, operator="60 Control · auto")
+                self._ask_release(iid, t, said, go, ref)
+
+    def _scene_unsure(self, a: dict) -> bool:
+        return a["onscene_at"] is not None and self.store.one(
+            "SELECT 1 AS x FROM auto_onscene WHERE assignment_id = ? AND marked = 1", (a["id"],)) is not None
+
+    def _ask_release(self, iid: int, t: dict, said: str, go: list, ref: str) -> None:
+        self._close_questions(iid, "60 Control · auto")          # one open question: the newest words'
+        names = ", ".join(u["name"] for u, _ in go)
+        self.auto._step(iid, "release?", "radio", f"All other units back: release {names}? (radio: “{said}”)",
+                        t["start"], ref=ref, own_event=True, operator="60 Control · auto")
 
     def _close_questions(self, iid: int, operator: str) -> None:
         with self.store.tx() as db:

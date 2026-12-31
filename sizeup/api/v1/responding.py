@@ -193,7 +193,8 @@ def _shown(calls: dict) -> dict:
     """Responders.glance() as the console gets it."""
     return {str(iid): {"counts": c["counts"], "items": [
         {**_name(x["person"]), "status": x["status"], "to": x["to"], "eta_at": x["eta_at"], "at": x["updated_at"],
-         "station": (x.get("place") or {}).get("name"), "rig": (x.get("rig") or {}).get("name")}
+         "station": (x.get("place") or {}).get("name"), "rig": (x.get("rig") or {}).get("name"),
+         **({"crew": True} if x.get("crew") else {})}
         for x in c["items"]]} for iid, c in calls.items()}
 
 
