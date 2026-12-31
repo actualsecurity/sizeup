@@ -509,6 +509,17 @@ class CadRigs:
         drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
         return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None, None
 
+    def drivers(self, people: list[str]) -> dict[str, frozenset] | None:
+        """person -> the units they drive (#1678): their driver list, and a chief's own car. None without
+        `driver_lists`: nobody can be told from crew by it."""
+        if not getattr(self.cad, "driver_lists", False):
+            return None
+        rows = self.store.q(
+            "SELECT o.id, o.rigs, u.name AS car FROM operators o LEFT JOIN units u ON u.name = o.rig_unit AND "
+            f"u.kind = 'chief' WHERE o.id IN ({','.join('?' * len(people))})", tuple(people))
+        return {str(r["id"]): driverlists.drives(driverlists.codes(r["rigs"])) | ({r["car"]} if r["car"] else set())
+                for r in rows}
+
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
         rev, kept = self.store.rev, self._units
@@ -1153,11 +1164,7 @@ class Responders:
                 held.setdefault(x["rig"]["id"], []).append(x)
         if not held:
             return
-        lists = None
-        if getattr(getattr(self.rigs, "cad", None), "driver_lists", False):
-            everyone = [x["person"]["id"] for v in held.values() for x in v]
-            lists = {str(o["id"]): driverlists.drives(driverlists.codes(o["rigs"])) for o in self.rigs.store.q(
-                f"SELECT id, rigs FROM operators WHERE id IN ({','.join('?' * len(everyone))})", tuple(everyone))}
+        lists = None if self.rigs is None else self.rigs.drivers([x["person"]["id"] for v in held.values() for x in v])
         cards = [int(t[5:]) for t in scope.since]
         marks = ",".join("?" * len(cards))
         out = set(self._rows(f"SELECT person, unit FROM responder_follow_no WHERE incident IN ({marks})", cards))

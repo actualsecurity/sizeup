@@ -2934,7 +2934,7 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
 - With `driver_lists`, a person with a list of the rigs they drive is offered only those
   ([§10.5](#105-profiles-and-titles-1273)).
 - **Crew** (#1678). `Response.crew: true`: as far as is known, this answer is not the rig's driver. With `driver_lists`:
-  the rig isn't on the person's driver list (also when they are the only one with it), or another of its drivers named
+  the rig isn't on the person's driver list and isn't their own chief's car (also when they are the only one with it), or another of its drivers named
   it on this call before them and still does. Without it: somebody else named it first. "Before" is when each first
   named that rig on the call, so an answer sent again keeps its turn. One who stops coming, takes another rig or said
   "Not in the rig" no longer has it, and is `crew` itself: an answer naming the rig without `crew` is always its driver's.

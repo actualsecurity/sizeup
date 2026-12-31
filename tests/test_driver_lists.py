@@ -432,3 +432,10 @@ def test_one_who_said_not_in_the_rig_is_crew_and_the_next_driver_is_the_driver(o
         db.execute("INSERT INTO responder_follow_no (person, unit, incident) VALUES (?, ?, ?)",
                    (on.hub.id["val"], unit, int(iid)))
     assert crew(on, iid) == {"Val": True, "Jordan": False}
+
+
+def test_a_chief_is_the_driver_of_their_own_car(on):
+    with on.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = 'X2999' WHERE id = ?", (on.hub.id["val"],))
+    got = CadRigs(on.cad).drivers([str(on.hub.id["val"]), str(on.hub.id["jordan"])])
+    assert got == {str(on.hub.id["val"]): {"X2999"}, str(on.hub.id["jordan"]): set()}
