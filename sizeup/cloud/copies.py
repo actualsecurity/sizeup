@@ -1,0 +1,1045 @@
+"""Which station hears a channel better (#1071 H5a): pairs the stations' copies of one transmission and scores each.
+It only measures. Nothing on the hub acts on it.
+
+    note()      the ingest path hands over each event: a bounded queue, nothing else; a worker thread ("copies") does the rest
+    best()      the station that receives a channel better, or None and why not
+    report()    the rows for an admin's table
+
+Channel keys: fm:<label>, airband:<label>, p25:<system>:<talkgroup>, compared exactly (two labels that only look alike
+are two channels: report() says when a key exists on one station only).
+
+Pairing (times are hub time: the event's + the station's skew). A pair of copies is looked at when their starts are
+within TOL of each other, or one lies at least half inside the other (one station's one transmission may be another's
+two). What settles it, in order:
+    the same tone pair at the same moment (a page); the same radio id, start and length: the same, no audio needed
+    else the audio: correlated over up to 4 windows of 2 s, which must agree on the lag. r >= MIN_R, or STRONG_R when
+    the ids or tones differ, the clip is short, or only one lies inside the other
+    no audio on one: the times alone, and only with both clocks good
+A group (one transmission) closes WAIT_S after its end, on the hub's clock: a transmission comes with its text, so its
+copies can be a minute apart.
+
+A miss: another station heard it (a transmission that is one: not a noise opening), running(station, key) said True
+when it came and when its group closed, the clocks of both were good, and nothing the station sent within MISS_S lies
+over it. A copy that lies over it but could not be paired is "unsure": neither heard as this one nor missed.
+
+Scores (higher is better), from the event's `q`; a copy without it counts as heard, never as better or worse:
+    fm       q20 + 0.5 (q50 - q20) - 15 dropouts - 30 clip - 10 (1 - coverage)                  dB over its own hiss
+    airband  carrier + 0.5 snr - 10 (1 - coverage), a weak one - 10                             dB over its own floor
+    p25      -(err + 0.5 spk) / voice seconds - 5 (1 - coverage) - 2 without a radio id         errors/s
+A number only some of the copies have is left out for all of them.
+
+Audio is held in memory only (HOLD_BYTES, 60 s a clip, as 8 kHz), until its group closes. CPU (measured on a Mac):
+16 ms to prepare a 60 s clip, once, and 10-20 ms a pair (4 windows whatever the length); in all at most CPU_SHARE of one core over time,
+past which pairs go by their keys. Kept: one small row per channel, station and hour (hub.sqlite station_copies, KEEP_H)
+with counts and histograms: no ids, no words, no radio ids."""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+import re
+import sqlite3
+import threading
+import time
+import wave
+from collections import Counter, OrderedDict, deque
+from pathlib import Path
+from typing import Callable, Iterable
+
+import numpy as np
+
+from sizeup.logerr import kind as errkind
+from sizeup.radio.liveab import align
+from sizeup.sourcekeys import COUNTY
+
+KINDS = frozenset(("traffic", "page"))
+TEXTS = frozenset(("page_text", "retext"))
+QUEUE_N = 1000                  # events waiting for the worker ...
+QUEUE_BYTES = 16 << 20          # ... and their audio: past either the oldest go (counted)
+HOLD_BYTES = 24 << 20           # audio of the open groups (8 kHz, 16-bit): past it the oldest copies lose theirs
+OPEN_N = 2000                   # copies in open groups
+KEYS_N = 1000                   # channels kept
+WAIT_S = 120.0                  # a group closes this long after its end
+MISS_S = 600.0                  # ... and a miss is counted this long after it (a station catching up)
+KEEP_H = 7 * 24
+FLUSH_S = 300.0
+
+TOL = {"fm": 1.0, "airband": 1.0, "p25": 1.5}   # starts this close, s (p25: a call cut afterwards, its times rounded)
+TOL_PAGE = 2.0
+TOL_PER_TX = 0.75               # ... p25 handed over transmission by transmission
+TOL_MORE = 2.0                  # ... and widened by the clocks' error, at most this
+MIN_R, STRONG_R = 0.4, 0.5
+WIDE_S = 6.0                    # a copy left alone is tried once against other lone ones this far off (a wrong clock)
+OUT = 8000
+MAX_AUDIO_S = 60
+REACH_S = 1.2                   # the correlation's reach round the expected lag
+WIN = 2 * OUT                   # one window (longer ones lose to the dongles' different sample clocks)
+WINS = 4
+LAG_AGREE = OUT // 100          # windows of one transmission agree on the lag within 10 ms
+CPU_SHARE, CPU_BURST_S = 0.03, 5.0
+
+CLOCK_OK_S = 0.1                # clock error up to this: the times alone may settle a pair
+CLOCK_BAD_S = 1.0               # past this: no miss is counted, and best() is None
+SKEW_KEEP_S = 600.0
+
+SAME = {"fm": 1.0, "airband": 1.0, "p25": 0.5}          # scores this close are the same
+MARGIN = {"fm": 3.0, "airband": 2.0, "p25": 0.5}        # best(): the lead it takes (p25: and 25 % fewer errors)
+MISS_COST = {"fm": 20.0, "airband": 20.0, "p25": 10.0}  # a missed transmission in a lead
+MIN_N, MIN_SPAN_S = 10, 300.0   # ... over at least this many transmissions and this long
+WINDOW_N = 30                   # best() looks back hour by hour until it has this many
+HOLDS = (300.0, 600.0, 1800.0)  # a challenger leads this long before it takes over: after 0, 1, 2+ changes in ...
+FLAP_S = 6 * 3600.0
+STEP = {"d": 0.5, "v": 0.5, "t": 0.5, "o": 0.1, "r": 0.05}   # histogram bins: score difference, score, arrival, start, r
+LIMIT = {"d": 40.0, "v": 80.0, "t": 120.0, "o": 10.0, "r": 1.0}
+
+TABLE = "station_copies"
+BEST_KEY = "station_copies_best"
+SCHEMA = (f"CREATE TABLE IF NOT EXISTS {TABLE} (key TEXT NOT NULL, station TEXT NOT NULL, hour INTEGER NOT NULL, "
+          "doc TEXT NOT NULL, PRIMARY KEY (key, station, hour)) WITHOUT ROWID")
+
+
+def _num(x) -> float | None:
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else None
+
+
+# -- one copy ----------------------------------------------------------------------------------------------------------
+
+class _Copy:
+    __slots__ = ("station", "key", "path", "page", "start", "end", "err", "came", "tones", "ids", "per_tx", "nums",
+                 "credible", "raw", "sig", "size", "group")
+
+    @property
+    def dur(self) -> float:
+        return max(0.05, self.end - self.start)
+
+
+def channel_key(kind: str, d: dict) -> str:
+    """The channel a page or a transmission was on (module doc). ValueError when the event does not say."""
+    if kind == "page":
+        name, path = d.get("label"), "fm"
+    else:
+        tg = d.get("talkgroup")
+        if tg is not None:
+            system = d.get("system") or COUNTY
+            if isinstance(tg, bool) or not isinstance(tg, int) or not isinstance(system, str) or len(system) > 40:
+                raise ValueError("talkgroup")
+            return f"p25:{system}:{tg}"
+        air = d.get("mhz") is not None or d.get("carrier_db") is not None or d.get("fm") is False
+        name, path = d.get("source"), "airband" if air else "fm"
+    if not isinstance(name, str) or not name or len(name) > 80:
+        raise ValueError("label")
+    return f"{path}:{name}"
+
+
+def _read(station: str, kind: str, d: dict, audio, skew: float, now: float) -> _Copy:
+    c = _Copy()
+    start, end, skew = _num(d.get("start")), _num(d.get("end")), _num(skew)
+    if start is None or end is None or skew is None or not 0 <= end - start <= 3600:
+        raise ValueError("times")
+    c.station, c.key, c.page = station, channel_key(kind, d), kind == "page"
+    c.path = c.key.split(":", 1)[0]
+    c.start, c.end, c.came, c.err = start + skew, end + skew, now, 0.0
+    c.raw = bytes(audio) if isinstance(audio, (bytes, bytearray)) and audio else None
+    c.sig, c.size, c.group = None, len(c.raw or b""), None
+    q = d.get("q") if isinstance(d.get("q"), dict) else {}
+    c.tones = []
+    for t in d.get("tones") if isinstance(d.get("tones"), list) else ():
+        if isinstance(t, dict) and (a := _num(t.get("a_hz"))) is not None:
+            c.tones.append((a, _num(t.get("b_hz")), c.start + (_num(t.get("start")) or 0.0)))
+    c.ids = {x for x in re.split(r"[,\s]+", d["radio_id"]) if x} if isinstance(d.get("radio_id"), str) else set()
+    src = _num(q.get("src"))
+    if src:
+        c.ids.add(str(int(src)))
+    c.per_tx = c.path == "p25" and _num(q.get("samples")) is not None
+    n = {k: _num(q.get(k)) for k in ("q20", "q50", "dropouts", "clip", "vsnr", "err", "spk", "samples")}
+    n["src"] = bool(src)
+    spoke = d.get("status") != "no_speech" and d.get("low_energy") is not True
+    if c.path == "airband":
+        n["carrier"] = _num(d.get("carrier_db")) if _num(d.get("carrier_db")) is not None else n["q50"]
+        n["snr"] = _num(d.get("snr_db")) if _num(d.get("snr_db")) is not None else n["vsnr"]
+        n["weak"] = (n["carrier"] is not None and n["carrier"] < 3.0) or str(d.get("model") or "").startswith("weak signal")
+        c.credible = spoke and not n["weak"] and (n["carrier"] is None or n["carrier"] >= 6.0)
+    elif c.path == "p25":
+        c.credible = spoke and c.dur >= 1.0
+    else:
+        level = n["q50"] if n["q50"] is not None else _num(d.get("quieting_db"))
+        c.credible = bool(c.tones or c.ids) or (spoke and c.dur >= 1.0 and (level is None or level >= 10.0))
+    c.nums = n
+    return c
+
+
+def scores(path: str, stations: dict[str, tuple[list[tuple[dict, float]], float]]) -> dict[str, float]:
+    """{station: score} (module doc) for one transmission, higher is better: stations = {id: ([(a piece's numbers, its
+    seconds)], coverage 0-1)}. A station one of whose pieces was not measured is left out; a number that only some of
+    the others have counts for none."""
+    need = {"fm": "q50", "airband": "carrier", "p25": "err"}[path]
+    who = {s: v for s, v in stations.items() if v[0] and all(n.get(need) is not None for n, _d in v[0])}
+    every = [n for v in who.values() for n, _d in v[0]]
+
+    def all_have(k: str) -> bool:
+        return bool(every) and all(n.get(k) is not None for n in every)
+
+    out = {}
+    if path == "p25":
+        by_samples = all_have("samples") and all(n["samples"] > 0 for n in every)
+        spikes = all_have("spk")
+        for s, (pieces, cov) in who.items():
+            errs = sum(n["err"] + (0.5 * n["spk"] if spikes else 0.0) for n, _d in pieces)
+            secs = sum(n["samples"] / OUT if by_samples else d for n, d in pieces)
+            out[s] = -errs / max(0.1, secs) - 5 * (1 - cov) - (0 if any(n.get("src") for n, _d in pieces) else 2)
+        return out
+    low, drop, clip, snr = all_have("q20"), all_have("dropouts"), all_have("clip"), all_have("snr")
+    for s, (pieces, cov) in who.items():
+        total = 0.0
+        for n, d in pieces:
+            if path == "fm":
+                v = n["q20"] + 0.5 * (n["q50"] - n["q20"]) if low else n["q50"]
+                v -= (15 * n["dropouts"] if drop else 0) + (30 * n["clip"] if clip else 0)
+            else:
+                v = n["carrier"] + (0.5 * n["snr"] if snr else 0) - (10 if n.get("weak") else 0)
+            total += v * d
+        out[s] = total / sum(d for _n, d in pieces) - 10 * (1 - cov)
+    return out
+
+
+# -- the audio ---------------------------------------------------------------------------------------------------------
+
+def signal(wav: bytes) -> np.ndarray | None:
+    """A clip as 8 kHz int16, 300-3000 Hz, its first MAX_AUDIO_S; None when it can't be read."""
+    try:
+        with wave.open(io.BytesIO(wav)) as w:
+            rate, ch = w.getframerate(), w.getnchannels()
+            if w.getsampwidth() != 2 or not 8000 <= rate <= 48000 or rate % 4 or not 1 <= ch <= 2:
+                return None
+            x = np.frombuffer(w.readframes(rate * MAX_AUDIO_S), "<i2")
+    except (wave.Error, EOFError, ValueError):
+        return None
+    x = x[:len(x) // ch * ch].reshape(-1, ch)[:, 0].astype(np.float32)
+    if len(x) < rate // 4:
+        return None
+    k = -(-len(x) // (rate // 4))                   # quarter seconds: a length that divides well at both rates
+    s = np.fft.rfft(x, k * (rate // 4))
+    f = np.arange(len(s)) * (4.0 / k)
+    s[(f < 300) | (f > 3000)] = 0
+    m = k * (OUT // 4)
+    y = np.fft.irfft(s[:m // 2 + 1], m)[:len(x) * OUT // rate]
+    peak = float(np.max(np.abs(y))) if len(y) else 0.0
+    return (y * (30000 / peak)).astype(np.int16) if peak > 0 else None
+
+
+def correlate(x: np.ndarray, y: np.ndarray, at: float, reach_s: float = REACH_S, wins: int = WINS) -> tuple[float, float]:
+    """(r, dt) of the shorter y in x: y is expected to begin `at` seconds into x and does begin at + dt. r is the mean
+    of its loudest windows' own correlations, a window that disagrees on the lag counting 0."""
+    starts = list(range(0, max(1, len(y) - WIN // 2), WIN))
+    if len(starts) > wins:
+        energy = [float(np.mean(y[o:o + WIN].astype(np.float32) ** 2)) for o in starts]
+        starts = [starts[i] for i in np.argsort(energy)[::-1][:wins]]
+    reach, first = int(reach_s * OUT), int(round(at * OUT))
+    rng = np.random.default_rng(1)
+    got = []
+    for o in starts:
+        w = y[o:o + WIN].astype(np.float64)
+        rms = math.sqrt(float(np.mean(w ** 2)))
+        if rms <= 0:
+            got.append((0, 0.0))
+            continue
+        seg = rng.standard_normal(len(w) + 2 * reach) * rms * 1e-3       # (past x's ends: next to nothing, never zero)
+        lo = first + o - reach
+        a, b = max(0, lo), min(len(x), lo + len(seg))
+        if b > a:
+            seg[a - lo:b - lo] += x[a:b]
+        lag, r = align(seg, w, reach, reach)
+        got.append((lag - reach, r))
+    top = max(got, key=lambda g: g[1])
+    return sum(r for lag, r in got if abs(lag - top[0]) <= LAG_AGREE) / len(got), top[0] / OUT
+
+
+# -- one channel, station and hour ---------------------------------------------------------------------------------------
+# h heard, p in a pair, x alone and surely a transmission, m missed, a heard what another missed, b/w/s better, worse, same, u unsure; d v t o r histograms
+# (STEP); t0, t1 the first and last outcome (better, worse, same, missed, alone)
+
+def _add(b: dict, name: str, value: float) -> None:
+    value = max(-LIMIT[name], min(LIMIT[name], value))
+    h = b.setdefault(name, {})
+    k = str(round(value / STEP[name]))
+    h[k] = h.get(k, 0) + 1
+
+
+def _median(b: dict, name: str) -> float | None:
+    rows = sorted((int(k), n) for k, n in (b.get(name) or {}).items())
+    total, seen = sum(n for _k, n in rows), 0
+    for i, (k, n) in enumerate(rows):
+        seen += n
+        if seen * 2 > total:
+            return round(k * STEP[name], 2)
+        if seen * 2 == total:
+            return round((k + rows[i + 1][0]) / 2 * STEP[name], 2)
+    return None
+
+
+def _merge(into: dict, b: dict) -> dict:
+    for k, v in b.items():
+        if isinstance(v, dict):
+            h = into.setdefault(k, {})
+            for i, n in v.items():
+                h[i] = h.get(i, 0) + n
+        elif k == "t0":
+            into[k] = min(into.get(k, v), v)
+        elif k == "t1":
+            into[k] = max(into.get(k, v), v)
+        else:
+            into[k] = into.get(k, 0) + v
+    return into
+
+
+def _outcomes(b: dict) -> int:
+    return sum(b.get(k, 0) for k in "bwsma")
+
+
+class _Group:
+    __slots__ = ("copies", "edges", "ran", "probed")
+
+    def __init__(self, c: _Copy, ran: set[str]):
+        self.copies, self.edges, self.ran, self.probed = [c], [], ran, False
+
+
+class Copies:
+    """See the module's doc. mdb: the hub's MonitorDb, or a path for a file of its own. running(station, key): does that
+    station run the channel now (True | False | None: not known, no miss is counted). stations(): every station the hub
+    knows, so one that sends nothing at all is seen to miss; without it, those that sent something. thread False: the
+    owner calls step() (tests)."""
+
+    def __init__(self, mdb, log: Callable[[str], None] = print, clock: Callable[[], float] = time.time,
+                 running: Callable[[str, str], bool | None] | None = None,
+                 stations: Callable[[], Iterable[str]] | None = None, thread: bool = True):
+        self._own = isinstance(mdb, (str, Path))
+        if self._own:
+            from sizeup.cloud.hubstore import MonitorDb
+            mdb = MonitorDb(mdb)
+        self.mdb, self.log, self.clock, self.running, self.stations = mdb, log, clock, running, stations
+        self._q: deque = deque()                    # (_qlock: held for a few operations only)
+        self._q_bytes = 0
+        self._qlock = threading.Lock()
+        self._wake = threading.Event()
+        self._stopping = False
+        self._dropped = self._bad_notes = 0
+        # the worker's own
+        self._open: dict[str, list[_Group]] = {}
+        self._recent: dict[str, deque] = {}         # key -> (station, start, end, slack) of the last MISS_S and more
+        self._due: deque = deque()                  # misses to count: (when, key, start, end, who missed, who heard)
+        self._ids: OrderedDict = OrderedDict()
+        self._held: deque[_Copy] = deque()          # the copies with audio, oldest first
+        self._held_bytes = 0
+        self._skews: dict[str, deque] = {}
+        self._offs: dict[str, deque] = {}
+        self._cpu, self._cpu_at = CPU_BURST_S, None
+        self._began = clock()
+        self._hour: Counter = Counter()
+        self._logged = self._flushed = self._began
+        self._load_tries = 0
+        # shared with best() and report() (_lock: never held over a correlation or the database)
+        self._lock = threading.Lock()
+        self._loaded = False
+        self._rows: dict[tuple[str, str], dict[int, dict | str]] = {}   # hour -> its numbers (as JSON once written)
+        self._dirty: set[tuple[str, str, int]] = set()
+        self._best: dict[str, dict] = {}            # key -> {"best", "changes": [t]}
+        self._best_dirty = False
+        self._lead: dict[str, tuple[str, float]] = {}   # key -> the challenger, since when
+        self._seen: dict[str, float] = {}
+        self._primary = ""
+        self._clocks: dict[str, tuple[float, str]] = {}  # station -> (error, why it is off or "")
+        self._thread = threading.Thread(target=self._run, name="copies", daemon=True) if thread else None
+        if self._thread is not None:
+            self._thread.start()
+
+    # -- the ingest path ---------------------------------------------------------------------------------------------
+
+    def note(self, station: str, primary: bool, kind: str, data: dict, audio: bytes | None, skew: float,
+             now: float) -> None:
+        """One event as it came. Queued, never more; never raises."""
+        try:
+            if kind not in KINDS and kind not in TEXTS:
+                return
+            if kind in TEXTS:
+                data, audio = {}, None
+            n = len(audio) if audio else 0
+            item = (station, primary, kind, dict(data), audio, skew, now, n)
+            with self._qlock:
+                self._q.append(item)
+                self._q_bytes += n
+                while len(self._q) > QUEUE_N or (self._q_bytes > QUEUE_BYTES and len(self._q) > 1):
+                    self._q_bytes -= self._q.popleft()[7]
+                    self._dropped += 1
+            if not self._wake.is_set():
+                self._wake.set()
+        except Exception:  # noqa: BLE001 - a measurement: never in the way of an event
+            self._bad_notes += 1
+
+    def stop(self) -> None:
+        """What was counted is written; the thread ends."""
+        self._stopping = True
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(10)
+        else:
+            self._flush(self.clock())
+        if self._own and (self._thread is None or not self._thread.is_alive()):
+            self.mdb.db.close()
+
+    # -- the worker --------------------------------------------------------------------------------------------------
+
+    def _run(self) -> None:
+        while not self._stopping:
+            self._wake.wait(5.0)
+            self._wake.clear()
+            try:
+                self.step()
+            except Exception as e:  # noqa: BLE001 - said, and on with the next
+                self._hour["errors"] += 1
+                if self._hour["errors"] <= 3:
+                    self.log(f"copies: {errkind(e)}")
+                time.sleep(0.5)
+        self._flush(self.clock())
+
+    def step(self, now: float | None = None) -> None:
+        """One round of the worker: the queue, what is due, the database, the hour's line."""
+        now = self.clock() if now is None else now
+        if not self._loaded and not self._load(now):
+            return
+        while True:
+            with self._qlock:
+                if not self._q:
+                    break
+                item = self._q.popleft()
+                self._q_bytes -= item[7]
+            try:
+                self._take(*item[:7])
+            except Exception as e:  # noqa: BLE001 - one event of a shape not known
+                self._hour["malformed"] += 1
+                if not isinstance(e, ValueError) and self._hour["malformed"] <= 3:
+                    self.log(f"copies: an event not read: {errkind(e)}")
+            del item
+        self._close_ripe(now)
+        self._count_misses(now)
+        if now - self._flushed >= FLUSH_S or now < self._flushed:
+            self._flush(now)
+        if now - self._logged >= 3600 or now < self._logged:
+            self._say(now)
+
+    def _take(self, station, primary, kind, d, audio, skew, now) -> None:
+        if not isinstance(station, str) or not station or len(station) > 80 or _num(now) is None:
+            raise ValueError("station")
+        with self._lock:
+            self._seen[station] = now
+            if primary:
+                self._primary = station
+        if kind in TEXTS:
+            self._hour["texts"] += 1
+            return
+        c = _read(station, kind, d, audio, skew, now)
+        cid = d.get("id")
+        if isinstance(cid, str) and cid:
+            if (station, cid) in self._ids:
+                return                                  # (sent again)
+            self._ids[(station, cid)] = None
+            while len(self._ids) > 5000:
+                self._ids.popitem(last=False)
+        self._hour["copies"] += 1
+        c.err = self._clock(station, skew, c.end - now, now)[0]
+        slack = 0.5 + min(c.err, TOL_MORE)
+        recent = self._recent.setdefault(c.key, deque(maxlen=2000))
+        if len(self._recent) > KEYS_N:
+            self._recent.pop(next(k for k in self._recent if k != c.key))
+        while recent and recent[0][2] < now - 3 * MISS_S:
+            recent.popleft()
+        recent.append((station, c.start, c.end, slack))
+        if now > c.end + WAIT_S:                        # its group is closed: heard, never compared
+            self._hour["late"] += 1
+            c.raw = None
+            self._bucket(c.key, station, c.start, lambda b: _merge(b, {"h": 1}))
+            return
+        if len(self._known(now)) > 1 or now - self._began < 600:
+            self._hold(c)
+        else:
+            c.raw = None                                # (one station: nothing to compare)
+        g = c.group = _Group(c, self._runs(c.key, now))
+        groups = self._open.setdefault(c.key, [])
+        groups.append(g)
+        others = sorted((o for x in groups for o in x.copies if o.station != station), key=lambda o: abs(o.start - c.start))
+        for o in others:
+            if o.group is not c.group:
+                got = self._pair(o, c)
+                if got is not None:
+                    self._join(o, c, *got)
+        n = sum(len(x.copies) for gs in self._open.values() for x in gs)
+        if n > OPEN_N:
+            key, old = min(((k, x) for k, gs in self._open.items() for x in gs), key=lambda kx: kx[1].copies[0].came)
+            self._hour["closed early"] += 1
+            self._close(key, old, now, early=True)
+
+    def _known(self, now: float) -> set[str]:
+        got = {s for s, t in self._seen.items() if now - t < 86400}
+        if self.stations is not None:
+            try:
+                got |= {s for s in self.stations() if isinstance(s, str) and s}
+            except Exception:  # noqa: BLE001 - then those that sent something
+                self._hour["errors"] += 1
+        return got
+
+    def _is_running(self, station: str, key: str) -> bool | None:
+        try:
+            v = self.running(station, key) if self.running is not None else None
+        except Exception:  # noqa: BLE001 - not known
+            self._hour["errors"] += 1
+            return None
+        return v if isinstance(v, bool) else None
+
+    def _runs(self, key: str, now: float) -> set[str]:
+        return {s for s in self._known(now) if self._is_running(s, key) is True}
+
+    # -- clocks
+
+    def _clock(self, station: str, skew: float | None, ahead: float, now: float) -> tuple[float, str]:
+        """(error in s, why the clock is off or ""): from how much its skew moves (SKEW_KEEP_S), an event that ended in
+        the future, and its starts against the other stations' for the same transmissions."""
+        d = self._skews.setdefault(station, deque(maxlen=400))
+        if skew is not None and (not d or d[-1][1] != skew or ahead > 0.5):
+            d.append((now, float(skew), max(0.0, ahead)))
+        while d and now - d[0][0] > SKEW_KEEP_S:
+            d.popleft()
+        err, why = 0.0, ""
+        if d:
+            v = sorted(x[1] for x in d)
+            cut = max(len(v) // 20, int(len(v) >= 5))   # (one slow post is the network, not the clock)
+            err = max(v[len(v) - 1 - cut] - v[cut], max(x[2] for x in d))
+            if err > CLOCK_BAD_S:
+                why = f"{station}'s clock moves by {err:.1f} s"
+        offs = self._offs.get(station)
+        while offs and now - offs[0][0] > 3600:
+            offs.popleft()
+        if offs and len(offs) >= 3:
+            off = float(np.median([o for _t, o in offs]))
+            if abs(off) > CLOCK_BAD_S and not why:
+                err, why = max(err, abs(off)), f"{station}'s times are {off:+.1f} s off the others'"
+        with self._lock:
+            self._clocks[station] = (err, why)
+        return err, why
+
+    def _clock_bad(self, station: str, now: float) -> bool:
+        return bool(self._clock(station, None, 0.0, now)[1])
+
+    # -- audio
+
+    def _hold(self, c: _Copy) -> None:
+        if c.raw is None:
+            return
+        self._held.append(c)
+        self._held_bytes += c.size
+        while self._held_bytes > HOLD_BYTES and len(self._held) > 1:
+            self._drop(self._held[0])
+            self._hour["audio let go"] += 1
+
+    def _drop(self, c: _Copy) -> None:
+        if c.size:
+            self._held_bytes -= c.size
+            c.raw, c.sig, c.size = None, None, 0
+        try:
+            self._held.remove(c)
+        except ValueError:
+            pass
+
+    def _signal(self, c: _Copy) -> np.ndarray | None:
+        if c.sig is None and c.raw is not None:
+            c.sig = signal(c.raw)
+            size = c.sig.nbytes if c.sig is not None else 0
+            self._held_bytes += size - c.size
+            c.raw, c.size = None, size
+        return c.sig
+
+    def _correlate(self, a: _Copy, b: _Copy, reach: float, wins: int = WINS) -> tuple[float, float] | None:
+        """(r, what to add to b's times to lie on a's); None without both audios or past the CPU budget."""
+        if (a.raw is None and a.sig is None) or (b.raw is None and b.sig is None):
+            return None
+        now = self.clock()
+        if self._cpu_at is not None:
+            self._cpu = min(CPU_BURST_S, self._cpu + max(0.0, now - self._cpu_at) * CPU_SHARE)
+        self._cpu_at = now
+        if self._cpu <= 0:
+            self._hour["over budget"] += 1
+            return None
+        t = time.thread_time()
+        x, y = self._signal(a), self._signal(b)
+        out = None
+        if x is not None and y is not None:
+            if len(y) <= len(x):
+                out = correlate(x, y, b.start - a.start, reach, wins)
+            else:
+                r, dt = correlate(y, x, a.start - b.start, reach, wins)
+                out = r, -dt
+        used = time.thread_time() - t
+        self._cpu -= used
+        self._hour["compared"] += 1
+        self._hour["cpu"] += used
+        return out
+
+    # -- pairs
+
+    def _pair(self, a: _Copy, b: _Copy) -> tuple[float | None, float | None] | None:
+        """(what to add to b's times to lie on a's, r) when they are one transmission (None: not measured), else None."""
+        err = a.err + b.err
+        base = TOL_PAGE if a.page or b.page else TOL_PER_TX if a.per_tx and b.per_tx else TOL[a.path]
+        near = abs(b.start - a.start) <= base + min(err, TOL_MORE)
+        over = (min(a.end, b.end) - max(a.start, b.start)) / min(a.dur, b.dur)
+        if not near and over < 0.5:
+            return None
+        alike = abs(a.dur - b.dur) <= max(1.0, 0.3 * max(a.dur, b.dur))
+        differ = bool(a.ids and b.ids and not a.ids & b.ids)
+        same_id = bool(a.ids & b.ids)
+        if a.tones and b.tones:
+            if any(_tone(x, y) and abs(x[2] - y[2]) <= TOL_PAGE + min(err, TOL_MORE) for x in a.tones for y in b.tones):
+                return None, None
+            differ = True
+        if same_id and not differ and near and alike and over >= 0.5:
+            return None, None
+        got = self._correlate(a, b, REACH_S + min(err, TOL_MORE))
+        if got is None:
+            if differ:
+                return None
+            whole = (near and alike and over >= 0.5) or over >= 0.8
+            return (None, None) if whole and (same_id or err <= CLOCK_OK_S) else None
+        r, dt = got
+        strong = differ or not near or min(a.dur, b.dur) < 1.5
+        if r >= (STRONG_R if strong else MIN_R):
+            return dt, r
+        return (None, None) if same_id and not differ and over >= 0.8 else None
+
+    def _join(self, a: _Copy, b: _Copy, dt: float | None, r: float | None) -> None:
+        g, h = a.group, b.group
+        g.edges += [*h.edges, (a, b, dt, r)]
+        g.copies += h.copies
+        g.ran &= h.ran
+        for c in h.copies:
+            c.group = g
+        self._open[a.key].remove(h)
+
+    # -- closing
+
+    def _close_ripe(self, now: float) -> None:
+        for key in list(self._open):
+            for g in list(self._open.get(key, ())):
+                if g in self._open.get(key, ()) and now > max(c.end for c in g.copies) + WAIT_S:
+                    self._close(key, g, now)
+
+    def _close(self, key: str, g: _Group, now: float, early: bool = False) -> None:
+        if len({c.station for c in g.copies}) == 1 and not g.probed and not early:
+            g.probed = True
+            if self._probe(key, g):
+                if now <= max(c.end for c in g.copies) + WAIT_S:
+                    return                              # (joined one still open: with it)
+        self._open[key].remove(g)
+        if not self._open[key]:
+            del self._open[key]
+        for c in g.copies:
+            self._drop(c)
+        self._tally(key, g, now, early)
+
+    def _probe(self, key: str, g: _Group) -> bool:
+        """A lone copy against another station's lone ones up to WIDE_S off: the same audio there is a wrong clock."""
+        me = g.copies[0]
+        if len(g.copies) > 1:
+            return False
+        for h in list(self._open[key]):
+            o = h.copies[0]
+            if h is g or len(h.copies) > 1 or o.station == me.station or abs(o.start - me.start) > WIDE_S \
+                    or min(o.dur, me.dur) < 1.5 or abs(o.dur - me.dur) > max(1.0, 0.3 * max(o.dur, me.dur)) \
+                    or (o.ids and me.ids and not o.ids & me.ids):
+                continue
+            got = self._correlate(me, o, WIDE_S + 1.0, 2)
+            if got is not None and got[0] >= STRONG_R:
+                self._join(me, o, got[1], got[0])
+                return True
+        return False
+
+    def _tally(self, key: str, g: _Group, now: float, early: bool) -> None:
+        by: dict[str, list[_Copy]] = {}
+        for c in g.copies:
+            by.setdefault(c.station, []).append(c)
+        at = min(c.start for c in g.copies)
+        self._hour["transmissions"] += 1
+        if len(by) > 1:
+            self._hour["paired"] += 1
+            add = _on_one_clock(g)
+            spans = {s: _union([(c.start + add[c], c.end + add[c]) for c in cs]) for s, cs in by.items()}
+            whole = _length(_union([x for v in spans.values() for x in v]))
+            path = g.copies[0].path
+            got = scores(path, {s: ([(c.nums, c.dur) for c in cs], min(1.0, _length(spans[s]) / whole))
+                                for s, cs in by.items()})
+            offs = _offsets(g)
+        for s, cs in by.items():
+            one: dict = {"h": 1}
+            if len(by) > 1:
+                one["p"] = 1
+                rest = [o for x, o in offs.items() if x != s]
+                if s in offs and rest:
+                    off = offs[s] - float(np.median(rest))
+                    _add(one, "o", off)
+                    self._offs.setdefault(s, deque(maxlen=20)).append((now, off))
+                _add(one, "t", min(c.came for c in cs) - min(c.came for c in g.copies if c.station != s))
+                rs = [r for a, b, _dt, r in g.edges if r is not None and s in (a.station, b.station)]
+                if rs:
+                    _add(one, "r", max(rs))
+                if s in got:
+                    _add(one, "v", got[s])
+                    if len(got) > 1:
+                        diff = got[s] - max(v for x, v in got.items() if x != s)
+                        _add(one, "d", diff)
+                        one["b" if diff > SAME[path] else "w" if diff < -SAME[path] else "s"] = 1
+                        one["t0"] = one["t1"] = round(at)
+            elif any(c.credible for c in cs):
+                one["x"] = 1
+            self._bucket(key, s, at, lambda b, one=one: _merge(b, one))
+        gone = [] if early else sorted((g.ran & self._runs(key, now)) - set(by))
+        if gone:
+            if any(c.credible for c in g.copies):
+                self._due.append((now + MISS_S, key, at, max(c.end for c in g.copies), gone, sorted(by)))
+            else:
+                self._hour["doubtful"] += 1
+        self._decide(key, now)
+
+    def _count_misses(self, now: float) -> None:
+        while self._due and (self._due[0][0] <= now or len(self._due) > 5000):
+            _when, key, start, end, gone, heard = self._due.popleft()
+            good = [s for s in heard if not self._clock_bad(s, now)]
+            missed = []
+            for s in gone:
+                sure = bool(good) and not self._clock_bad(s, now) and not any(
+                    st == s and min(end, e + pad) - max(start, b - pad) > 0.3 * min(end - start, e - b + 2 * pad)
+                    for st, b, e, pad in self._recent.get(key, ()))
+                self._hour["missed" if sure else "unsure"] += 1
+                one = {"m": 1, "t0": round(start), "t1": round(start)} if sure else {"u": 1}
+                self._bucket(key, s, start, lambda b, one=one: _merge(b, one))
+                if sure:
+                    missed.append(s)
+            if missed:
+                for s in good:
+                    self._bucket(key, s, start, lambda b: _merge(b, {"a": 1, "t0": round(start), "t1": round(start)}))
+                self._decide(key, now)
+
+    # -- the rows --------------------------------------------------------------------------------------------------------
+
+    def _bucket(self, key: str, station: str, at: float, change: Callable[[dict], object]) -> None:
+        hour = int(at // 3600)
+        with self._lock:
+            hours = self._rows.get((key, station))
+            if hours is None:
+                if len(self._rows) >= KEYS_N * 2:
+                    self._hour["channels over"] += 1
+                    return
+                hours = self._rows[(key, station)] = {}
+            b = hours.get(hour, {})
+            if isinstance(b, str):
+                b = json.loads(b)
+            hours[hour] = b
+            change(b)
+            self._dirty.add((key, station, hour))
+
+    def _load(self, now: float) -> bool:
+        self._load_tries += 1
+        rows, best = [], {}
+        try:
+            with self.mdb._lock:
+                try:
+                    rows = self.mdb.db.execute(f"SELECT key, station, hour, doc FROM {TABLE} WHERE hour > ?",
+                                               (int(now // 3600) - KEEP_H,)).fetchall()
+                except sqlite3.OperationalError as e:
+                    if "no such table" not in str(e):
+                        raise
+            best = json.loads(self.mdb.get(BEST_KEY, "") or "{}")
+        except Exception as e:  # noqa: BLE001 - tried again; then without them
+            self.log(f"copies: the kept rows not read: {errkind(e)}")
+            if self._load_tries < 5:
+                return False
+        with self._lock:
+            for key, station, hour, doc in rows:
+                try:
+                    if isinstance(json.loads(doc), dict):
+                        self._rows.setdefault((key, station), {})[int(hour)] = doc
+                except ValueError:
+                    pass
+            for key, v in best.items() if isinstance(best, dict) else ():
+                if isinstance(v, dict) and isinstance(v.get("best"), str) and isinstance(v.get("changes"), list):
+                    self._best[key] = {"best": v["best"], "changes": [t for t in v["changes"] if _num(t) is not None]}
+            self._loaded = True
+        return True
+
+    def _flush(self, now: float) -> None:
+        self._flushed = now
+        if not self._loaded:
+            return
+        oldest, this = int(now // 3600) - KEEP_H, int(now // 3600)
+        try:
+            if not self.mdb.may_write():
+                return                                  # (not the leader: kept in memory)
+        except Exception:  # noqa: BLE001 - a store without a fence
+            pass
+        with self._lock:
+            dirty, self._dirty = self._dirty, set()
+            out = [(k, s, h, json.dumps(b, separators=(",", ":")) if isinstance(b, dict) else b)
+                   for k, s, h in dirty if (b := self._rows.get((k, s), {}).get(h)) is not None]
+            best = json.dumps(self._best, separators=(",", ":"), sort_keys=True) if self._best_dirty else None
+            self._best_dirty = False
+        try:
+            if out:
+                with self.mdb._lock:
+                    db = self.mdb.db
+                    db.execute(SCHEMA)
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        db.executemany(f"INSERT INTO {TABLE} (key, station, hour, doc) VALUES (?, ?, ?, ?) "
+                                       "ON CONFLICT(key, station, hour) DO UPDATE SET doc = excluded.doc", out)
+                        db.execute(f"DELETE FROM {TABLE} WHERE hour <= ?", (oldest,))
+                        db.execute("COMMIT")
+                    except BaseException:
+                        if db.in_transaction:
+                            db.execute("ROLLBACK")
+                        raise
+            if best is not None:
+                self.mdb.put(BEST_KEY, best)
+        except Exception as e:  # noqa: BLE001 - kept, and written the next time
+            self.log(f"copies: not written: {errkind(e)}")
+            with self._lock:
+                self._dirty |= dirty
+                self._best_dirty = self._best_dirty or best is not None
+            return
+        with self._lock:                                # past hours as JSON (a tenth of the memory), old ones gone
+            for k, s, h, doc in out:
+                if h != this and (k, s, h) not in self._dirty:
+                    self._rows[(k, s)][h] = doc
+            for ks in list(self._rows):
+                for h in [h for h in self._rows[ks] if h <= oldest]:
+                    del self._rows[ks][h]
+                if not self._rows[ks]:
+                    del self._rows[ks]
+
+    def _say(self, now: float) -> None:
+        self._logged = now
+        h, self._hour = self._hour, Counter()
+        with self._qlock:
+            dropped, self._dropped = self._dropped, 0
+            bad, self._bad_notes = self._bad_notes, 0
+        h["malformed"] += bad
+        if not h["copies"] and not dropped and not h["malformed"] and not h["errors"]:
+            return
+        extra = {**{k: h[k] for k in ("late", "doubtful", "unsure", "malformed", "errors", "over budget", "audio let go",
+                                      "closed early", "channels over")}, "dropped": dropped}
+        self.log(f"copies: the last hour: {h['copies']} copies, {h['texts']} texts; {h['transmissions']} transmissions, "
+                 f"{h['paired']} heard by more than one station, {h['missed']} missed; {h['compared']} compared by audio "
+                 f"({h['cpu']:.1f} s CPU)" + "".join(f", {n} {k}" for k, n in extra.items() if n))
+
+    # -- which is better -------------------------------------------------------------------------------------------------
+
+    def _sum(self, key: str, since: int) -> dict[str, dict]:
+        """(_lock held) {station: its numbers since that hour}."""
+        out = {}
+        for (k, s), hours in self._rows.items():
+            if k == key:
+                t: dict = {}
+                for h, b in hours.items():
+                    if h >= since:
+                        _merge(t, json.loads(b) if isinstance(b, str) else b)
+                if t:
+                    out[s] = t
+        return out
+
+    def _window(self, key: str, now: float) -> dict[str, dict]:
+        """(_lock held) The newest hours that hold WINDOW_N outcomes (at least 2, at most all kept)."""
+        rows = {s: hours for (k, s), hours in self._rows.items() if k == key}
+        out: dict[str, dict] = {s: {} for s in rows}
+        this = int(now // 3600)
+        for h in sorted({h for hours in rows.values() for h in hours if h > this - KEEP_H}, reverse=True):
+            if h < this - 1 and out and max(_outcomes(t) for t in out.values()) >= WINDOW_N:
+                break
+            for s, hours in rows.items():
+                b = hours.get(h)
+                if b is not None:
+                    _merge(out[s], json.loads(b) if isinstance(b, str) else b)
+        return {s: t for s, t in out.items() if t}
+
+    def _decide(self, key: str, now: float) -> dict:
+        with self._lock:
+            stations = [s for k, s in self._rows if k == key]
+        off = {s for s in stations if self._is_running(s, key) is False}
+        with self._lock:
+            path = key.split(":", 1)[0]
+            unit = "errors/s" if path == "p25" else "dB"
+            win = {s: t for s, t in self._window(key, now).items() if s not in off}
+            leads = {}
+            out: dict = {}
+            for s, t in win.items():
+                cmp_, n = t.get("b", 0) + t.get("w", 0) + t.get("s", 0), _outcomes(t)
+                lead = ((_median(t, "d") or 0.0) * cmp_
+                        + MISS_COST.get(path, 20.0) * (t.get("a", 0) - t.get("m", 0))) / n if n else 0.0
+                leads[s] = lead
+                out[s] = {"score": _median(t, "v"), "n": n, "heard": t.get("h", 0), "missed": t.get("m", 0),
+                          "compared": cmp_, "lead": round(lead, 1)}
+            state = self._best.get(key)
+            have = state["best"] if state and state["best"] in win else None
+
+            def say(best: str | None, why: str) -> dict:
+                return {**out, "best": best, "why": why}
+
+            def nothing(why: str) -> dict:
+                self._lead.pop(key, None)
+                return say(None, why)
+
+            if not self._loaded:
+                return nothing("starting")
+            if not win:
+                return nothing("nothing heard")
+            if len(win) == 1:
+                return nothing(f"only {next(iter(win))} has it")
+            bad = [self._clocks[s][1] for s in win if self._clocks.get(s, (0, ""))[1]]
+            bad += [f"{s}'s times are {o:+.1f} s off the others'" for s, t in win.items()
+                    if not self._clocks.get(s, (0, ""))[1] and sum((t.get("o") or {}).values()) >= 3
+                    and abs(o := _median(t, "o")) > CLOCK_BAD_S]
+            if bad:
+                return nothing("clock: " + "; ".join(sorted(bad)))
+            # both hear plenty and hardly any of it is the same: a clock or a label is wrong, not the reception
+            apart = [s for s, t in win.items() if t.get("x", 0) >= MIN_N and t.get("p", 0) < 0.3 * (t.get("p", 0) + t["x"])]
+            if len(apart) > 1:
+                return nothing(f"the copies of {' and '.join(sorted(apart))} do not match: a clock, or not one channel")
+            top = max(sorted(leads), key=lambda s: leads[s])
+            t = win[top]
+            n, span = _outcomes(t), t.get("t1", 0) - t.get("t0", 0)
+            if n < MIN_N or span < MIN_SPAN_S:
+                self._lead.pop(key, None)
+                if have:
+                    return say(have, f"since before: only {n} transmissions to compare since")
+                return say(None, f"not enough yet: {n} transmissions over {span / 60:.0f} min")
+            rest = max((s for s in sorted(leads) if s != top), key=lambda s: leads[s])
+            margin = MARGIN.get(path, 3.0)
+            if path == "p25":
+                margin = max(margin, 0.25 * abs(_median(win[rest], "v") or 0.0))
+            word = f"{leads[top]:.1f} {unit} ahead, {n} transmissions" + (
+                f", {rest} missed {win[rest]['m']}" if win[rest].get("m") else "")
+            if top == have:
+                self._lead.pop(key, None)
+                return say(have, word)
+            if leads[top] < margin:
+                self._lead.pop(key, None)
+                if have:
+                    return say(have, f"{top} leads by {leads[top]:.1f} {unit}: under {margin:.1f}, no change")
+                return say(None, f"about the same: {leads[top]:.1f} {unit} apart, {n} transmissions")
+            changes = [c for c in (state or {}).get("changes", ()) if 0 <= now - c < FLAP_S]
+            if have:
+                hold = HOLDS[min(len(changes), len(HOLDS) - 1)]
+                who, since = self._lead.get(key, ("", now))
+                if who != top or since > now:
+                    since = now
+                self._lead[key] = (top, since)
+                if now - since < hold:
+                    return say(have, f"{top} {word}: takes over once it has led {hold / 60:.0f} min")
+                changes.append(round(now))
+            self._lead.pop(key, None)
+            self._best[key] = {"best": top, "changes": changes}
+            self._best_dirty = True
+            return say(top, word)
+
+    def best(self, key: str, now: float | None = None) -> dict:
+        """{station: {score, n, heard, missed, compared, lead}, "best": station | None, "why": str}. None: not enough to
+        say, no clear difference, one station only, or a clock that is off; whoever acts on it leaves things as they are.
+        n: the transmissions that say something (compared, missed by it, or missed by another). lead: over the best of
+        the others, a missed one counted at MISS_COST. What it once said stays until another leads by MARGIN for HOLDS."""
+        return self._decide(key, self.clock() if now is None else now)
+
+    def report(self, now: float | None = None) -> list[dict]:
+        """One row per channel: {channel, unit, best, why, only, stations: [{station, primary, running, clock, day, week}]}.
+        day / week: {heard, missed, missed_pct, unsure, compared, better_pct, worse_pct, same_pct, score, diff, later_s,
+        start_s, r}, the medians None when there are none. only: the station, when the channel's key exists on that one
+        alone while others are known (another label there, or not run there)."""
+        now = self.clock() if now is None else now
+        with self._lock:
+            keys = sorted({k for k, _s in self._rows})
+            seen, primary, clocks = set(self._seen), self._primary, dict(self._clocks)
+        try:
+            seen |= set(self.stations() if self.stations is not None else ())
+        except Exception:  # noqa: BLE001 - those that sent something
+            pass
+        this, out = int(now // 3600), []
+        for key in keys:
+            with self._lock:
+                day, week = self._sum(key, this - 23), self._sum(key, this - KEEP_H + 1)
+            if not week:
+                continue
+            b = self.best(key, now)
+            only = next(iter(week)) if len(week) == 1 and len(seen | set(week)) > 1 else None
+            out.append({"channel": key, "unit": "errors/s" if key.startswith("p25:") else "dB", "best": b["best"],
+                        "why": b["why"], "only": only, "stations": [
+                            {"station": s, "primary": s == primary, "running": self._is_running(s, key),
+                             "clock": clocks.get(s, (0.0, ""))[1], "day": _shown(day.get(s, {})), "week": _shown(week[s])}
+                            for s in sorted(week)]})
+        return out
+
+
+def _shown(t: dict) -> dict:
+    n, tried = sum(t.get(k, 0) for k in "bws"), t.get("h", 0) + t.get("m", 0)
+
+    def pct(x: int, of: int) -> int | None:
+        return round(100 * x / of) if of else None
+    return {"heard": t.get("h", 0), "missed": t.get("m", 0), "missed_pct": pct(t.get("m", 0), tried),
+            "unsure": t.get("u", 0), "compared": n, "better_pct": pct(t.get("b", 0), n),
+            "worse_pct": pct(t.get("w", 0), n), "same_pct": pct(t.get("s", 0), n), "score": _median(t, "v"),
+            "diff": _median(t, "d"), "later_s": _median(t, "t"), "start_s": _median(t, "o"), "r": _median(t, "r")}
+
+
+def _tone(x: tuple, y: tuple) -> bool:
+    """One tone pair, as two stations decoded it (the decoder's own tolerance, 1.5 %)."""
+    return abs(x[0] - y[0]) <= 0.015 * y[0] and (x[1] is None) == (y[1] is None) \
+        and (x[1] is None or abs(x[1] - y[1]) <= 0.015 * y[1])
+
+
+def _union(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _length(spans: list[tuple[float, float]]) -> float:
+    return max(0.05, sum(b - a for a, b in spans))
+
+
+def _on_one_clock(g: _Group) -> dict[_Copy, float]:
+    """What to add to each copy's times to lie on the first one's, by the lags the audio gave (0 where none did)."""
+    add = {g.copies[0]: 0.0}
+    todo = [g.copies[0]]
+    while todo:
+        c = todo.pop()
+        for a, b, dt, _r in g.edges:
+            for x, y, d in ((a, b, dt or 0.0), (b, a, -(dt or 0.0))):
+                if x is c and y not in add:
+                    add[y] = add[c] + d
+                    todo.append(y)
+    return add
+
+
+def _offsets(g: _Group) -> dict[str, float]:
+    """How late each station's clock put it, against the first copy's: by the audio's lag, else by the starts of two
+    whole copies (one inside the other says nothing)."""
+    out: dict[str, float] = {}
+    for a, b, dt, _r in g.edges:
+        if dt is None:
+            if abs(a.dur - b.dur) > max(1.0, 0.3 * max(a.dur, b.dur)):
+                continue
+            dt = a.start - b.start
+        if not out:
+            out[a.station] = 0.0
+        if a.station in out and b.station not in out:
+            out[b.station] = out[a.station] - dt
+        elif b.station in out and a.station not in out:
+            out[a.station] = out[b.station] + dt
+    return out
