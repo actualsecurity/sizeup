@@ -21,7 +21,7 @@ from tests.test_page_duplicates import gaz  # noqa: F401 - the made-up street ma
 from tests.test_follow import call as board_call
 from tests.test_rig_follow import PC, PD, All, FollowHub, keyed, place, tied
 from tests.test_rig_location import post, status_of, uid
-from tests.test_page_upgrade import FIRST, MAP, calls, phone_title, worse
+from tests.test_page_upgrade import FIRST, MAP, calls, phone_title, state_inc, worse
 from tests.test_street_only import feed_event
 
 
@@ -1035,7 +1035,7 @@ def test_a_rig_the_county_lists_on_the_second_event_goes_by_the_countys_own_rule
 ])
 def test_more_words_for_nobody(tmp_path, what, at):
     rig, a, alert, _ = heard(tmp_path, what, at)
-    assert "trapped" not in alert.title.lower()
+    assert "person trapped" not in alert.title.lower()
 
 
 @pytest.mark.parametrize("what", [
@@ -1069,3 +1069,70 @@ def test_a_worse_page_at_another_number_shows_both_addresses(tmp_path, what, num
     alert = phone_title(rig, a)
     assert "47 Sampleford Ave" in alert.body and f"{number} Sampleford" in alert.body
     assert f"Page says {number} Sampleford" in alert.title
+
+
+@pytest.mark.parametrize("what", [
+    "negative, children trapped", "no injuries and one trapped", "heavy smoke trapped occupant",
+    "overcome by fumes trapped in the basement", "not known, residents trapped", "no patients, one trapped",
+    "one has been extricated, one still trapped", "no, trapped in the basement", "nobody, trapped occupant",
+    "extrication not required on one side, one pinned", "negative, trapped",
+])
+def test_anything_but_the_whole_phrases_counts(what):
+    assert worse_mod.somebody_trapped(f"Port Chester Fire Department, Ladder 31, 47 Sampleford Avenue, {what}.")
+
+
+@pytest.mark.parametrize("what", [
+    "nobody trapped", "no one stuck", "no entrapment", "no occupant is trapped", "no drivers were entrapped",
+    "no injuries or entrapment", "extrication is not needed", "driver has been extricated",
+    "occupants have been extricated", "smoke trapped in the void", "a cat trapped in a wall",
+])
+def test_the_whole_phrases_that_deny_it(what):
+    assert not worse_mod.somebody_trapped(f"Port Chester Fire Department, Ladder 31, 47 Sampleford Avenue, {what}.")
+
+
+FULL_PAGE = ("Port Chester Fire Department, a full department response, 47 Sampleford Avenue, commercial alarm. "
+             "Time out 1500.")
+
+
+@pytest.mark.parametrize("at", [270, 1800])
+def test_a_full_department_page_is_never_split_off(tmp_path, at):
+    rig, a = scene(tmp_path)
+    rig.at(at)
+    rig.poll()
+    assert rig.page("p2", FULL_PAGE, fresh=True)["id"] == a
+    had = rigs(rig, a)
+    b = then_the_county(rig, a, "ALARM/COMM", at=at + 100)
+    assert rigs(rig, a) == had and not rigs(rig, b) - had
+    assert rig.cad.store.one("SELECT split_into FROM page_joins")["split_into"] is None
+
+
+@pytest.mark.parametrize("what", ["structure fire", "commercial alarm, one person trapped"])
+def test_undoing_what_the_page_said_lets_the_countys_event_take_it(tmp_path, what):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(what=what), fresh=True)
+    for s in [s for s in state_inc(rig, a)["auto"]["steps"] if s["kind"] == "worse"]:
+        rig.cad.auto_undo(a, {"step": s["id"], "operator": "JD"})
+    rig.cad.from_monitor(rig.monitor.incidents[-1])                     # read again: the mark stays gone
+    then_the_county(rig, a, "ALARM/COMM")
+    assert rig.cad.store.one("SELECT split_into FROM page_joins")["split_into"] is not None
+
+
+def test_only_the_pages_own_announcement_keeps_it_here(tmp_path, monkeypatch):
+    """The county's "worse", written while the page is being put on the call, is not the page's."""
+    rig, a = scene(tmp_path)
+    real = rig.cad._page_worse
+
+    def meanwhile(iid, inc, f, card=None):
+        real(iid, inc, f, card=card)
+        with rig.cad.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO incident_worse (incident_id, step, at, label, told) VALUES "
+                       "(?, 'gas', ?, 'Gas leak', 1)", (iid, rig.clock.t))
+
+    monkeypatch.setattr(rig.cad, "_page_worse", meanwhile)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(what="commercial alarm"), fresh=True)
+    then_the_county(rig, a, "ALARM/COMM")
+    assert rig.cad.store.one("SELECT split_into FROM page_joins")["split_into"] is not None

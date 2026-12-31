@@ -3292,7 +3292,7 @@ class Cad:
             self._page_upgraded(ev["id"], inc, owed)
         if ev:
             self._page_trapped(ev["id"], inc, last)
-            self._mark_said(ev["id"], inc, last)
+            self._mark_said(ev["id"], inc)
             self._page_also(ev["id"], inc, notes)
             ev = self.store.incident(ev["id"])
         worse_mod.read_pages(self.store, getattr(inc, "pages", []) or [], getattr(inc, "page_text", []) or [])
@@ -3363,7 +3363,7 @@ class Cad:
                         now_is["type"], "radio"):
                     # another kind of call: said, with the call it is said on (#1665)
                     what = ", ".join(x for x in (what if full else "", self._with_call(iid, other)) if x)
-                worse_mod.upgraded(self, iid, page, text, what, card)
+                worse_mod.upgraded(self, iid, page, text, what, card, monitor=str(inc.id))
                 if card is None and units and cur["status"] in ("queued", "pending", "active"):
                     self.auto.on_page(iid, units, start, named=True)
         except FencedWrite:
@@ -3400,7 +3400,7 @@ class Cad:
             self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
         self._page_worse(into, inc, f, card=card)   # news that makes it worse sounds too ("not breathing"): before the merge
         self._page_trapped(into, inc, last, card=card)
-        self._mark_said(into, inc, last)          # under the lock: no county event takes the page from here on
+        self._mark_said(into, inc)                # under the lock: no county event takes the page from here on
         self.sources.join_upgrade(card, into)
         if upgrade:
             self._page_enrich(into, inc, f, lines)
@@ -3422,19 +3422,18 @@ class Cad:
     def _last_worse(self) -> int:
         return self.store.one("SELECT MAX(rowid) AS n FROM incident_worse")["n"] or 0
 
-    def _mark_said(self, iid: int, inc, last: int) -> None:
-        """This page announced something worse on the call (rows after `last`), or says somebody is trapped there: it is
-        never split off to another event (#1665)."""
+    def _mark_said(self, iid: int, inc) -> None:
+        """This page's own words say somebody is trapped or call the full department, announced or not: it is never
+        split off from the call it is on (#1665). What announces something worse marks it itself (worse.page_said)."""
         try:
             if self.auto.mode() != "60control" or not self.sources._has_feed(iid):
                 return
-            steps = ", ".join("?" * len(worse_mod.STEPS))
-            if self.store.one(f"SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND rowid > ? AND told = 1 AND "
-                              f"step IN ({steps})", (iid, last, *worse_mod.STEPS)) is None \
-                    and not any(worse_mod.somebody_trapped(t) for t in getattr(inc, "page_text", None) or []):
+            depts = [*(getattr(inc, "tone_departments", None) or []), *(getattr(inc, "departments", None) or [])]
+            if not any(worse_mod.somebody_trapped(t) or scope_mod.said_full(t, depts)
+                       for t in getattr(inc, "page_text", None) or []):
                 return
             with self.store.tx() as db:
-                worse_mod.seen(db, iid, {f"{worse_mod.PAGE_SAID}:{inc.id}": ""}, self.clock())
+                worse_mod.page_said(db, iid, str(inc.id), self.clock())
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - the page stands whatever this does
@@ -3476,6 +3475,7 @@ class Cad:
                             db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND step = ?",
                                        (card, iid, step))
                     worse_mod.seen(db, iid, {worse_mod.SOMEONE: words}, now, src=card)
+                    worse_mod.page_said(db, iid, str(inc.id), now)
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - the page stands whatever this does
@@ -3511,7 +3511,7 @@ class Cad:
                 return
             what = self._with_call(iid, other or kind) if (other or kind) and not worse else ""
             worse_mod.upgraded(self, iid, page, text, what, card, head="Upgrade" if full else "Update", always=True,
-                               note=f"Page says {says}" if says else "", say_worse=True)
+                               note=f"Page says {says}" if says else "", say_worse=True, monitor=str(inc.id))
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - the page stands whatever this does
@@ -3612,7 +3612,7 @@ class Cad:
             other = self._other_kind(iid, inc, f)          # (no news by itself: it words the alert there is)
             what = self._with_call(iid, other) if other else self._page_type(iid, f)
             worse_mod.upgraded(self, iid, page, text, what, None, head="Update", always=True,
-                               note=f"Page says {says}" if says else "")
+                               note=f"Page says {says}" if says else "", monitor=str(inc.id))
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - the page stands whatever this does

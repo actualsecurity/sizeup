@@ -3949,8 +3949,8 @@ class Sources:
     def _said_worse(self, card: int, into: int) -> bool:
         """The page on `into` (its monitor incident) announced something worse or somebody trapped there."""
         ref = str(self.store.incident(card)["source_ref"] or "").split(":")           # "monitor:<incident>"
-        return len(ref) > 1 and self.store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step = ?",
-                                               (into, f"{worse_mod.PAGE_SAID}:{ref[1]}")) is not None
+        return len(ref) > 1 and self.store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step = ? "
+                                               "AND undone_at IS NULL", (into, f"{worse_mod.PAGE_SAID}:{ref[1]}")) is not None
 
     def split_join(self, card: int, into: int, to: int, move=None) -> None:
         """The page's reports and what they did taken off `into` and put on `to`, its own county event: the card stays
