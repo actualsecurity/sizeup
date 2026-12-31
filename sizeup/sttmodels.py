@@ -467,12 +467,13 @@ ECHO_SLOW_WPS = 0.3       # ... or (two, all of it) words this sparse for a clip
 ECHO_SLOW_MIN_S = 8.0     # read as the list (a short call-up with a squelch tail and pauses is speech: "908, HQ" in 3 s)
 
 
-def context_echo(text: str, context: list, seconds: float | None = None) -> bool:
+def context_echo(text: str, context: list, seconds: float | None = None, names: list | None = None) -> bool:
     """A llama-asr model gave its context back instead of what was said (Qwen3-ASR does when the list nearly matches a
     short clip). Every phrase of the text a context item, and either ECHO_MIN_ITEMS or more of them ("Engine 60, Ladder
     31, 60 Control"), or two that are far too few words for a long clip (seconds: ECHO_SLOW_MIN_S or more, under
-    ECHO_SLOW_WPS words a second). A real call-up of two names ("Sixty Control, Engine Sixty-Three" said in 2 s) is kept; a phrase that
-    isn't a name ("responding", "on scene") is speech."""
+    ECHO_SLOW_WPS words a second), or two that are both only terms of the channel's list, no name among them (names:
+    who and what of the context can call or be called; #1693). A real call-up of two names ("Sixty Control, Engine
+    Sixty-Three" said in 2 s) is kept; a phrase that isn't a name ("responding", "on scene") is speech."""
     if not text or not context:
         return False
     ctx = {" ".join(WORD.findall(str(c).lower())) for c in context}
@@ -481,6 +482,8 @@ def context_echo(text: str, context: list, seconds: float | None = None) -> bool
     if not items or hits < len(items):
         return False
     if hits >= ECHO_MIN_ITEMS:
+        return True
+    if hits >= 2 and names is not None and not {" ".join(WORD.findall(str(n).lower())) for n in names} & set(items):
         return True
     words = sum(len(i.split()) for i in items)
     return (hits >= 2 and isinstance(seconds, (int, float)) and seconds >= ECHO_SLOW_MIN_S
