@@ -75,6 +75,28 @@ def test_the_other_engines_earlier_reading_without_the_word_counts(hub, shed):  
     assert (chk["state"], chk["second_model"]) == ("quiet", GPU)
 
 
+def test_one_word_too_late_to_push_says_not_confirmed_and_asks_nobody(hub, shed):      # noqa: F811
+    tid, _said, push, asked = shed(3 * 3600)
+    told = []
+    hub.app.cad.alarms.on_proof = lambda *a: told.append(a)
+    catch_up(hub, tid, "Mayday.")
+    assert alarms_of(hub) == [(tid, "notice", 1)] and asked == [] and push.sent == [] and told == []
+    what = [x for k in ("open", "notices") for x in hub.app.cad.state()["alarms"].get(k) or []][0]["what"]
+    assert "not confirmed" in what and "raised 180 min late" in what
+
+
+@pytest.mark.parametrize("alt, want", [("{said}.", []), ("mayday {said}", [("notice", 0)]), ("", [("notice", 1)]),
+                                       ("Engine 5 on location", [("notice", 1)])])
+def test_too_late_to_push_the_other_engines_words_on_it_still_count(hub, alt, want):       # noqa: F811
+    at = time.time() - 3 * 3600
+    said = datetime.datetime.fromtimestamp(at + 3, TZ).strftime("%H%M")
+    hub.app.cad.alarms.on_traffic(
+        {"id": "FG1-9", "start": at, "end": at + 3, "source": "FG1", "talkgroup": None, "unit": "", "rig": "E1",
+         "radio_id": "", "text": f"Mayday, {said}.", "late": True, "late_fill": True, "model": AWS,
+         "alt": alt.format(said=said), "alt_model": GPU})
+    assert [(lv, un) for _t, lv, un in alarms_of(hub)] == want
+
+
 def test_the_same_engines_earlier_reading_is_no_second_opinion(hub, shed):      # noqa: F811
     tid, said, _push, _asked = shed()
     hub.app._retext(tid, f"{said}.", "done", 0.9, AWS, why="AWS Transcribe")

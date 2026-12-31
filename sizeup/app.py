@@ -2489,7 +2489,8 @@ class App:
     def _mayday_proof(self, tid: str, how: str, text: str, model: str) -> None:
         self.cad.intel.mayday(tid, how, text)
 
-    def _alarm(self, t: Traffic, text: str | None = None, model: str | None = None, replaced: bool = False) -> None:
+    def _alarm(self, t: Traffic, text: str | None = None, model: str | None = None, replaced: bool = False,
+               was: tuple[str, str] = ("", "")) -> None:
         """A transmission (new, or new text) to the alarms: the CAD of record raises them. A station forwarding
         to a hub doesn't (the hub does, from the same transmission). Another P25 system's (#409) raises none,
         whichever way it comes (new, a re-run's text, the hub's copy). A late one (#747: from while sizeup was down) still
@@ -2505,6 +2506,8 @@ class App:
              "model": str(getattr(t, "model", "") or "") if model is None else model,
              "alt": str(getattr(t, "alt_text", "") or ""), "alt_model": str(getattr(t, "alt_model", "") or ""),
              "replaced": replaced}
+        if not d["alt"].strip() and was[0].strip():      # (#1697: what another engine read there before)
+            d["alt"], d["alt_model"] = was
         if getattr(t, "late_fill", False):
             d["late_fill"] = True       # (#927: words that came long after air: labelled late; too old, a notice)
         d["unit"] = ", ".join(x.removesuffix(" EMERGENCY") for x in (t.unit or "").split(", ") if x)
@@ -2521,9 +2524,7 @@ class App:
         second answer, when it is another model's."""
         try:
             if words and self.cad.alarms.says(words):
-                self._alarm(t, words, model, replaced=True)
-                if was[0].strip():
-                    self.cad.alarms.second(t.id, was[0], was[1])
+                self._alarm(t, words, model, replaced=True, was=was)
         except Exception as e:  # the alarms must never stop the monitor
             log(f"alarms: {t.id}: {type(e).__name__}: {e}")
 
