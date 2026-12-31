@@ -1,0 +1,19 @@
+type: object
+required: [id, p]
+properties:
+  id: {type: string, description: The same shape keeps its id; a changed shape has a new one.}
+  p:
+    type: array
+    description: >
+      A building, driveway or parking lot: its rings (the outer one first, then holes), each a flat list
+      [x0, y0, dx1, dy1, ...] with the closing point left out. A wall: one such flat list, a line.
+      lon = origin[0] + x / scale, lat = origin[1] + y / scale.
+    items:
+      oneOf:
+        - {type: integer}
+        - {type: array, items: {type: integer}, minItems: 6}
+  n:
+    type: array
+    description: A building's house numbers, ordered; only on buildings that have any.
+    items: {type: string}
+    maxItems: 24
