@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime
 import json
 import stat
+import time
 
 import pytest
 
@@ -63,7 +64,7 @@ def test_the_route(tmp_path):
         assert code == 200 and set(got) == {"key", "secret", "token", "until"}
         from tests.test_cloud import enrol, token_for
         enrol(hub.stations, token_for("st-b"), primary=False)
-        assert call(url, token=token_for("st-b"))[0] == 409      # a station this hub doesn't take
+        assert call(url, token=token_for("st-b"))[0] == 200      # one this hub doesn't take keeps up to date too
         assert call(url, token=None)[0] == 401 and call(url, token="sz1.t.wrong")[0] == 401
         hub.builds_pass, sts.down = BuildsPass(role="reader", sts=sts), True
         code, got = call(url)
@@ -118,3 +119,51 @@ def test_the_pass_is_for_the_updater_alone_and_wakes_it(watch, tmp_path):
     assert (tmp_path / "update-wanted").read_text().strip() == B
     watch.keep_pass({"error": "x"})                              # not a pass: the one there stays
     assert json.loads(f.read_text())["token"] == "t"
+
+
+def test_a_station_the_hub_does_not_take_keeps_up_to_date_too(tmp_path, monkeypatch):
+    from sizeup.cloud.client import HubClient, HubError
+    from sizeup.cloud.station import StationLink
+    from tests.test_cloud import HubRun, enrol, hub_cfg, token_for
+    from tests.test_station_view import status
+    monkeypatch.setenv("SIZEUP_BUILDS_PASS", "1")
+    h = HubRun(hub_cfg(tmp_path))
+    try:
+        hub = h.app.hub
+        hub.build, hub.builds_pass = B, BuildsPass(role="reader", sts=Sts(time.time))
+        enrol(hub.stations, token_for("st-b"), primary=False)
+        client = HubClient(h.url, token_for("st-b"))
+        run = tmp_path / "run"
+        run.mkdir()
+        link = object.__new__(StationLink)
+        link.log, link._client = print, lambda timeout: client
+        link.updates = autoupdate.Watch(own=A, run_dir=str(run), state_path=str(run / "state.json"), clock=lambda: link.t, log=print)
+        link.t = time.time()
+        monkeypatch.setattr(link, "_ask_pass", lambda: link.updates.pass_wanted() and link._builds_pass(), raising=False)
+        for _ in range(2):
+            with pytest.raises(HubError) as e:
+                client.request("POST", "/api/station/state", {"at": 1.0, "status": status(id="st-b")})
+            link._not_taken(e.value)
+            link.t += autoupdate.STABLE_S + 1
+        assert link.not_taken and (run / "update-wanted").read_text().strip() == B
+        assert json.loads((run / "builds-pass").read_text())["key"] == "KEY1"
+        assert json.loads((run / "update-turn").read_text())["on"] is False
+        with pytest.raises(HubError) as e:                       # a token under the wrong id: a mistake, nothing for it
+            client.request("POST", "/api/station/state", {"at": 1.0, "status": status(id="st-c")})
+        assert "build" not in e.value.body
+    finally:
+        h.close()
+
+
+def test_other_refusals_say_nothing_about_a_build(monkeypatch):
+    from sizeup.cloud.client import HubError
+    from sizeup.cloud.station import StationLink
+    link = object.__new__(StationLink)
+    link.not_taken = False
+    monkeypatch.delenv("SIZEUP_BUILDS_PASS", raising=False)      # today's station: as ever, whatever the hub says
+    link._not_taken(HubError("no", 409, reason="multi_station_off", body={"build": B}))
+    assert not link.not_taken
+    monkeypatch.setenv("SIZEUP_BUILDS_PASS", "1")
+    for e in (HubError("no", 0), HubError("no", 401, reason="token_revoked", body={"build": B}), HubError("no", 503, body={"build": B})):
+        link._not_taken(e)                                       # (no Watch here: touching it would raise)
+    assert not link.not_taken

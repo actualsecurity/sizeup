@@ -128,6 +128,7 @@ from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
 from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
+from sizeup.cloud.turns import Turns
 from sizeup.cloud.secondread import SAID, SecondReading
 from sizeup.cloud import sttworkers as sttworkers_mod
 from sizeup.cloud.tapout import API as TAPOUT_API, TapoutApi, TapoutKeys
@@ -420,6 +421,7 @@ class Hub:
         # each station's own state (#1071 H1): the primary's ("" until the hub knows one), and those only shown
         self._primary = self._new_state(self.stations.primary_id())
         self._primary.epoch, self._primary.seq = self._load_cursor(self._primary.id)
+        self.turns = Turns(app.mdb, self.taken, log=log)     # one station updates at a time (#1618)
         self._others: dict[str, StationState] = {}
         self._taking = threading.Lock()          # another station becoming the primary, one at a time
         self._restore_talkgroups()
@@ -824,11 +826,12 @@ class Hub:
                      + (f": the station says {m['said'] or '?'}, the token is {m['token']}" if m else ""))
         return _json(401, {"error": str(e), "reason": e.reason})
 
-    def _other_station(self, p: Principal, said: str = "") -> tuple[int, bytes, str]:
+    def _other_station(self, p: Principal, said: str = "", build: str = "") -> tuple[int, bytes, str]:
         """409 {error, reason: multi_station_off}: a station other than the one this hub takes (sizeup/cloud/stations.py
         primary), logged once an hour per station and shown on the Station row (Health). said: the id its status names
         when that isn't its token's (_other_status): an id mismatch, counted and raised as one (Health's "Station
-        rejected"), so a token added under the wrong id is never only "another station"."""
+        rejected"), so a token added under the wrong id is never only "another station". build: this hub's, for the
+        station's own updates."""
         self.stations.refused_other(p.id)
         if said:
             self.stations.mismatched(said, p.id)
@@ -838,7 +841,7 @@ class Hub:
         if now - self._refused_said.get((e.reason, p.id), 0.0) >= REFUSAL_LOG_S:
             self._refused_said[(e.reason, p.id)] = now
             self.log(f"hub: station request refused: {e.reason} (station {p.id})")
-        return _json(409, {"error": str(e), "reason": e.reason})
+        return _json(409, {"error": str(e), "reason": e.reason, **({"build": build} if build else {})})
 
     def _other_status(self, sid: str, body) -> str:
         """A second station's state post (refused, multi_station_off): its status read for its row on the Stations
@@ -970,12 +973,20 @@ class Hub:
             # not the leader (#501): nothing the station sends is taken here, and no job is handed out whose result
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
             fence_mod.refuse(f"{method} {path}")
+        if method == "GET" and path == "/api/station/builds":         # (one it doesn't take keeps up to date too)
+            try:
+                got = self.builds_pass.give(p.id)
+            except Exception as e:  # noqa: BLE001 - Amazon's word stays here; the station asks again
+                self.log(f"hub: no pass for the builds ({p.id}): {type(e).__name__}: {str(e)[:200]}")
+                return _json(503, {"error": "the storage for builds doesn't answer"})
+            return _json(200, got) if got else _json(404, {"error": "this hub has no storage for builds"})
         if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary():
             # one station until multi-station (#1071 H3): a second one's copies would be applied and pushed again.
             # Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
             said = self._other_status(p.id, body) if method == "POST" and path == "/api/station/state" else ""
-            return self._other_station(p, said)  # (its status: its row on Settings > Station > Stations, nothing else)
+            # (its status: its row on Settings > Station > Stations, nothing else; the build: it keeps up to date too)
+            return self._other_station(p, said, build=self.build if path == "/api/station/state" and not said else "")
         me = None
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
@@ -989,13 +1000,6 @@ class Hub:
         try:
             if method == "GET" and path == "/api/station/jobs":
                 return self._jobs(query, me)
-            if method == "GET" and path == "/api/station/builds":
-                try:
-                    got = self.builds_pass.give(p.id)
-                except Exception as e:  # noqa: BLE001 - Amazon's word stays here; the station asks again
-                    self.log(f"hub: no pass for the builds ({p.id}): {type(e).__name__}: {str(e)[:200]}")
-                    return _json(503, {"error": "the storage for builds doesn't answer"})
-                return _json(200, got) if got else _json(404, {"error": "this hub has no storage for builds"})
             if method == "POST" and path == "/api/station/events":
                 return self._with_want(self._events(body(MAX_EVENTS_BODY), p, me))
             if method == "POST" and path == "/api/station/state":
@@ -1193,6 +1197,7 @@ class Hub:
                            + ([liveaudio.CAP, liveaudio.CAP_PCM16] if self.relay is not None else []),
                            "pool": self.app.pool_word(sid or (p.id if p is not None else "")),
                            "services": dict(getattr(getattr(self.app, "cad", None), "radio_services", None) or {}),
+                           "turn": self.turns.word(me),       # (#1618; to go on an answer it got: never kept by it)
                            **({"station": sid or p.id} if p is not None and (sid or p.id) else {}),
                            **({"refused": refused, "reason": "; ".join(why)} if refused else {})})
 
