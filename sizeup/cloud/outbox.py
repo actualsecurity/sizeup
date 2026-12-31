@@ -871,6 +871,12 @@ class Outbox:
             n, oldest = self.db.execute("SELECT COUNT(*), MIN(at) FROM outbox").fetchone()
         return int(n), oldest
 
+    def _waiting(self, kind: str) -> int:
+        """Events of this kind waiting: a count for the station's report (StationLink.hold), no outbox operation (those
+        are a contract: contracts/, tests/test_contracts_outbox.py)."""
+        with self._lock:
+            return int(self.db.execute("SELECT COUNT(*) FROM outbox WHERE kind = ?", (kind,)).fetchone()[0])
+
     def close(self) -> None:
         """Stopped in order: this opener's marker out (release), then the file closed."""
         with self._lock:

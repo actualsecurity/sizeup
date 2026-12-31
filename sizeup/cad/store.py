@@ -1141,7 +1141,8 @@ class Store:
 
     def _look_end(self) -> None:
         """look()'s connection closed for good, before the writer (however that is closed): the writer's close is then
-        the file's last one, which checkpoints and removes the WAL. A takeover's --init-state counts on it."""
+        the file's last one, which checkpoints and removes the WAL (a tidy stop: a takeover never counts on it,
+        Litestream has the file open by then)."""
         with self._look_lock:
             look, self._look, self._look_shut = self._look, None, True
             if look is not None:
