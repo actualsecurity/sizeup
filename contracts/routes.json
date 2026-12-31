@@ -4,6 +4,8 @@
   "routes": [
     {"method": "GET", "path": "/api/station/hello", "credential": ["sz1"],
      "role": {"sz1": "always", "sw1": "never"}, "request": null, "response": "station-hello-answer"},
+    {"method": "GET", "path": "/api/station/builds", "credential": ["sz1"],
+     "role": {"sz1": "always", "sw1": "never"}, "request": null, "response": "station-builds-answer"},
     {"method": "POST", "path": "/api/station/state", "credential": ["sz1"],
      "role": {"sz1": "always", "sw1": "never"}, "request": "station-state", "response": "station-state-answer"},
     {"method": "GET", "path": "/api/station/status", "credential": ["sz1", "status"],

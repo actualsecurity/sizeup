@@ -109,6 +109,9 @@ def pc(update, tmp_path):
                 raise update.NotThere("not built yet")
             return json.dumps(self.storage[url.removesuffix(".sig")]).encode()
 
+        def there(self):
+            return self.current()[1] not in self.offline
+
         def signed(self, data, sig, key=""):
             if self.forged:
                 raise autoupdate.StepError("the storage's note isn't signed with our key")
@@ -694,3 +697,73 @@ def test_the_check_after_a_start_asks_at_the_stations_own_port(tmp_path):
     spec.loader.exec_module(good)
     (tmp_path / "c").write_text("[web]\nport = 8099\n")
     assert good.port(tmp_path / "c") == 8099 and good.port(tmp_path / "none") == 8090
+
+
+# -- the private storage -------------------------------------------------------------------------------------------------
+
+PASS = {"key": "MADEUPKEYMADEUPKEY", "secret": "made/up+secret/made/up", "token": "made/up+token/made/up=="}
+
+
+def test_the_storages_address(update):
+    s3 = "s3://b?region=us-east-1"
+    assert update.inside(s3, "builds/x.json") == "s3://b/builds/x.json?region=us-east-1"
+    assert update.web_address(update.inside(s3, "builds/x.json")) == ("https://b.s3.us-east-1.amazonaws.com/builds/x.json", "us-east-1")
+    assert update.web_address("https://x/y") == ("https://x/y", "") and update.inside("https://x", "y") == "https://x/y"
+
+
+def test_a_pass_signs_what_it_asks_for(update):
+    """Against a signature worked out by hand from Amazon's description of it."""
+    import hashlib
+    import hmac
+    h = update.signature("https://b.s3.us-east-1.amazonaws.com/builds/x.json", "us-east-1", PASS, now=0)
+    nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    asked = ("GET\n/builds/x.json\n\nhost:b.s3.us-east-1.amazonaws.com\n" f"x-amz-content-sha256:{nothing}\n"
+             f"x-amz-date:19700101T000000Z\nx-amz-security-token:{PASS['token']}\n\n"
+             f"host;x-amz-content-sha256;x-amz-date;x-amz-security-token\n{nothing}")
+    k = b"AWS4" + PASS["secret"].encode()
+    for part in (b"19700101", b"us-east-1", b"s3", b"aws4_request"):
+        k = hmac.digest(k, part, "sha256")
+    said = "AWS4-HMAC-SHA256\n19700101T000000Z\n19700101/us-east-1/s3/aws4_request\n" + hashlib.sha256(asked.encode()).hexdigest()
+    assert h["authorization"].endswith("Signature=" + hmac.digest(k, said.encode(), "sha256").hex())
+
+
+def test_only_a_good_pass_is_used(update, tmp_path):
+    import os
+    import time
+    u = update.NixUpdater(autoupdate.Paths(want=tmp_path / "update-wanted"), place=tmp_path / "none")
+    good = dict(PASS, until=time.time() + 3000)
+
+    def says(text):
+        u.pass_file.unlink(missing_ok=True)
+        u.pass_file.write_text(text)
+        return u.storage_pass()
+    assert says(json.dumps(good))["key"] == PASS["key"]
+    for bad in ("", "[]", json.dumps(dict(good, key="a\nb" * 9)), json.dumps(dict(good, secret=5)), json.dumps(dict(good, until="x")),
+                json.dumps(dict(good, until=time.time() + 5))):
+        with pytest.raises(autoupdate.StepError):
+            says(bad)
+    u.pass_file.unlink()
+    (tmp_path / "other").write_text(json.dumps(good))
+    u.pass_file.symlink_to(tmp_path / "other")
+    with pytest.raises(autoupdate.StepError):
+        u.storage_pass()
+    u.pass_file.unlink()
+    os.mkfifo(u.pass_file)
+    with pytest.raises(autoupdate.StepError):
+        u.storage_pass()
+
+
+def test_nix_gets_the_pass_in_its_environment_only(pc, monkeypatch):
+    seen = []
+    command = pc.command
+    monkeypatch.setattr(pc, "command", lambda argv, **kw: (seen.append((argv, kw.pop("env", None))), command(argv, **kw))[1])
+    pc.url, pc.storage_pass = "s3://b?region=us-east-1", lambda: PASS
+    monkeypatch.setattr(pc, "same_place", lambda *a: None)
+    fetch = pc.fetch
+    monkeypatch.setattr(pc, "fetch", lambda url: fetch(url.replace("s3://b", "https://builds.example").partition("?")[0]))
+    pc.system(B, n=2)
+    pc.wants(B)
+    assert pc.run() == 0 and pc.current()[1] == B
+    argv, env = next(x for x in seen if "--realise" in x[0])
+    assert env["AWS_SESSION_TOKEN"] == PASS["token"] and PASS["secret"] not in " ".join(argv)
+    assert all(e is None for a, e in seen if "--realise" not in a)

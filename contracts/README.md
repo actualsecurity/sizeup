@@ -35,6 +35,7 @@ new key, or a new schema, behind a capability string.
 | `station-state` | as built | 4 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
 | `station-state-answer` | as built | 2 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station` |
 | `station-hello-answer` | as built | 2 | the hub's 200 answer to `GET /api/station/hello` |
+| `station-builds-answer` | as built | 1 | `GET /api/station/builds`: a pass of an hour for the private storage of the NixOS builds (secret) |
 | `station-error` | as built | 3 | the body of a 4xx / 5xx for a station's token: `error`, `reason` (and the events post's `max_bytes`) |
 | `stt-worker-hello` | as built | 1 | the body of `POST /api/station/stt/hello` (a pool worker connects) |
 | `stt-worker-hello-answer` | as built | 1 | the hub's 200 answer: `ok`, `worker`, `poll_s`, `pool_on`, `classes`, `worker_update` to a worker that sent `self_update`, and `config` (its settings from the hub, #968) to one that sent `config` and hasn't applied them |

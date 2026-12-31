@@ -38,20 +38,27 @@ jobs:
         env:
           BUCKET: ${{ vars.STATION_BUILDS_BUCKET }}
         run: |
-          jq -e --arg u "https://$BUCKET.s3.amazonaws.com" '.url == $u' deploy/station/nixos/builds.json ||
+          jq -e --arg u "s3://$BUCKET?region=us-east-1" '.url == $u' deploy/station/nixos/builds.json ||
             { echo "::error::builds.json names another place: stations would never find an update again"; exit 1; }
-          jq -er '"substituters=" + .url, "keys=" + .key' deploy/station/nixos/builds.json >> "$GITHUB_OUTPUT"
+          jq -er '"keys=" + .key' deploy/station/nixos/builds.json >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
         with:
           extra_nix_config: |
-            extra-substituters = ${{ steps.ours.outputs.substituters }}
             extra-trusted-public-keys = ${{ steps.ours.outputs.keys }}
-      - name: build
-        run: nix build --print-build-logs --out-link "$RUNNER_TEMP/system" ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a   # v4
         with:
           role-to-assume: ${{ vars.STATION_BUILDS_ROLE }}
           aws-region: us-east-1
+      - name: what we compiled before, if it is there
+        env:
+          BUCKET: ${{ vars.STATION_BUILDS_BUCKET }}
+        run: |
+          for p in $(nix eval --json ./deploy/station/nixos#packages.x86_64-linux --apply 'p: map (n: p.${n}.outPath)
+              (builtins.filter (n: !(builtins.elem n [ "stick" "stick-for-tests" ])) (builtins.attrNames p))' | jq -r '.[]'); do
+            nix copy --from "s3://$BUCKET?region=us-east-1" "$p" || echo "not there: compiled now"
+          done
+      - name: build
+        run: nix build --print-build-logs --out-link "$RUNNER_TEMP/system" ./deploy/station/nixos#nixosConfigurations.pc.config.system.build.toplevel
       - name: sign and publish
         env:
           KEY: ${{ secrets.STATION_SIGNING_KEY }}

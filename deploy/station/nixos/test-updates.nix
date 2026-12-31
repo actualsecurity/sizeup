@@ -12,6 +12,24 @@ let
     export NIX_STATE_DIR=$TMPDIR NIX_STORE_DIR=$TMPDIR/store HOME=$TMPDIR
     nix-store --generate-binary-cache-key test-1 $out/secret $out/public
   '';
+  # What Amazon's storage does for a private one: nothing without a pass (it doesn't check the signature itself)
+  storage = pkgs.writeText "storage.py" ''
+    import http.server
+
+    class Storage(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            who = self.headers.get("authorization", "")
+            if not who.startswith("AWS4-HMAC-SHA256 Credential=MADEUPKEYMADEUPKEY/") or self.headers.get("x-amz-security-token") != "madeuptokenmadeuptoken":
+                return self.send_error(403)
+            super().do_GET()
+
+        do_HEAD = do_GET
+
+        def translate_path(self, path):
+            return super().translate_path(path.removeprefix("/store"))
+
+    http.server.ThreadingHTTPServer(("", 8080), lambda *a: Storage(*a, directory="/srv")).serve_forever()
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "sizeup-station-updates";
@@ -24,7 +42,7 @@ pkgs.testers.runNixOSTest {
     system.build.installBootLoader = lib.mkForce "${pkgs.coreutils}/bin/true";
     sizeup.station.build = lib.mkOverride 900 first;           # over the flake's own (1000), under the two below
     environment.etc."sizeup-builds.json".source = lib.mkForce (pkgs.writeText "builds.json" (builtins.toJSON {
-      url = "http://builds:8080";
+      url = "s3://store?endpoint=builds:8080&scheme=http&region=us-east-1";
       key = lib.trim (builtins.readFile "${key}/public");
     }));
     systemd.services.sizeup-update.environment = { SIZEUP_UPDATE_SETTLE_S = "0"; SIZEUP_ADAPTER_ALLOW_LOCAL = "1"; };
@@ -44,7 +62,7 @@ pkgs.testers.runNixOSTest {
     systemd.services.storage = {
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-tmpfiles-setup.service" ];
-      serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 8080 --directory /srv";
+      serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${storage}";
     };
   };
   testScript = { nodes, ... }: ''
@@ -88,10 +106,18 @@ pkgs.testers.runNixOSTest {
     builds.start()
     machine.wait_for_unit("multi-user.target")
     builds.wait_for_unit("storage.service")
-    machine.wait_until_succeeds("curl -fsS http://builds:8080/", timeout=60)
+    machine.wait_until_succeeds("curl -sS http://builds:8080/", timeout=60)
     runs("${first}")
     # (the stick's nixos-install does this on a real one)
     machine.succeed("nix-env --profile /nix/var/nix/profiles/system --set $(readlink -f /run/current-system)")
+
+    with subtest("nothing without the hub's pass for the storage"):
+        update("${second}")
+        runs("${first}")
+        machine.succeed("journalctl -u sizeup-update | grep 'no pass for the storage'")
+        assert not state().get("failed"), state()
+        a_pass = {"key": "MADEUPKEYMADEUPKEY", "secret": "madeupsecretmadeup", "token": "madeuptokenmadeuptoken", "until": 4000000000}
+        machine.succeed(f"install -m 600 /dev/null /run/sizeup/builds-pass; echo '{json.dumps(a_pass)}' > /run/sizeup/builds-pass")
 
     with subtest("a build that isn't there yet"):
         update("${second}")

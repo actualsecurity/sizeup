@@ -1252,6 +1252,8 @@ class StationLink:
                 r = client.request("POST", "/api/station/state", body, timeout=10.0)
                 self._ok()
                 self.apply_answer(r)
+                if self.updates.pass_wanted():
+                    threading.Thread(target=self._builds_pass, name="builds-pass", daemon=True).start()
                 self._left_out(r, "status" in body)
                 left_out = r.get("refused") if isinstance(r, dict) and isinstance(r.get("refused"), list) else []
                 if "status" in body:
@@ -1270,6 +1272,13 @@ class StationLink:
             self._live_wake.wait(wait)
             self._live_wake.clear()
             self._stop.wait(0.05)           # a burst of changes goes up as one update
+
+    def _builds_pass(self) -> None:
+        """An hour's pass for the storage of the NixOS builds (buildspass.py); no answer: asked again in a while."""
+        try:
+            self.updates.keep_pass(self._client(20.0).request("GET", "/api/station/builds", timeout=20.0))
+        except HubError as e:
+            self.log(f"auto-update: no pass for the builds: {e}")
 
     # -- jobs from the hub ------------------------------------------------------------------------------
 

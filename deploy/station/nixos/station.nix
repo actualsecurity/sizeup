@@ -107,7 +107,7 @@ in
     systemd.units = {
       # (the adapter's credentials, on the station that has it: files for this service only, from /etc/credstore)
       "sizeup-station.service" = let u = unit "sizeup-station.service" [ "multi-user.target" ] afterSetup; in
-        u // { text = lib.replaceStrings [ "[Service]\n" ] [ "[Service]\nImportCredential=sizeup-adapter.*\n" ] u.text; };
+        u // { text = lib.replaceStrings [ "[Service]\n" ] [ "[Service]\nImportCredential=sizeup-adapter.*\nEnvironment=SIZEUP_BUILDS_PASS=1\n" ] u.text; };
       "sizeup-stt-encode.service" = unit "sizeup-stt-encode.service" [ "sizeup-station.service" ] "";
       "sizeup-trunk-recorder.service" = unit "sizeup-trunk-recorder.service" [ "multi-user.target" ] "After=sizeup-setup.service\n";
       "sizeup-whisper.service" = unit "sizeup-whisper.service" [ "multi-user.target" ]

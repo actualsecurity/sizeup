@@ -41,7 +41,8 @@ GitHub builds and tests every commit of main once, signs it and puts it in our s
 `sizeup-station autoupdate status|now|on|off` and `rollback` work as on Ubuntu. A commit that changes nothing a station runs
 (docs, tests, the hub's own files) restarts nothing.
 
-`builds.json` names the storage and its key (sizeup-aws step 41 made both). A build that names none doesn't update itself.
+`builds.json` names the storage and the key that signs its builds (sizeup-aws steps 41 and 43). The storage is private and a
+station has no key for it: the hub gives each one a pass that only reads, for an hour, against the station's own token. A build that names none doesn't update itself.
 
 **The private county adapter** is never in a build. The one station that has it keeps it beside the system
 (`/opt/sizeup/adapters`), made there from its own repo with `sudo sizeup-station adapter setup`. Only one station may have it.

@@ -3,6 +3,7 @@ when to switch are used here as they are), but downloads the whole finished syst
 
     where    /etc/sizeup-builds.json (part of the system): {"url", "key"}: the storage GitHub puts every build of main in
              (.github/workflows/station-builds.yml), and the key that signs them. No url: no updates, and it says so.
+             The storage is private: the station asks the hub for a pass of an hour (sizeup/cloud/buildspass.py)
     which    URL/builds/<commit>.json: {"build", "n", "urgent", "runs": {ARCH: hash}, "systems": {ARCH: /nix/store/...}}.
              n: how many commits main had; urgent: the n of the newest one with a "Station-Update: now" line; runs: the
              same for two commits that change nothing a station runs. Signed (<commit>.json.sig, sign.py): nix lets
@@ -26,16 +27,21 @@ The way back to an older system never needs the network: the last KEEP_SYSTEMS a
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import platform
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -66,6 +72,38 @@ class NotThere(base.StepError):
     """GitHub hasn't finished that build (or never will)."""
 
 
+def web_address(url: str) -> tuple[str, str]:
+    """(where to fetch it, its region: "" for a place that needs no pass) of a storage's address as nix writes it."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "s3":
+        return url, ""
+    q = dict(urllib.parse.parse_qsl(u.query))
+    region = q.get("region", "us-east-1")
+    if "endpoint" in q:                                      # (the tests' storage)
+        return f"{q.get('scheme', 'https')}://{q['endpoint']}/{u.netloc}{u.path}", region
+    return f"https://{u.netloc}.s3.{region}.amazonaws.com{u.path or '/'}", region
+
+
+def inside(url: str, name: str) -> str:
+    place, mark, query = url.partition("?")
+    return f"{place}/{name}{mark}{query}"
+
+
+def signature(url: str, region: str, d: dict, now: float | None = None) -> dict:
+    """The headers that let this pass GET url (Amazon's Signature Version 4)."""
+    u, at = urllib.parse.urlsplit(url), time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+    nothing = hashlib.sha256(b"").hexdigest()
+    headers = {"host": u.netloc, "x-amz-content-sha256": nothing, "x-amz-date": at, "x-amz-security-token": d["token"]}
+    names, scope = ";".join(headers), f"{at[:8]}/{region}/s3/aws4_request"
+    asked = "\n".join(["GET", u.path, u.query, *(f"{k}:{v}" for k, v in headers.items()), "", names, nothing])
+    key = f"AWS4{d['secret']}".encode()
+    for part in scope.split("/"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    text = f"AWS4-HMAC-SHA256\n{at}\n{scope}\n{hashlib.sha256(asked.encode()).hexdigest()}"
+    return {**headers, "authorization": f"AWS4-HMAC-SHA256 Credential={d['key']}/{scope},SignedHeaders={names},"
+                                        f"Signature={hmac.new(key, text.encode(), hashlib.sha256).hexdigest()}"}
+
+
 class NixUpdater(base.Updater):
     def __init__(self, *a, place: Path = PLACE, store: Path = STORE, profile: Path = PROFILE, running: Path = RUNNING,
                  booted: Path = BOOTED, keep: Path = NEXT, **kw):
@@ -76,6 +114,7 @@ class NixUpdater(base.Updater):
             self.url, self.key = str(d["url"]).rstrip("/"), str(d["key"])
         except (OSError, ValueError, KeyError, TypeError):
             self.url = self.key = ""
+        self.pass_file = self.p.want.with_name("builds-pass")
         self.arch = f"{platform.machine()}-linux"
         self._pointers: dict[str, dict] = {}
         self._bad = False                                    # the system being left failed
@@ -94,16 +133,49 @@ class NixUpdater(base.Updater):
             raise base.StepError(f"{Path(argv[0]).name}: {'; '.join(dict.fromkeys(said)) or f'exit {r.returncode}'}")
         return "\n".join(lines[-40:])
 
-    def fetch(self, url: str) -> bytes:
+    def storage_pass(self) -> dict:
+        """The hub's pass for the storage (sizeup/cloud/buildspass.py), an hour long. The sizeup user writes that file: no
+        symlink followed, no FIFO waited on, and nothing but what such a pass looks like taken from it."""
         try:
-            with urllib.request.urlopen(url, timeout=30) as r:
+            fd = os.open(self.pass_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ValueError
+                d = json.loads(os.read(fd, 8192))
+            finally:
+                os.close(fd)
+            if not all(re.fullmatch(r"[A-Za-z0-9/+=]{16,4096}", d[k]) for k in ("key", "secret", "token")):
+                raise ValueError
+            left = float(d["until"]) - time.time()
+        except (OSError, ValueError, KeyError, TypeError):
+            raise base.StepError("no pass for the storage from the hub yet") from None
+        if left < 60:
+            raise base.StepError("the pass for the storage is over: waiting for the hub's next one")
+        return d
+
+    def fetch(self, url: str) -> bytes:
+        """This file of a storage (s3://...?region=... with the pass, or http)."""
+        where, region = web_address(url)
+        headers = signature(where, region, self.storage_pass()) if region else {}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(where, headers=headers), timeout=30) as r:
                 return r.read(65536)
         except urllib.error.HTTPError as e:
-            if e.code in (403, 404):                         # (a storage that doesn't list says 403 for "no such file")
+            if e.code == 404:
                 raise NotThere("not built yet") from None
             raise base.StepError(f"the storage says {e.code}") from None
         except (OSError, ValueError) as e:
             raise base.StepError(f"can't reach the storage ({getattr(e, 'reason', e)})") from None
+
+    def there(self) -> bool:
+        """The storage answers, whatever it says: this station has a network."""
+        try:
+            urllib.request.urlopen(web_address(self.url)[0], timeout=20).close()
+        except urllib.error.HTTPError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return True
 
     def signed(self, data: bytes, sig: bytes, key: str = "") -> None:
         """StepError unless this is signed with the key of this station's own system (or this one)."""
@@ -412,9 +484,8 @@ class NixUpdater(base.Updater):
     def pointer(self, sha: str) -> dict:
         if sha not in self._pointers:
             try:
-                url = f"{self.url}/builds/{sha}.json"
-                data = self.fetch(url)
-                self.signed(data, self.fetch(f"{url}.sig"))
+                data = self.fetch(inside(self.url, f"builds/{sha}.json"))
+                self.signed(data, self.fetch(inside(self.url, f"builds/{sha}.json.sig")))
                 d = json.loads(data)
                 system = d["systems"][self.arch]
                 if d["build"] != sha or not SYSTEM.fullmatch(system):
@@ -454,12 +525,20 @@ class NixUpdater(base.Updater):
         self.command(["nix-store", "--realise", path, "--add-root", str(self.keep), "--option", "substituters", self.url,
                       "--option", "trusted-public-keys", self.key, "--option", "require-sigs", "true",
                       "--option", "narinfo-cache-negative-ttl", "0",
-                      "--option", "narinfo-cache-positive-ttl", "0", "--option", "fsync-store-paths", "true"], timeout=2 * 3600)
+                      "--option", "narinfo-cache-positive-ttl", "0", "--option", "fsync-store-paths", "true"], timeout=2 * 3600,
+                     **({"env": self.with_pass()} if self.url.startswith("s3://") else {}))
         if self.build_of(name) != sha:
             raise base.StepError(f"the system the storage names isn't build {base.short(sha)}", base.PREFLIGHT_EXIT)
         self.same_place(name, sha)
         self.preflight(self.store / name)
         return name
+
+    def with_pass(self) -> dict:
+        """For nix: in its environment only, never in a command line or a file of its own. (A big download that outlives the
+        pass goes on from there at the next try.)"""
+        d = self.storage_pass()
+        return {**os.environ, "AWS_ACCESS_KEY_ID": d["key"], "AWS_SECRET_ACCESS_KEY": d["secret"], "AWS_SESSION_TOKEN": d["token"],
+                "AWS_EC2_METADATA_DISABLED": "true"}
 
     def same_place(self, name: str, sha: str) -> None:
         """A build that looks for updates elsewhere must find itself there, signed: else it would never update again."""
@@ -468,11 +547,11 @@ class NixUpdater(base.Updater):
             url, key = str(d["url"]).rstrip("/"), str(d["key"])
             if (url, key) == (self.url, self.key):
                 return
-            if not url.startswith("https://"):
+            if not url.startswith(("https://", "s3://")):
                 raise ValueError("no place")
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise base.StepError(f"it would never find updates again ({type(e).__name__}: {e})"[:300], base.PREFLIGHT_EXIT) from None
-        data, sig = self.fetch(f"{url}/builds/{sha}.json"), self.fetch(f"{url}/builds/{sha}.json.sig")  # (not there now: tried again)
+        data, sig = (self.fetch(inside(url, f"builds/{sha}.json{x}")) for x in ("", ".sig"))      # (not there now: tried again)
         try:
             self.signed(data, sig, key)
             if json.loads(data)["build"] != sha:
@@ -480,25 +559,20 @@ class NixUpdater(base.Updater):
         except (base.StepError, ValueError, KeyError, TypeError) as e:
             raise base.StepError(f"it would never find updates again ({type(e).__name__}: {e})"[:300], base.PREFLIGHT_EXIT) from None
 
-    def reaches(self, sha: str, wait: float) -> bool:
+    def reaches(self, wait: float) -> bool:
         """The storage answers: without a network this station would never hear of the next build, nor the hub of it."""
         t0 = self.clock()
-        while True:
-            try:
-                self.fetch(f"{self.url}/builds/{sha}.json")
-                return True
-            except NotThere:
-                return True
-            except base.StepError:
-                if self.clock() - t0 >= wait:
-                    return False
-                self.sleep(5.0)
+        while not self.there():
+            if self.clock() - t0 >= wait:
+                return False
+            self.sleep(5.0)
+        return True
 
     def works(self, st: dict, sha: str, wait: float = REACH_S) -> str:
         """"" once sizeup answers with build sha (if need be without its adapter) and the network is there; else why not."""
         if (why := self.healthy(sha)) and (why := self.without_adapter(st, sha, why)):
             return why
-        return "" if self.reaches(sha, wait) else NO_NETWORK
+        return "" if self.reaches(wait) else NO_NETWORK
 
     def free(self) -> int:
         return shutil.disk_usage(self.store).free

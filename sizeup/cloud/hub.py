@@ -47,6 +47,7 @@ runs on a bare Linux box with Python + numpy.
                                   end?}]} -> {ok, took, dropped, live_want}: into the in-memory ring only (never a store,
                                   a row, speech-to-text). Every answer to it, to /state and to /events carries live_want
                                   {rev, lease_s, channels}: what the signed-in listeners want streamed now
+    GET  /api/station/builds     {key, secret, token, until}: its pass for the NixOS builds (buildspass.py; not "seen")
     GET  /api/station/hello      {ok}: the token works (the station's Test connection; not counted as "seen")
     /api/station/stt/...         the GPU speech-to-text workers (#639, sizeup/cloud/sttworkers.py): their own tokens
                                  (sw1...), never a station's; claim / audio / extend / complete / release; logs
@@ -117,6 +118,7 @@ from sizeup.app import (AIRBAND_FIRST, CLIP_ID, PENDING_CAP, RENAMED, STATION_AW
 from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cad.radios import OTHER_P25, fm_system
 from sizeup.audiostore import STT_SRC
+from sizeup.cloud.buildspass import BuildsPass
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.cutoff import CutOff
@@ -180,7 +182,8 @@ LATE_FILL_S = 120.0         # (#927) a fill this long after its transmission end
 STATION_ENGINES = (STATION_WHISPER, STATION_AWS)   # a station retext's engine (stt_runs), as it says
 JOB_PATH = re.compile(r"/api/station/jobs/([0-9a-f]{16})")
 # Every route Hub.handle serves, each behind _principal (tests/test_station_identity.py fails on one not listed here)
-STATION_ROUTES = (("GET", "/api/station/status"), ("GET", "/api/station/hello"), ("GET", "/api/station/jobs"),
+STATION_ROUTES = (("GET", "/api/station/status"), ("GET", "/api/station/hello"), ("GET", "/api/station/builds"),
+                  ("GET", "/api/station/jobs"),
                   ("POST", "/api/station/events"), ("POST", "/api/station/state"), ("POST", "/api/station/aircraft"),
                   ("POST", "/api/station/vessels"), ("POST", "/api/station/logs"), ("POST", "/api/station/metrics"),
                   ("POST", "/api/station/stt"),
@@ -388,6 +391,7 @@ class Hub:
         # who each request is (sizeup/cloud/stations.py): stations' own tokens (hub.sqlite, made on first use)
         self.stations = StationRegistry(app.mdb, self.status_token, log=log)
         self.stations.on_delete = self._station_deleted
+        self.builds_pass = BuildsPass()
         self._refused_said: dict[tuple[str, str], float] = {}
         self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
         # each station's row on Settings > Station > Stations (#1069, sizeup/cloud/stationview.py): keyed by the token's id
@@ -797,6 +801,13 @@ class Hub:
         if method == "GET" and path == "/api/station/hello":
             # the station's Test connection: the token works (not "seen"), and as which station
             return _json(200, {"ok": True, "station": p.id, "token": p.via})
+        if method == "GET" and path == "/api/station/builds":
+            try:
+                got = self.builds_pass.give(p.id)
+            except Exception as e:  # noqa: BLE001 - Amazon's word stays here; the station asks again
+                self.log(f"hub: no pass for the builds ({p.id}): {type(e).__name__}: {str(e)[:200]}")
+                return _json(503, {"error": "the storage for builds doesn't answer"})
+            return _json(200, got) if got else _json(404, {"error": "this hub has no storage for builds"})
         if not self.app._may_write_audio():
             # not the leader (#501): nothing the station sends is taken here, and no job is handed out whose result
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
