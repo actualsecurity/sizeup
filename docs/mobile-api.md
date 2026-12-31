@@ -1664,9 +1664,14 @@ Behind `map_objects` (off by default; it needs `reads`). Signed-in app users onl
 - **Road items** are picked as a call's `around.roads` picks them: dated items in effect now from sources read lately,
   and road incidents that close a road; shoulder work and projects are left out. Items whose dates are only in their
   words (village notices) are not listed: `not_dated` counts them. Only `closure: full` is a closed road.
-- **Shapes** are simplified to about 3 m, six decimals, 500 points at most; `lat`/`lon` is on the line, for its sign.
-- **Not known is not "none":** `sources` says when each was last read (null: not yet), `closures` is null with none
-  read lately, and `local_checked` says whether the source for local streets was.
+- **Shapes** are simplified to about 3 m, six decimals, 500 points at most; `lat`/`lon` is on the line, for its sign. A
+  polygon's holes may be ignored. A shape that can't be read leaves that item `on_map: none`.
+- **Null and a list:** `closures` is null ("Not available") when no source that can list a closure (511NY, the Thruway,
+  a work-zone feed) was read lately, or `failed` names it (`failed` and `truncated`: `closures`, `notices`). A list, an
+  empty one too, means at least one was. It may be incomplete ("List may not be complete") when any of `sources` has
+  `current: false`, `local_checked` is false, `not_dated` is above 0, or `truncated` names `closures`.
+- **Saying "none":** show `coverage` with the list; it is one sentence naming the roads checked, so an empty list reads
+  "none listed" by those, not "no road is closed". `local_checked` needs 511NY and every work-zone feed that is on.
 - **Reading the feeds:** with `map_objects` (and `reads`) on, the leading hub reads the road project and closure feeds
   on their own intervals with no console map and no call open. No phone's request makes it fetch. Off: as before, read
   only while a console map or a call asks.
@@ -1675,10 +1680,15 @@ Behind `map_objects` (off by default; it needs `reads`). Signed-in app users onl
 - **Rights:** as on a call. Notices are every signed-in person's. A building is listed only for what the person may
   read there: address note categories and pre-plan kinds kept to some roles, and admin-only documents, do not count.
 - **Sites** are opened with `GET /api/v1/site?lat=&lon=`: the point is inside the building's outline where one is
-  found (`building`, else null). A note with no map point is not marked.
-- **Firehouses:** `id` is the duty place's; `units` are those whose home it is.
-- **Limits:** 200 road items (full closures first) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
+  found (`building`, else null), the same id as in the outline tiles. A note with no map point is not marked.
+- **Sites need `map_objects` and `site_info`:** 404 is off; 503 with `Retry-After` is not built yet. Which outline each
+  note, point and document stands in is worked out off the request threads, one pass at a time, and again only for a row
+  that changed. Meanwhile the last answer serves; a row removed, expired or kept from a role goes at once.
+- **Firehouses:** `id` is the duty place's; `units` are the snapshot's unit ids of those whose home it is.
+- **Limits:** 200 road items (full, ramp, detour, lanes, then others) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
   buildings. Hydrants are built and serialized once for each change.
+- **Size:** 5,000 invented hydrants are 679 KB of JSON and 42 KB gzipped. The answer is gzipped, as every v1 JSON answer
+  is, for a client that sends `Accept-Encoding: gzip` (`Vary: Accept-Encoding`).
 - **The county's hydrant data does not cover every town:** no hydrant on the map is not proof there is none.
 
 ### 5.6 Outlines for the map (#1709)

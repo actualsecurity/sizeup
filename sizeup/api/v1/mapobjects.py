@@ -27,6 +27,8 @@ VERTICES_MAX = 500                            # a road item's shape; a longer on
 HYDRANTS_MAX, FIREHOUSES_MAX, SITES_MAX = 10000, 100, 2000
 CHECKED_STEP_S = 900.0                        # a last-read time is rounded down to this, so the answer's rev holds
 SIMPLIFY_M = 3.0                              # a shape is simplified to this many metres
+ORDER = {"full": 0, "ramp": 1, "detour": 2, "lanes": 3}     # what a cut keeps first; anything else after these
+SITES_RETRY_S = 5
 
 
 def _thin(line: list, keep: int) -> list:
@@ -38,13 +40,25 @@ def _thin(line: list, keep: int) -> list:
 
 
 def _line(line: list, share: int, ring: bool = False) -> list:
-    """Simplified, six decimals, at most `share` points."""
-    out = simplify_line([[float(c[0]), float(c[1])] for c in line], SIMPLIFY_M, ring)
+    """Simplified, six decimals, at most `share` points; [] when it is no line. Thinned first: simplifying a very
+    jagged one costs with the square of its points."""
+    pts = [[float(c[0]), float(c[1])] for c in line]
+    if len({(x, y) for x, y in pts}) < (3 if ring else 2):
+        return []
+    out = simplify_line(_thin(pts, share), SIMPLIFY_M, ring)
     return [[round(x, 6), round(y, 6)] for x, y in _thin(out, share)]
 
 
 def _shape(g: dict | None) -> dict | None:
-    """The record's GeoJSON simplified, with at most VERTICES_MAX points in all (each line or ring gets its share)."""
+    """The record's GeoJSON simplified, with at most VERTICES_MAX points in all (each line or ring gets its share);
+    None when it has none that can be read: that record alone is not drawn."""
+    try:
+        return _read(g)
+    except (TypeError, ValueError, IndexError, KeyError, AttributeError):
+        return None
+
+
+def _read(g: dict | None) -> dict | None:
     if not g or not g.get("coordinates"):
         return None
     t, c = g.get("type"), g["coordinates"]
@@ -58,12 +72,12 @@ def _shape(g: dict | None) -> dict | None:
     if t == "LineString":
         out = _line(c, share)
     elif t == "MultiLineString":
-        out = [_line(x, share) for x in c[:most]]
+        out = [y for x in c[:most] if (y := _line(x, share))]
     elif t == "Polygon":
-        out = [_line(x, share, True) for x in c[:most]]
+        out = [y for x in c[:most] if (y := _line(x, share, True))]
     else:
-        out = [[_line(x, share, True) for x in poly] for poly in c[:most]]
-    return {"type": t, "coordinates": out}
+        out = [p for poly in c[:most] if (p := [y for x in poly if (y := _line(x, share, True))])]
+    return {"type": t, "coordinates": out} if out else None
 
 
 def _sign(g: dict) -> tuple[float, float]:
@@ -149,6 +163,17 @@ def _answer(headers, obj: dict, rev: str, cache: str) -> tuple:
     return status, body, {**extra, "Cache-Control": cache}
 
 
+def _coverage(sources: list[dict], local: bool) -> str:
+    """One sentence an app may show with the list, an empty one too: which roads were checked."""
+    def joined(current: bool) -> str:
+        names = [s["name"] for s in sources if s["closures"] and s["current"] is current]
+        return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+    out = f"Road closures checked with {joined(True)}"
+    if joined(False):
+        out += f", not with {joined(False)}"
+    return out + (", local streets included." if local else "; local streets not checked.")
+
+
 def get_roads(ctx) -> tuple:
     r, refused = _ready(ctx)
     if refused:
@@ -157,15 +182,15 @@ def get_roads(ctx) -> tuple:
     got = _part(ctx, "closures", lambda: r.map.closures(now), failed)
     closures, sources, checked, local, not_dated = None, [], None, False, None
     if got is not None:
-        sources = [{"id": i, "name": name, "checked_at": _step(at), "current": current}
-                   for i, name, at, current in got["sources"]]
+        sources = [{"id": i, "name": name, "checked_at": _step(at), "current": current, "closures": can}
+                   for i, name, at, current, can in got["sources"]]
     if got is not None and got["records"] is not None:
-        # full closures first, so a cut never loses one
-        items = sorted((_closure(*x) for x in got["records"]), key=lambda c: (c["closure"] != "full", c["id"]))
+        # what changes the way in first, so a cut loses the least
+        items = sorted((_closure(*x) for x in got["records"]), key=lambda c: (ORDER.get(c["closure"], len(ORDER)), c["id"]))
         if len(items) > CLOSURES_MAX:
             cut.append("closures")
         closures, local, not_dated = items[:CLOSURES_MAX], got["local_checked"], got["not_dated"]
-        checked = min((s["checked_at"] for s in sources if s["current"] and s["checked_at"]), default=None)
+        checked = min((s["checked_at"] for s in sources if s["current"] and s["closures"] and s["checked_at"]), default=None)
 
     def said() -> list:
         # a notice is a call of the snapshot too: only those this person's snapshot and lists hold, by their own build
@@ -179,7 +204,8 @@ def get_roads(ctx) -> tuple:
             cut.append("notices")
         notices = [_notice(n) for n in up[:NOTICES_MAX]]
     obj = {"closures": closures, "checked_at": checked, "local_checked": local, "not_dated": not_dated,
-           "sources": sources, "notices": notices, "truncated": cut, "failed": failed}
+           "sources": sources,
+           "coverage": None if closures is None else _coverage(sources, local), "notices": notices, "truncated": cut, "failed": failed}
     rev = rev_of(obj)
     return _answer(ctx.headers, {**obj, "rev": rev, "server_time": now}, rev, ROADS_CACHE)
 
@@ -230,6 +256,8 @@ def get_sites(ctx) -> tuple:
         return refused
     now = r.clock()
     found = r.map.sites(r.may(ctx.principal), now)
+    if found is None:
+        return error(503, "unavailable", "the sites are not ready: try again", SITES_RETRY_S)
     rows = sorted(({"id": rev_of(s["key"]), "building": s["building"], "lat": s["lat"], "lon": s["lon"]} for s in found),
                   key=lambda s: s["id"])
     obj = {"sites": rows[:SITES_MAX], "truncated": len(rows) > SITES_MAX}

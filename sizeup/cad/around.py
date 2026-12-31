@@ -172,21 +172,23 @@ class Around:
                 out.append(dict(r, kind="closure"))
         return out
 
-    def local_source(self) -> str:
-        """The source that covers local streets: "none" is a fact only with it read."""
-        return LOCAL_SOURCE
+    def local_current(self, fresh: dict) -> bool:
+        """Were the local streets' closures all read lately: 511NY's events, and every work-zone feed that is on."""
+        feeds = self.roadwork.feeds if self.roadwork is not None else ()
+        return LOCAL_SOURCE in fresh and all(f.name in fresh for f in feeds if f.on and f.kind == "wzdx")
 
-    def road_sources(self, fresh: dict) -> list[tuple[str, str, float | None, bool]]:
-        """(id, name, when last read or None, is it counted) of each source road closures come from: not the capital
-        programs, which have no closures."""
+    def road_sources(self, fresh: dict) -> list[tuple[str, str, float | None, bool, bool]]:
+        """(id, name, when last read or None, is it current, can it list a closure) of the road sources a phone is told
+        of: not the capital programs, which have no closures; a village's notices are dated only in their words."""
         out = []
         for name, short in (("511ny", "511NY"), ("thruway", "Thruway")):
             p = self.roads.provider(name) if self.roads is not None else None
             if p is not None and p.feed_on("events"):
-                out.append((name, short, p.status["events"]["at"], name in fresh))
+                out.append((name, short, p.status["events"]["at"], name in fresh, True))
         for f in (self.roadwork.feeds if self.roadwork is not None else ()):
             if f.on and f.kind in ("wzdx", "rss"):
-                out.append((f.name, f.short, f.status["at"], f.name in fresh))
+                name = f"{f.short} work zones" if f.kind == "wzdx" else f.short
+                out.append((f.name, name, f.status["at"], f.name in fresh, f.kind == "wzdx"))
         return out
 
     def not_dated(self, fresh: dict) -> int:

@@ -206,3 +206,218 @@ def test_every_sites_building_is_one_of_the_outlines(cad, tmp_path, ids):
     drawn = {b["id"] for t in tiles(ready(cad)) for b in t["buildings"]}
     named = [e["building"] for e in read(cad, SITES, who="val")[1]["sites"]]
     assert len(named) == 2 and set(named) == drawn and all(("@" in b) != ids for b in named)
+
+
+# -- what the review found (#1709) -----------------------------------------------------------------------------------
+
+def sites_read(v1, cad, who="val"):
+    """The sites once the outlines of every row are worked out: the first ask only starts that."""
+    status, body, _ = get(v1, SITES, who=who)
+    cad.mapobjects.wait()
+    return get(v1, SITES, who=who)[1]
+
+
+def note(cad, lat, lon=LON, category="access", bldg="@n"):
+    with cad.store.tx() as db:
+        cur = db.execute("INSERT INTO premise_notes (bldg_key, label, lat, lon, category, text, created_at, updated_at) "
+                         "VALUES (?, '', ?, ?, ?, 'Side door', 0, 0)", (bldg, lat, lon, category))
+    cad.premise._bump()
+    return cur.lastrowid
+
+
+def site_cad(cad, **gis):
+    cad.site_info = True
+    for who in (CASEY, JORDAN):
+        allow(cad, who)
+    cad.gis = fake_gis(**gis)
+    return v1_of(cad, **NOW_ON)
+
+
+def twins():
+    """Two different buildings with no object id that start at one corner and have as many corners: one ref for both."""
+    lat, d, w = lat_of(104), 0.00003, 0.00004
+    a = [[LON, lat], [LON + w, lat], [LON + w, lat + d], [LON, lat + d], [LON, lat]]
+    b = [[LON, lat], [LON - w, lat], [LON - w, lat - d], [LON, lat - d], [LON, lat]]
+    return [{"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [ring]}}
+            for ring in (a, b)], (lat + d / 2, LON + w / 2), (lat - d / 2, LON - w / 2)
+
+
+def test_two_buildings_under_one_ref_have_the_outlines_two_ids(cad):
+    from tests.test_api_v1_outlines import ready, tiles
+    made, in_a, in_b = twins()
+    v1 = site_cad(cad, numbers=(), more_buildings=made)
+    note(cad, *in_a, bldg="@a")
+    note(cad, *in_b, bldg="@b")
+    drawn = {b["id"] for t in tiles(ready(cad)) for b in t["buildings"]}
+    named = {e["building"] for e in sites_read(v1, cad)["sites"]}
+    assert len(named) == 2 and named == drawn and all("~" in b for b in named)
+
+
+def test_a_stored_short_ref_that_fits_two_buildings_is_the_one_the_point_is_in_else_none(cad):
+    from tests.test_api_v1_outlines import ready, tiles
+    made, in_a, _ = twins()
+    site_cad(cad, numbers=(), more_buildings=made)
+    drawn = {b["id"] for t in tiles(ready(cad)) for b in t["buildings"]}
+    short = cad.footprints.ref_of(made[0]).partition("~")[0].rsplit("/", 1)[0]
+    row = {"bldg_key": "", "label": "", "building_ref": short}
+    ref, _g = cad.mapobjects._outline(dict(row, lat=in_a[0], lon=in_a[1]))
+    assert ref in drawn and ref == cad.footprints.ref_of(made[0])
+    assert cad.mapobjects._outline(dict(row, lat=in_a[0] + 0.0002, lon=in_a[1])) == (None, None)
+
+
+def road_cad(cad, feeds, roads=None):
+    now = cad.clock()
+    made = SimpleNamespace(items=lambda: [], feeds=[
+        SimpleNamespace(name=name, short=short, kind=kind, on=True, status={"at": now - age}, notices=[])
+        for name, short, kind, age in feeds])
+    cad.around.roadwork, cad.around.roads = made, roads
+    return read(cad, ROADS)[1]
+
+
+def events(cad, age):
+    provider = SimpleNamespace(feed_on=lambda f: True, status={"events": {"at": cad.clock() - age}})
+    return SimpleNamespace(provider=lambda n: provider if n == "511ny" else None, merged=lambda layer: [])
+
+
+def test_closures_are_not_known_with_only_sources_that_can_carry_none(cad):
+    body = road_cad(cad, [("village", "Village", "rss", 60), ("nysdot", "NYSDOT", "nysdot_capital", 60),
+                          ("wzdx", "511NY", "wzdx", 7200)])
+    assert (body["closures"], body["checked_at"], body["not_dated"], body["coverage"]) == (None, None, None, None)
+    assert body["local_checked"] is False
+    assert [(s["id"], s["current"]) for s in body["sources"]] == [("village", True), ("wzdx", False)]
+
+
+def test_local_streets_are_checked_only_with_every_source_of_theirs_current(cad):
+    stale = road_cad(cad, [("wzdx", "511NY", "wzdx", 7200)], events(cad, 60))
+    assert (stale["closures"], stale["local_checked"]) == ([], False)
+    assert stale["coverage"] == "Road closures checked with 511NY, not with 511NY work zones; local streets not checked."
+    fresh = road_cad(cad, [("wzdx", "511NY", "wzdx", 60)], events(cad, 60))
+    assert fresh["local_checked"] is True
+    assert fresh["coverage"] == "Road closures checked with 511NY and 511NY work zones, local streets included."
+
+
+def shape_items(cad, made):
+    now = cad.clock()
+    items = [{"id": f"wzdx:{n}", "kind": "roadwork", "closure": how, "road": "Example Ave", "source": "511NY",
+              "start": now - 60, "end": now + 3600, "geometry": g} for n, (how, g) in enumerate(made)]
+    cad.around.roadwork = SimpleNamespace(items=lambda: items, feeds=[
+        SimpleNamespace(name="wzdx", short="511NY", kind="wzdx", on=True, status={"at": now}, notices=[])])
+    cad.around.roads = None
+
+
+def test_the_cut_keeps_ramps_and_detours_before_lanes(cad, monkeypatch):
+    from sizeup.api.v1 import mapobjects as api
+    monkeypatch.setattr(api, "CLOSURES_MAX", 3)
+    shape_items(cad, [(how, None) for how in ("alternating", "lanes", "detour", "ramp", "full")])
+    body = read(cad, ROADS)[1]
+    assert [c["closure"] for c in body["closures"]] == ["full", "ramp", "detour"] and body["truncated"] == ["closures"]
+
+
+def test_one_bad_shape_never_costs_the_others(cad):
+    good = {"type": "LineString", "coordinates": [[LON, LAT], [LON + 0.001, LAT]]}
+    same = {"type": "MultiLineString", "coordinates": [[[LON, LAT], [LON, LAT]]]}
+    shape_items(cad, [("full", g) for g in (
+        {"type": "MultiLineString", "coordinates": [[], good["coordinates"]]},
+        {"type": "MultiLineString", "coordinates": [[]]}, same, {"type": "LineString", "coordinates": [["x", 1], [2]]},
+        {"type": "Point", "coordinates": []}, good)])
+    body = read(cad, ROADS)[1]
+    got = {c["id"]: c["on_map"] for c in body["closures"]}
+    assert got == {"wzdx:0": "shape", "wzdx:1": "none", "wzdx:2": "none", "wzdx:3": "none", "wzdx:4": "none",
+                   "wzdx:5": "shape"} and body["failed"] == []
+
+
+def test_very_jagged_lines_are_bounded_before_they_are_simplified(cad, monkeypatch):
+    from sizeup.api.v1 import mapobjects as api
+    seen = []
+    real = api.simplify_line
+    monkeypatch.setattr(api, "simplify_line", lambda c, *a: seen.append(len(c)) or real(c, *a))
+    shape_items(cad, [("full", {"type": "LineString", "coordinates":
+                               [[LON + i * 1e-6, LAT + (i % 2) * 1e-3] for i in range(20_000)]})])
+    assert read(cad, ROADS)[1]["closures"][0]["on_map"] == "shape"
+    assert seen and max(seen) <= api.VERTICES_MAX
+
+
+@pytest.fixture
+def held(cad, monkeypatch):
+    """The outline work stops at the next row until let go, so a rebuild can be looked at while it runs."""
+    import threading
+    gate, count = threading.Event(), []
+    gate.set()
+    real = cad.mapobjects._place
+
+    def place(r):
+        count.append(r["id"])
+        assert gate.wait(10)
+        return real(r)
+    monkeypatch.setattr(cad.mapobjects, "_place", place)
+    yield gate, count
+    gate.set()
+
+
+def test_the_first_build_is_a_503_not_a_wait_and_there_is_one_at_a_time(cad, held):
+    gate, count = held
+    v1 = site_cad(cad)
+    note(cad, lat_of(100))
+    gate.clear()
+    status, body, head = get(v1, SITES, who="val")
+    assert status == 503 and head["Retry-After"] and get(v1, SITES, who="val")[0] == 503
+    gate.set()
+    cad.mapobjects.wait()
+    assert len(get(v1, SITES, who="val")[1]["sites"]) == 1 and len(count) == 1
+
+
+def test_an_edit_places_that_row_alone_and_a_right_taken_away_shows_at_once(cad, held):
+    gate, count = held
+    v1 = site_cad(cad)
+    gone, restricted = note(cad, lat_of(100), bldg="@a"), note(cad, lat_of(102), bldg="@b")
+    assert len(sites_read(v1, cad)["sites"]) == 2 and len(count) == 2
+    gate.clear()
+    note(cad, lat_of(100), bldg="@c")                                   # a rebuild that does not finish
+    assert len(get(v1, SITES, who="val")[1]["sites"]) == 2              # the previous ones serve
+    with cad.store.tx() as db:
+        db.execute("UPDATE premise_notes SET active = 0 WHERE id = ?", (gone,))
+        db.execute("UPDATE premise_notes SET category = 'secret' WHERE id = ?", (restricted,))
+    cad.premise._bump()
+    cad.premise.visible = lambda: {"secret": "admin"}
+    assert [e["building"] for e in get(v1, SITES, who="val")[1]["sites"]] == []
+    gate.set()
+    cad.mapobjects.wait()
+    assert len(get(v1, SITES, who="val")[1]["sites"]) == 1 and len(count) == 3
+
+
+def test_a_firehouses_units_are_the_snapshots_unit_ids(cad):
+    unit = cad.store.units()[0]
+    cad.firehouses = [{"id": "a", "name": "Sample Firehouse", "address": "", "ll": [LON, LAT]}]
+    cad.lists.station = lambda name: "Sample Firehouse" if name == unit["name"] else ""
+    (house,) = read(cad, HOUSES)[1]["firehouses"]
+    shown = {u["id"]: u["name"] for u in get(v1_of(cad, **NOW_ON), SNAPSHOT)[1]["units"]}
+    assert [shown[u] for u in house["units"]] == [unit["name"]]
+
+
+def test_hydrants_go_gzipped_to_a_client_that_takes_it_and_plain_to_one_that_does_not(cad):
+    """The server's own compression of a v1 answer: nothing of the map's own to build."""
+    import gzip
+    import urllib.request
+
+    from sizeup.api.v1.switches import Switches
+    from tests.test_api_v1 import serve
+    from tests.test_api_v1_reads import hdr, resolver
+    with cad.store.tx() as db:
+        for i in range(40):
+            db.execute("INSERT INTO hydrants (key, lat, lon, created_at, updated_at) VALUES (?, ?, ?, 0, 0)",
+                       (f"h{i}", LAT, LON + i * 1e-4))
+    cad.hydrants._bump()
+    srv, url = serve(role="hub", cad=SimpleNamespace(cad=cad), mobile_resolver=resolver,
+                     mobile=Switches(lambda: True, lambda: NOW_ON))
+    try:
+        def ask(**more):
+            with urllib.request.urlopen(urllib.request.Request(url + HYDRANTS, headers={**hdr("val"), **more}),
+                                        timeout=10) as r:
+                return r.headers, r.read()
+        head, plain = ask()
+        packed_head, packed = ask(**{"Accept-Encoding": "gzip"})
+    finally:
+        srv.shutdown()
+    assert head["Content-Encoding"] is None and len(json.loads(plain)["hydrants"]) == 40
+    assert packed_head["Content-Encoding"] == "gzip" and gzip.decompress(packed) == plain
+    assert head["ETag"] == packed_head["ETag"] and "Accept-Encoding" in head["Vary"] + packed_head["Vary"]

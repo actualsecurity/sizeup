@@ -16,7 +16,8 @@ checked_at: 1799999100
 local_checked: true
 not_dated: 1
 sources:
-  - {id: wzdx, name: 511NY, checked_at: 1799999100, current: true}
+  - {id: 511ny, name: 511NY, checked_at: 1799999100, current: true, closures: true}
+coverage: "Road closures checked with 511NY, local streets included."
 notices:
   - incident_id: "12"
     what: Road closure

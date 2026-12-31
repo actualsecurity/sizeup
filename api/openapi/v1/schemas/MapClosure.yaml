@@ -27,6 +27,7 @@ properties:
     description: >
       GeoJSON, [lon, lat], six decimals. `type` is one of Point, LineString, MultiLineString, Polygon or
       MultiPolygon. Simplified to about 3 m, and at most 500 points in one object. Null with on_map none.
+      A polygon's holes may be ignored.
     required: [type, coordinates]
     properties:
       type: {type: string}

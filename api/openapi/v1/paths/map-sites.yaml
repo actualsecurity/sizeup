@@ -2,7 +2,8 @@ get:
   operationId: getMapSites
   summary: Buildings that have site information
   description: >
-    Where this person has something to read, by their rights. Features `map_objects` and `site_info`.
+    Where this person has something to read, by their rights. Needs both features `map_objects` and `site_info`: 404 means
+    off, 503 with Retry-After means not built yet (try again; it is never an empty or partial first list).
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml
   responses:
@@ -53,7 +54,7 @@ get:
           schema:
             $ref: ../schemas/Error.yaml
     "503":
-      description: "Deploy handover (updating), busy or unavailable, with Retry-After."
+      description: "Not built yet after a start (unavailable), a deploy handover or busy, with Retry-After."
       content:
         application/json:
           schema:

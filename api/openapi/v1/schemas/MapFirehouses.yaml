@@ -16,5 +16,5 @@ properties:
         lon: {type: number}
         units:
           type: array
-          description: "Ids of the units whose home it is; left out when none."
+          description: "The snapshot's unit ids of the units whose home it is; left out when none."
           items: {type: string}
