@@ -208,6 +208,7 @@ SWAP_SECTION, SWAP_KEYS = "dongle_swap", {"auto_critical": "Auto-replace a gone 
 PAGE_SECTION[SWAP_SECTION] = "radios"
 # A rig's location from its signed-in device (#1285, sizeup/cad/rigs.py): Settings > Users, admins, audited as Users.
 RIG_SECTION = rigs.SECTION
+TIES_MOVED = "sizeup · rig ties to drivers lists"       # the activity log's name for the move (#1503)
 SLOW_PAGE_S = 1.0        # a settings answer slower than this names its slowest parts in the log
 WARM_AFTER_S = 30.0      # ... and it is built once this long after a start (Editor.warm)
 PAGE_SECTION[RIG_SECTION] = "users"
@@ -1717,7 +1718,10 @@ class Editor:
                 "phones": {str(r["id"]): True for r in
                            self.store.q("SELECT id FROM operators WHERE rig_unit != '' AND rig_phone != ''")},
                 "units": [u["name"] for u in (self.store.units() if units is None else units)
-                          if u["board"] and not u["placeholder"]]}
+                          if u["board"] and not u["placeholder"]],
+                # the chiefs' own cars, which alone are still tied to one person (#1503)
+                "cars": [u["name"] for u in (self.store.units() if units is None else units)
+                         if u["board"] and u["kind"] == "chief"]}
 
     def _rig_op(self, action: str, body: dict, op: str, guard: bool = False, actor: str | None = None) -> dict:
         """set {key: on, value} | reset {key: on}: the switch. tie {id, unit} | untie {id}: whose rig a person's device
@@ -1761,6 +1765,10 @@ class Editor:
             unit = _text(body.get("unit"), "unit", 24)
             if unit not in self.rig_page()["units"]:
                 raise CadError(f"no unit {unit} on a board")
+            if self.cad.driver_lists and unit in self.drivers_page()["units"]:
+                # (rigs have no tie any more, #1503: today's page still sends this, and means "they are of that rig")
+                self._drivers_op("add", {"id": oid, "unit": unit}, op, actor=actor)
+                return done({"ok": True, driverlists.SECTION: self.drivers_page()})
             if not (who["active"] and who["email"]):
                 raise CadError("rig location: for an active person with a sign-in email")
             other = self.store.one("SELECT name FROM operators WHERE rig_unit = ? AND id != ?", (unit, oid))
@@ -5041,6 +5049,39 @@ class Editor:
                     self._set_rigs(db, oid, row["name"], have, new, now, op)
                     self.store.rev += 1
         return {"ok": True}
+
+    def move_rig_ties(self) -> None:
+        """With `driver_lists` (#1503): each tie of a rig becomes an entry on that person's driver list, where the list
+        doesn't have it yet, and the tie goes. A chief's own car stays tied, as does a tie to a unit no list can hold.
+        Safe to run at any time: once moved there is nothing left to move. Written to the activity log."""
+        if not (self.cad.driver_lists and self.cad.may_write()):
+            return
+        tied = self.store.q("SELECT id FROM operators WHERE rig_unit != ''")
+        if not tied:
+            return
+        rigs = set(self.drivers_page()["units"])
+        moved = []
+        with self._profiles_lock:
+            now = self.store.clock()
+            with self.store.tx() as db:
+                for r in db.execute("SELECT id, name, rigs, rig_unit FROM operators WHERE rig_unit != ''").fetchall():
+                    unit = r["rig_unit"]
+                    if unit not in rigs:
+                        continue
+                    have = driverlists.codes(r["rigs"])
+                    if unit not in have:
+                        self._set_rigs(db, r["id"], r["name"], have, [*have, unit], now, TIES_MOVED)
+                    db.execute("UPDATE operators SET rig_unit = '', rig_phone = '', rig_out = '', updated_at = ? "
+                               "WHERE id = ?", (now, r["id"]))
+                    self._audit(db, now, TIES_MOVED, "users", f"{r['name']} (rig location)", unit, None)
+                    moved.append(r["id"])
+                if moved:
+                    self.store.rev += 1
+        for oid in moved:
+            try:
+                self.on_tie_change(oid)
+            except Exception as e:  # noqa: BLE001 - the move stands
+                self.cad.log(f"rig tie: {type(e).__name__}")
 
     def _set_rigs(self, db, oid: int, name: str, old: list[str], new: list[str], now: float, op: str) -> None:
         db.execute("UPDATE operators SET rigs = ?, updated_at = ? WHERE id = ?", (",".join(new), now, oid))

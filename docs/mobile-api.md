@@ -40,7 +40,7 @@ modify data in the hub or the Computer-Aided Dispatch (CAD) system, except the w
   - for a member an admin has allowed to (**can send incoming page**, a permission of the person, not a role),
     **raising an incoming page** (a warning that a call is coming), and cancelling their own;
   - for a person an admin has **tied to a unit**, that rig's location while it is on a call, or that they are not in it
-    ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only.
+    ([§6.1](#61-rig-location-from-a-phone-1285)), kept in memory only (a yes to [the second wording](#the-rig-leaves-without-somebody-1503) is more).
 
   - for a person an admin has given **Add site information** (a permission of the person, whatever their role),
     a building's pre-plan points, address notes and site documents ([§5.4](#54-site-information-from-the-app-1327),
@@ -1664,7 +1664,7 @@ until an admin also turns the master switch on in Settings and ties a person to 
 
 **What replaces the older design.** This section proposed a device enrolled as a unit, a `POST` naming the unit, and a
 track point every 30 s. Now: an admin ties one signed-in **person** to one unit in Settings (nobody by default, one person
-a unit, taken away with one click); the request names no unit; and **no track is kept**. It is also the one exception to
+a unit, taken away with one click); the request names no unit; and **no track is kept** (of a yes before [the second wording](#the-rig-leaves-without-somebody-1503)). It is also the one exception to
 D5's "no position from a member's phone": a person tied to a unit, while that rig is on a call. **A person not tied to a
 unit sends a location only by their own choice of a rig ([§6.2](#62-location-from-the-rig-choice-1380), a feature of
 its own).**
@@ -1754,7 +1754,7 @@ fix, not the fix.
 
 **On the hub.** The newest fix of the request goes into `Cad.positions`, in memory, on the leader; a handover loses it
 until the next one. Nothing is written to SQLite per fix (no last-seen, no audit, no change-log entry). Which phone is
-chosen is kept, that it was seen at the firehouse, and that a trip home ended; where it is, never. A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
+chosen is kept, that it was seen at the firehouse, and that a trip home ended; where it is, never (for a yes before [the second wording](#the-rig-leaves-without-somebody-1503)). A standby hub answers a tap with 503. A request's body is never logged or put in the activity log: only the route, and the body is read before a slot is taken, so a slow phone holds up no read. A vendor's feed, when
 there is one, feeds the same place; which wins is decided then.
 
 **Who sees it.** Everyone who sees the console's map: `GET /api/v1/rigs` is that map's units, no more. Never in a push or
@@ -1909,7 +1909,7 @@ from each position answer, and from the snapshot it reads anyway.
 and reaches no recommendation, unit status, route, arrival time or chronology. It changes no answer either:
 `at_firehouse` does not mark them `arrived`. Only `in_rig` feeds the rig, as a tied phone does.
 
-**What is kept.** The newest place of each sharing phone, in memory, on the leader; no track. No place in SQLite,
+**What is kept** (for a yes before [the second wording](#the-rig-leaves-without-somebody-1503)). The newest place of each sharing phone, in memory, on the leader; no track. No place in SQLite,
 logs, activity, audit, the change log, pushes or machine feeds, and it is dropped when its phase ends. In `hub.sqlite`:
 the answers (10.3), the sharing yes or no, the person's own in-the-rig taps, and the marks "seen at the firehouse" and
 "in the rig": person, phone, rig, call and since when, never a place. A mark is dropped when the share ends; what stays
@@ -1944,6 +1944,31 @@ guesses, to be set after real calls,** and the hub holds them as named constants
 
 **Not verified:** background delivery and the notification's button on a real phone, and whether the numbers above suit
 the department's firehouses and calls.
+
+#### Rigs have no tie (#1503)
+
+With `driver_lists`, a tie of a rig is moved once into that person's driver list (only where the admin's list doesn't
+have it; in the activity log) and removed; tying a rig in Settings adds it to the list instead. Only chiefs' own cars
+keep a tie. "To station" naming no rig then stands, for the phone's place, for the person's own unit (10.5) if they
+drive it and it is kept at the firehouse they are going to; otherwise the pick decides. The phone is the one that
+answered, with its own yes. What this section says of a tied person of a rig is for a hub without `driver_lists`.
+
+#### The rig leaves without somebody (#1503)
+
+A person going to the firehouse for a rig is left behind when the rig has been out for the time a question is given
+(counted from when the hub first sees it out), nothing is being asked of their phone, and the phone is at that rig's
+firehouse, or was never seen there and is more than 150 m from where the rig is. A phone that has left the firehouse
+with anything saying it may be in the rig is never counted.
+
+- They are then in their own car: `my_rig.left_behind` ("E99 has left": "To scene", "Another rig", "Stand by at the
+  firehouse" are the answers as they are), and `left_behind` on their row among the people. Their place stands for no
+  rig, never enters `Cad.positions`, moves no status, recommendation or time, and no track is made.
+- It ends with: not coming, the call closed, arrived at the scene or within 150 m of it, "Not in the rig", sharing taken
+  back, another rig picked, or 60 minutes after their "to the station".
+- **The wording of the yes.** `PUT /api/v1/me/rig/sharing` takes optional `version`: left out 1, the wording from
+  before, which every stored yes is; 2 says they may be shown after their rig has left, and that routes and the crew
+  list may be kept (#1643, #1669). Only a yes with 2 is shown away from the firehouse. An older hub answers 400 to
+  `version`: send without it then.
 
 #### A tied person on their way, in their own car
 
@@ -2127,7 +2152,7 @@ the rig is in service. While the rig is on a call, their answer for that call co
 (`auto`) starts nothing. An answer from a lock screen is by hand and the hub can't tell it from one in the app: nothing
 is read at the tap, because the app isn't open, and reading starts when it is next opened within that time. Until that phone
 is the rig its place is used for this rule alone: not on any map and not as the rig's. A tied person is listed among
-people on the way only with their own yes ([above](#a-tied-person-on-their-way-in-their-own-car)). It is kept as every other place is (memory only, never written).
+people on the way only with their own yes ([above](#a-tied-person-on-their-way-in-their-own-car)). It is kept as every other place is (memory only, never written, for a yes before [the second wording](#the-rig-leaves-without-somebody-1503)).
 
 **At the firehouse**, for somebody already there as well: two fixes there as above; or the first good one (within 150 m,
 accurate to 50 m), from when sharing starts, or the phone's last known one sent with its true age (at most 300 s, proof

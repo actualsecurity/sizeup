@@ -105,7 +105,7 @@ class ResponderService:
         except Exception:  # noqa: BLE001
             return
         failed = ""
-        for step in (self._settle, self._sweep, self._follow, self._cars, self.responders.work_out_circles,
+        for step in (self._settle, self._sweep, self._ties, self._follow, self._cars, self.responders.work_out_circles,
                      self._reconcile, self._manning):
             try:
                 step()
@@ -120,6 +120,9 @@ class ResponderService:
         if rev != self._settled:
             self.responders.settle()
             self._settled = rev
+
+    def _ties(self) -> None:
+        self.cad.settings.move_rig_ties()             # (nothing to do without `driver_lists`, or once moved)
 
     def _follow(self) -> None:
         follow = getattr(self.cad, "follow", None)

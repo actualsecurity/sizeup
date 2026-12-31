@@ -109,6 +109,13 @@ SCHEMA = (
     # in the rig, and "not in the rig". Times and ids, never a place
     "CREATE TABLE IF NOT EXISTS responder_rig_sharing (person TEXT NOT NULL, device TEXT NOT NULL, sharing TEXT NOT "
     "NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
+    # which wording each phone's latest yes was to (#1503); a yes from before this has no row and is the first
+    "CREATE TABLE IF NOT EXISTS responder_share_wording (person TEXT NOT NULL, device TEXT NOT NULL, version INTEGER NOT "
+    "NULL, PRIMARY KEY (person, device))",
+    # a phone whose rig left without its person, who is shown in their own car (#1503): ids, a firehouse, the time of
+    # their "to the station"; never a place
+    "CREATE TABLE IF NOT EXISTS responder_behind (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
+    "incident INTEGER NOT NULL, place TEXT NOT NULL, since REAL NOT NULL, PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow (person TEXT NOT NULL, device TEXT NOT NULL, doc TEXT NOT NULL, "
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "

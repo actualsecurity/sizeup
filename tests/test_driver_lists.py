@@ -483,3 +483,49 @@ def test_taking_back_an_automatic_answer_says_crew(on):
     got = on.hub.r.set_response(str(on.hub.id["val"]), "any-phone", iid, {"status": "withdrawn", "seq": 2, "age_s": 0},
                                 True)
     assert got["current"]["crew"] is True
+
+
+# -- rig ties move into driver lists (#1503) ------------------------------------------------------------------------
+
+
+def tie(api, who, unit):
+    with api.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = ?, rig_phone = 'a-phone' WHERE id = ?", (unit, api.hub.id[who]))
+
+
+def tied_to(api, who):
+    return api.cad.store.one("SELECT rig_unit FROM operators WHERE id = ?", (api.hub.id[who],))["rig_unit"]
+
+
+def test_a_rig_tie_moves_to_the_drivers_list_once_and_is_logged(on):
+    tie(on, "val", "E91")
+    tie(on, "jordan", "X2999")                                                  # a chief's car: stays
+    give(on, "val", "L92")
+    on.cad.settings.move_rig_ties()
+    on.cad.settings.move_rig_ties()
+    assert stored(on, "val") == "L92,E91" and tied_to(on, "val") == ""
+    assert stored(on, "jordan") == "" and tied_to(on, "jordan") == "X2999"
+    log = on.cad.settings.audit_log("users")
+    assert sum(r["operator"].endswith("drivers lists") for r in log) == 2       # the list, and the tie gone
+
+
+def test_a_tie_the_list_already_has_adds_nothing(on):
+    give(on, "val", "E91")
+    tie(on, "val", "E91")
+    before = audit(on)
+    on.cad.settings.move_rig_ties()
+    assert stored(on, "val") == "E91" and audit(on) == before and tied_to(on, "val") == ""
+
+
+def test_without_driver_lists_no_tie_moves(on):
+    tie(on, "val", "E91")
+    on.cad.driver_lists = False
+    on.cad.settings.move_rig_ties()
+    assert tied_to(on, "val") == "E91" and stored(on, "val") == ""
+
+
+def test_tying_a_rig_puts_it_on_the_list_instead(on):
+    out = on.cad.settings.post("rig_location", {"action": "tie", "id": int(on.hub.id["val"]), "unit": "E91",
+                                                "operator": "Casey"})
+    assert out["rig_location"]["ties"] == {} and out["driver_lists"]["lists"][str(on.hub.id["val"])] == ["E91"]
+    assert "X2999" in out["rig_location"]["cars"] and "E91" not in out["rig_location"]["cars"]

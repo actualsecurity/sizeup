@@ -9,6 +9,9 @@ properties:
   incident_id: {type: string}
   place:
     $ref: ./DutyPlace.yaml
+  left_behind:
+    type: boolean
+    description: True where the rig named left without them (#1503) and they are in their own car. Left out otherwise.
   state:
     type: string
     enum: [on_way, at_firehouse]

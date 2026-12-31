@@ -66,6 +66,12 @@ properties:
   place:
     description: "For a choice, and with `own_car`: the firehouse they are going to or were at."
     $ref: ./DutyPlace.yaml
+  left_behind:
+    type: boolean
+    description: >
+      True: the rig they picked has left without them (#1503). The app says so and offers "To scene", "Another rig" and
+      "Stand by at the firehouse", which are the answers as they are. Their place stands for no rig. `share` says whether
+      to go on sending: only for a yes with `version` 2. Left out: no.
   incident_id:
     type: string
     description: >

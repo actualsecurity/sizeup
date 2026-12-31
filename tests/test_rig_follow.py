@@ -443,9 +443,16 @@ def test_crew_with_the_rig_never_puts_it_on(tmp_path):
     assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy) is None
 
 
+def tie_from_before(hub, email=DEE, unit="E60"):
+    """A rig tie as it was made before rigs lost theirs (#1503): the code for one is still there."""
+    hub.cad.driver_lists = False
+    post(hub.cad, action="tie", id=person(hub.cad, email), unit=unit)
+    hub.cad.driver_lists = True
+
+
 def tied(tmp_path):
     hub = All(tmp_path)
-    post(hub.cad, action="tie", id=person(hub.cad, DEE), unit="E60")
+    tie_from_before(hub)
     hub.cad.rigs.choose_phone(DEE, PD)
     return hub
 
@@ -1388,3 +1395,37 @@ def test_the_any_order_test_reaches_what_it_is_for(tmp_path):
     hub.with_rig(second)
     sends(hub, "picked")
     assert hub.on(second, "E60") is None and hub.mine(second, me[0])["why"] == "busy"
+
+
+def test_to_station_naming_no_rig_stands_for_their_own_unit_at_its_firehouse(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    station = hub.f._unit(str(uid(hub.cad, "E60")))["station"]
+    site = next(s for s in hub.r._sites() if s["name"] == station)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET primary_unit = 'E60' WHERE email = ?", (CY,))
+        hub.cad.store.rev += 1
+    hub.answer(inc, to="station", who=hub.cy, phone=PC, place=site["id"])
+    assert hub.f.picks()[hub.cy]["rig"] == str(uid(hub.cad, "E60"))
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (CY,))     # not one they drive
+        hub.cad.store.rev += 1
+    assert hub.cy not in hub.f.picks()
+
+
+@pytest.mark.parametrize("version,shared", [(1, False), (2, True)])
+def test_the_rig_left_without_them_and_they_are_shown_only_to_the_new_wording(tmp_path, version, shared):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.f.consent(hub.cy, PC, True, version)
+    hub.answer(inc, to="station", unit="E60", who=hub.cy, phone=PC)
+    hub.near_call(north=0.0)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "call": inc["id"]})
+    hub.near_call(north=0.0)
+    hub.clock.t += rig.FOLLOW_ASK_S
+    hub.near_call(north=0.0)
+    mine = hub.f.my_rig(hub.cy, PC)
+    assert mine["left_behind"] is True and mine["share"] is shared
+    assert hub.cad.positions().get("E60") is None                       # never the rig's place
+    hub.f.consent(hub.cy, PC, False)
+    assert not (hub.f.my_rig(hub.cy, PC) or {}).get("left_behind")

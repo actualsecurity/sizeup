@@ -25,7 +25,8 @@ class _Bad(Exception):
     pass
 
 
-def _body(ctx, only: str):
+def _body(ctx, only: str, also: tuple = ()):
+    """The value of `only`; with `also`, a tuple: that and each of those, None where left out."""
     raw = ctx.read(MAX_BODY) if ctx.read is not None else None
     if raw is None:
         raise _Bad(f"a body of at most {MAX_BODY} bytes, with its Content-Length")
@@ -33,9 +34,9 @@ def _body(ctx, only: str):
         obj = json.loads(raw)
     except (ValueError, RecursionError):
         obj = None
-    if not isinstance(obj, dict) or set(obj) != {only}:
+    if not isinstance(obj, dict) or only not in obj or set(obj) - {only, *also}:
         raise _Bad(f"a JSON object with `{only}` and nothing else")
-    return obj[only]
+    return (obj[only], *(obj.get(k) for k in also)) if also else obj[only]
 
 
 def _number(v, least: float, most: float) -> bool:
@@ -187,16 +188,18 @@ def put_phone(ctx, reads, rigs):
 @_handler
 def put_sharing(ctx, reads, rigs):
     """My yes or no to sharing my location while responding (#1380)."""
-    on = _body(ctx, "on")
+    on, version = _body(ctx, "on", ("version",))
     if not isinstance(on, bool):
         raise _Bad("on: true or false")
+    if version is not None and not (type(version) is int and 1 <= version <= 1000):
+        raise _Bad("version: a whole number, 1 or more")
     if not reads.leads():
         return _handover()
     chosen = reads.follow(ctx.principal.email)
     if chosen is None:
         return error(503, "unavailable", "location from the rig choice is not set up on this hub", 30)
     follow, person = chosen
-    follow.consent(person, ctx.principal.device, on)
+    follow.consent(person, ctx.principal.device, on, version or 1)
     if on and follow.car_tie(person) and rigs.unit_of(ctx.principal.email) and \
             not rigs.phone_of(rigs.unit_of(ctx.principal.email)):
         try:                                   # their yes also makes this the car's phone, when none is chosen

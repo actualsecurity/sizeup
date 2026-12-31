@@ -11,7 +11,7 @@ from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.cad import rigs as rig
 from tests.test_api_v1_rigs import fits
-from tests.test_rig_follow import AVA, BEN, CY, DEE, P1, PB, PC, PD, All, empty, other, keyed
+from tests.test_rig_follow import AVA, BEN, CY, DEE, P1, PB, PC, PD, All, empty, other, keyed, tie_from_before
 from tests.test_rig_location import person, post, status_of, uid
 from tests.test_rig_responding import county, key_up
 
@@ -28,7 +28,7 @@ class Everything(All):
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
         self.f.signs = True
-        post(self.cad, action="tie", id=person(self.cad, DEE), unit=E60)
+        tie_from_before(self)
         self.cad.rigs.choose_phone(DEE, PD)
         ticks = iter(range(1, 100_000))
         self.v1 = V1(switches=Switches(lambda: True, lambda: FLAGS), cad=self.cad,
