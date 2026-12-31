@@ -1,7 +1,7 @@
 name: station-builds
 
 # Every commit of main as a finished, signed station system in our storage, for the stations to take (deploy/station/nixos/
-# update.py). Off until the storage exists (sizeup-aws step 41 sets the variable) and builds.json names it. Tested first,
+# update.py). Off without the storage's variable (sizeup-aws step 41 sets it); builds.json must name the same. Tested first,
 # all of it (station-nixos.yml): one that doesn't start, or can't be updated or left again, is never offered.
 on:
   push:
