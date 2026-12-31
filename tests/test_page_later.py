@@ -589,16 +589,40 @@ def answered(hub, inc, who):
     return next((i for i in hub.r.responders(inc, who, PC)["items"] if i["person"]["id"] == who), None)
 
 
-def test_an_answer_of_somebody_not_in_the_rig_stays_as_after_a_persons_move(tmp_path):
+def test_an_answer_of_somebody_not_in_the_rig_goes_with_the_page_too(tmp_path):
     hub = All(tmp_path)
     hub.cad.responders = hub.service
     a, split = split_by_hand(hub)
     hub.clock.t += 10
     responding(hub, a, hub.cy)
+    was = answered(hub, a, hub.cy)
     b = split()
-    hub.turn()
     assert open_row(hub)["incident_id"] == b
-    assert answered(hub, a, hub.cy)["rig"]["name"] == "E60" and answered(hub, b, hub.cy) is None
+    assert answered(hub, a, hub.cy) is None and answered(hub, b, hub.cy) == was        # at once, not at the next look
+    hub.turn()
+    hub.turn()
+    assert open_row(hub)["incident_id"] == b and answered(hub, a, hub.cy) is None
+    assert not hub.cad.store.q("SELECT 1 FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (a,))
+
+
+def test_on_the_way_to_the_station_at_a_split_the_place_is_still_asked_for_and_arriving_counts(tmp_path):
+    hub = All(tmp_path)
+    hub.cad.responders = hub.service
+    a, split = split_by_hand(hub)
+    hub.yes(hub.cy, PC)
+    hub.clock.t += 10
+    responding(hub, a, hub.cy, to="station")
+    hub.near_call(north=2000.0)
+    b = split()
+    mine = hub.f.my_rig(hub.cy, PC)
+    assert mine["share"] and mine["phase"] == "on_way" and answered(hub, b, hub.cy)["to"] == "station"
+    hub.clock.t += 60
+    hub.near_call(north=5.0)
+    hub.clock.t += 60
+    hub.near_call(north=5.0)
+    assert hub.f.my_rig(hub.cy, PC)["phase"] == "at_firehouse"
+    hub.f.say(hub.cy, PC, False)
+    assert answered(hub, b, hub.cy)["crew"] and answered(hub, a, hub.cy) is None
 
 
 def test_an_answer_that_named_the_old_call_before_the_page_keeps_the_rig_there(tmp_path):
@@ -640,6 +664,7 @@ def test_a_phone_in_the_rig_follows_the_split(tmp_path):
     hub.f.follow_rigs()
     assert open_row(hub)["incident_id"] == b and hub.mine()["phase"] == "in_rig"
     assert hub.listed({"id": a}) is None and hub.listed({"id": b})["rig"]["name"] == "E60"
+    assert hub.listed({"id": b})["by_hub"]                              # in the rig: following, as ever
 
 
 def test_a_guessed_times_mark_moves_with_the_rig(tmp_path):

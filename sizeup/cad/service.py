@@ -3709,6 +3709,8 @@ class Cad:
                     db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (to,))
             self.store._event(db, was, "status", f"{x['name']} reassigned to another event", "Paging · auto", uid, now)
             self.store._event(db, to, "status", f"{x['name']} moved here with its page", "Paging · auto", uid, now)
+            if not self.lists.placeholder(x["name"]):
+                self.store.note_move(db, uid, was, to, now)
             out.append((uid, x["name"]))
         if out:
             self.store._staffed(db, to, "Paging · auto", now)
