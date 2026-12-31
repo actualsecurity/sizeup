@@ -89,10 +89,30 @@ def _in_town(page: Page, address: str) -> bool:
                                                      and town.lower() not in {t.lower() for t in page.towns})
 
 
+def _digit_off(heard: str, typed: str) -> bool:
+    """A digit short or over (pagematch.number_fit): between two single numbers, or against one in a range."""
+    from sizeup.cad import pagematch
+    from sizeup.geo.houserange import parse_number
+    return (parse_number(heard) is None or parse_number(typed) is None) \
+        and pagematch.number_fit(heard, typed) == "misread"
+
+
+def _numbers_apart(a: str, b: str) -> int | None:
+    """How far two house numbers are, a range from its nearer end (0 inside it); None when either has none."""
+    from sizeup.geo.houserange import parse_number
+    ends = []
+    for number in (a, b):
+        r, one = parse_number(number), re.match(r"\d+", number or "")
+        if r is None and one is None:
+            return None
+        ends.append((r.lo, r.hi) if r else (int(one[0]),) * 2)
+    (lo, hi), (other_lo, other_hi) = ends
+    return max(lo - other_hi, other_lo - hi, 0)
+
+
 def same_place(page: Page, call: Open) -> bool:
     """The page's place is the call's: its address (number doubled, or one digit off), or the call's named place.
     With another number than the call's, only the same kind of call."""
-    from sizeup.cad.fuzzy import misread
     from sizeup.cad.upgrade import fit
     mine = _key(page.said)
     there = False
@@ -103,7 +123,7 @@ def same_place(page: Page, call: Open) -> bool:
         numbered = mine and theirs and mine[0] == theirs[0] == "addr"
         if numbered and not _one_street(mine, theirs):
             continue
-        if fit(page.said, address) == "same" or numbered and misread(mine[1], theirs[1]):
+        if fit(page.said, address) == "same" or numbered and _digit_off(mine[1], theirs[1]):
             there = True
             break
     return (there or _named(page, call)) and (not other_number(page, call) or _kin(page, call))
@@ -174,8 +194,8 @@ def near_place(page: Page, call: Open) -> bool:
         k = _key(address)
         if not k or k[0] != "addr" or not _in_town(page, address):
             continue
-        a, b = re.sub(r"\D", "", mine[1] or ""), re.sub(r"\D", "", k[1] or "")
-        if a and b and abs(int(a) - int(b)) <= FEW_NUMBERS and _one_street(mine, k):
+        apart = _numbers_apart(mine[1], k[1])
+        if apart is not None and apart <= FEW_NUMBERS and _one_street(mine, k):
             return True
     for cross in re.split(r"\s+and\s+|\s*[/&]\s*", str(call.crosses or "").lower()):
         k = _key(f"1 {cross.strip()}") if cross.strip() else None

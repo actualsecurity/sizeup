@@ -199,20 +199,51 @@ def test_a_page_for_either_end_joins_the_feeds_range(tmp_path, said):
     assert got["id"] == a and [i["id"] for i in open_incidents(rig)] == [a]
 
 
-@pytest.mark.parametrize("feed, said", [("14-16 SAMPLE AVE PORT_CHESTER", "18 Sample Avenue"),
-                                        ("4 SAMPLE AVE PORT_CHESTER", "respond 2 to 14 Sample Avenue"),
-                                        ("6 SAMPLE AVE PORT_CHESTER", "station 2 to 14 Sample Avenue"),
-                                        ("60 SAMPLE AVE PORT_CHESTER", "Engine 58, 60 to 62 Sample Avenue"),
-                                        ("12-4 SAMPLE AVE PORT_CHESTER", "14 Sample Avenue"),
-                                        ("1-3 SAMPLE AVE PORT_CHESTER", "5 Sample Avenue"),
-                                        ("14-16 SAMPLE AVE PORT_CHESTER", "16 Example Avenue"),
-                                        ("10-200 SAMPLE AVE PORT_CHESTER", "100 Sample Avenue")])
-def test_a_page_for_another_house_never_joins(tmp_path, feed, said):
+# the feed's address, the page's, and what "Page says" shows when 60 Control joins them by the place (None: never)
+ANOTHER_HOUSE = [
+    ("14-16 SAMPLE AVE PORT_CHESTER", "18 Sample Avenue", "18 Sample Avenue"),             # 2 from the nearest end
+    # "2 to 14": 2 is read as a rig's number, the house as 14 (a digit over 4; 8 from 6)
+    ("4 SAMPLE AVE PORT_CHESTER", "respond 2 to 14 Sample Avenue", "14 Sample Avenue"),
+    ("6 SAMPLE AVE PORT_CHESTER", "station 2 to 14 Sample Avenue", "14 Sample Avenue"),
+    ("60 SAMPLE AVE PORT_CHESTER", "Engine 58, 60 to 62 Sample Avenue", "62 Sample Avenue"),   # ... and here 62
+    ("12-4 SAMPLE AVE PORT_CHESTER", "14 Sample Avenue", "14 Sample Avenue"),   # no range: 12, as the feed is read
+    ("1-3 SAMPLE AVE PORT_CHESTER", "5 Sample Avenue", "5 Sample Avenue"),
+    ("14-16 SAMPLE AVE PORT_CHESTER", "16 Example Avenue", None),                          # another street
+    ("10-200 SAMPLE AVE PORT_CHESTER", "100 Sample Avenue", "100 Sample Avenue"),   # no range: 10, a digit short
+]
+
+
+def another_house(tmp_path, mode, feed, said):
     rig = Rig(tmp_path)
+    rig.cad.auto.set_mode(mode, "test")
     a = feed_event(rig, "A1", feed, ("E60", "L31"), typ="ALARM/COMM")
     rig.at(60)
     got = rig.page("p1", PAGE.format(at=said))
-    assert got["id"] != a and len(open_incidents(rig)) == 2
+    shown = [e["text"] for e in rig.cad.store.q("SELECT text FROM events WHERE incident_id = ?", (a,))
+             if e["text"].startswith("Page says ")]
+    return got["id"] == a, len(open_incidents(rig)), shown
+
+
+@pytest.mark.parametrize("feed, said", [c[:2] for c in ANOTHER_HOUSE])
+def test_a_page_for_another_house_never_joins(tmp_path, feed, said):
+    assert another_house(tmp_path, "pcfd", feed, said) == (False, 2, [])
+
+
+@pytest.mark.parametrize("feed, said, says", ANOTHER_HOUSE + [
+    # close by is measured from the range's nearer end, never its numbers run together ("14-16" is no 1416)
+    ("14-16 SAMPLE AVE PORT_CHESTER", "15 Sample Avenue", "15 Sample Avenue"),             # across, between the ends
+    ("14-16 SAMPLE AVE PORT_CHESTER", "26 Sample Avenue", "26 Sample Avenue"),
+    ("14-16 SAMPLE AVE PORT_CHESTER", "28 Sample Avenue", None),
+    ("14-16 SAMPLE AVE PORT_CHESTER", "1420 Sample Avenue", None),
+    ("14-16 SAMPLE AVE PORT_CHESTER", "144 Sample Avenue", "144 Sample Avenue"),           # a digit over one end
+    ("1-3 SAMPLE AVE PORT_CHESTER", "113 Sample Avenue", None),                            # ... never over "13"
+    ("12A SAMPLE AVE PORT_CHESTER", "12 Sample Avenue", "12 Sample Avenue"),
+    ("12 SAMPLE AVE PORT_CHESTER", "12A Sample Avenue", "12A Sample Avenue"),
+])
+def test_60_control_joins_another_house_only_close_by_and_says_so(tmp_path, feed, said, says):
+    joins = says is not None
+    assert another_house(tmp_path, "60control", feed, said) == (joins, 1 if joins else 2,
+                                                                [f"Page says {says}"] if joins else [])
 
 
 def test_the_feeds_range_after_a_page_for_one_end_joins_it(tmp_path):
