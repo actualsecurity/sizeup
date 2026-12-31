@@ -2207,8 +2207,8 @@ page is in Radio and search like any other. Both dispatch modes. Settings > Disp
   the department, the time and a count. Up to 3 unknown words (speech-to-text losing the lead-in) pass only with the
   test said twice or as "test only"; never a word of trouble, a type, street, place, unit or town, or a word right
   after a number. In doubt it is a real page.
-- **Read again** (`sizeup/cad/testnotice.py`): better words that are no longer only a test make the card then (up to 4
-  hours after the page). A card made from words that now say only a test is dismissed and becomes the notice, unless a
+- **Read again** (`sizeup/cad/testnotice.py`): words read later that name a type, a rig, a street, a place or trouble
+  make the card then (up to 4 hours after the page); another garble of the test stays the notice. A card made from words that now say only a test is dismissed and becomes the notice, unless a
   person or a feed has touched it.
 - The pages taken for tests are kept in `cad.sqlite` (`test_pages`, 7 days), so a restart or takeover keeps them.
 

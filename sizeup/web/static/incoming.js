@@ -69,7 +69,7 @@ window.Incoming = (() => {
     li.dataset.key = x.id;
     li.title = x.text;
     const what = el("span", "pa-what");
-    what.append(el("b", "pa-t", ["Test page", x.dept, deps.time(x.at)].filter(Boolean).join(" · ")),
+    what.append(el("b", "pa-t", ["Test page", x.dept, window.fmtTime ? fmtTime(x.at) : deps.time(x.at)].filter(Boolean).join(" · ")),
       el("span", "pa-src", x.text));
     li.append(what);
     if (window.Icon && window.playBtn) {

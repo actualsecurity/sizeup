@@ -75,6 +75,16 @@ def test_a_test_after_a_real_page_never_joins_it(hub):
     assert len(notices(hub)) == 1
 
 
+def test_another_garble_of_it_never_joins_the_open_call(hub):
+    say(hub, REAL)
+    say(hub, TEST, "pg2")
+    reread(hub, "unused.", "pg2")                     # the other engine's reading, nothing in it
+    hub.app._page_incident(hub.the_page("pg2"), ["Port Chester FD"], hub.app._dispatch("unused."))
+    assert [i.pages for i in hub.app.store.incidents] == [["pg1"]] and len(hub.cards()) == 1
+    assert [n["text"] for n in notices(hub)] == [TEST]
+    assert not hub.app.cad.store.q("SELECT 1 FROM radio_links WHERE traffic_id = 'pg2'")
+
+
 def test_better_words_make_the_card(hub):
     say(hub, TEST)
     reread(hub, WRONG)

@@ -79,6 +79,7 @@
   }
   .pa.test { border-color: var(--info); background: color-mix(in srgb, var(--info) 10%, var(--raised)); animation: none; }
   .pa.test-page { border-color: var(--line-strong); background: var(--raised); animation: none; }  /* quiet (testnotice.py) */
+  .pa.test-page .pa-t { display: block; white-space: normal; }
   .pa .ico { color: var(--accent-text); }
   .pa.test .ico { color: var(--info); }
   .pa-what { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

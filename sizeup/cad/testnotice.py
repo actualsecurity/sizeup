@@ -56,12 +56,25 @@ class TestNotices:
                 return False
         return True
 
+    def _better(self, page, d) -> bool:
+        """Does either engine's reading of a noted page name something now?"""
+        for words, read in ((page.raw, d), (str(getattr(page, "alt_text", "") or ""), None)):
+            if not words:
+                continue
+            read = read or parse(words)
+            if testpage.better(words, type_=read.incident_type, address=read.location, cross=read.cross_street,
+                               units=[*read.units, *read.by_kind]):
+                return True
+        return False
+
     def take(self, page, depts, d, locate=lambda: None) -> bool:
         """locate(): the map's reading of the page (asked only when its words are a test's)."""
         try:
             if not self.on():
                 return False
             alt = str(getattr(page, "alt_text", "") or "")
+            if self.has(page.id):                          # noted: it stays one until a reading names something
+                return not self._better(page, d)
             if not self.is_test(page.raw, d, other=alt):
                 return False
             geo = locate()
@@ -132,8 +145,9 @@ class TestNotices:
             alt = str(getattr(page, "alt_text", "") or "")
             test = self.is_test(page.raw, d, other=alt)
             if self.has(page.id):
-                if test:
-                    self._words(page.id, page.raw)
+                if test or not self._better(page, d):
+                    if test:
+                        self._words(page.id, page.raw)
                     return True
                 self.forget(page.id)
                 if self.cad.clock() - page.start <= LATE_S:
