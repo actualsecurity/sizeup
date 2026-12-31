@@ -115,7 +115,7 @@ SCHEMA = (
     "NULL, acted_at REAL NOT NULL, PRIMARY KEY (person, device))",
     # a phone whose rig left without its person, who is shown in their own car (#1503): ids, a firehouse, times and
     # how far it has been from the call and a firehouse; never a place. since: their "to the station"; heard: their
-    # newest answer by hand then; state: behind, or in_rig once they said they are in it after all; was: the mark it
+    # newest answer then; state: behind, or in_rig once they said they are in it after all; was: the mark it
     # ended
     "CREATE TABLE IF NOT EXISTS responder_behind (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
     "incident INTEGER NOT NULL, place TEXT NOT NULL, since REAL NOT NULL, heard REAL NOT NULL, state TEXT NOT NULL, "
@@ -1168,8 +1168,7 @@ class Responders:
     def _rig_since(self, scope: Scope, held: dict[str, str]) -> dict[str, float]:
         """person -> when they first named the rig they have now (held: person -> rig id), on any card of the call,
         with no other answer of theirs in between. Read off the stored answers, so that one the hub wrote (taken along,
-        arrived) and cards merged since keep their turn. An answer may carry the time itself, `rig_at` (epoch seconds):
-        one moved to a call split off (#1686)."""
+        arrived) and cards merged since keep their turn."""
         marks, who = ",".join("?" * len(scope.since)), ",".join("?" * len(held))
         since, over = {}, set()
         for person, thing, acted, received, body in self._rows(
@@ -1177,9 +1176,8 @@ class Responders:
                 f"IN ({marks}) AND person IN ({who}) ORDER BY acted_at DESC, id DESC", (*scope.since, *held)):
             if person in over or received < scope.since[thing] or acted > scope.cuts.get(thing, math.inf):
                 continue
-            stored = json.loads(body)
-            if str((stored.get("rig") or {}).get("id")) == held[person]:
-                since[person] = stored.get("rig_at", acted)
+            if str((json.loads(body).get("rig") or {}).get("id")) == held[person]:
+                since[person] = acted
             elif person in since:
                 over.add(person)
         return since

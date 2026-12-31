@@ -544,18 +544,3 @@ def test_chiefs_cars_alone_are_looked_at_once(on, monkeypatch):
     on.cad.settings.move_rig_ties()
     monkeypatch.setattr(on.cad.settings, "drivers_page", lambda *a: pytest.fail("read again"))
     on.cad.settings.move_rig_ties()
-
-
-def test_a_moved_answer_that_carries_when_they_named_the_rig_keeps_that_turn(on):
-    iid = on.hub.call()
-    give(on, "val", "L92")
-    give(on, "jordan", "L92")
-    rig = {"id": on.unit("L92"), "name": "L92"}
-    body = {"status": "responding", "to": "scene", "eta_at": None, "rig": rig, "by_hub": True}
-    now = on.hub.clock.t
-    # (written in the other order than they named it: Jordan's row is older, Val named the rig first)
-    for who, named in (("jordan", now - 20), ("val", now - 60)):
-        with on.hub.r._tx() as db:
-            on.hub.r._hub_row(db, str(on.hub.id[who]), iid, {**body, "rig_at": named})
-        on.hub.clock.t += 5
-    assert crew(on, iid) == {"Val": False, "Jordan": True}

@@ -1461,28 +1461,12 @@ def test_a_firehouse_reached_after_leaving_one_ends_it(tmp_path):
 
 @pytest.mark.parametrize("status,to,unit", [("arrived", "station", None), ("responding", "station", "E60"),
                                             ("responding", "scene", "E60"), ("not_coming", None, None)])
-def test_any_newer_answer_of_their_own_ends_it(tmp_path, status, to, unit):
+def test_any_newer_answer_ends_it(tmp_path, status, to, unit):
     hub = All(tmp_path)
     inc = empty(hub)
     assert behind(hub, inc)["left_behind"] is True
     hub.clock.t += 5
     hub.answer(inc, to=to, unit=unit, who=hub.cy, phone=PC, status=status)
-    assert not is_behind(hub)
-
-
-def test_a_split_call_takes_the_left_behind_with_the_rig(tmp_path):
-    hub = All(tmp_path)
-    inc = empty(hub)
-    assert behind(hub, inc)["left_behind"] is True
-    new = other(hub)
-    hub.clock.t += 5
-    e60 = str(uid(hub.cad, "E60"))
-    hub.r.hub_answer(hub.cy, new["id"], {"id": e60, "name": "E60"})         # as a split writes it (#1686)
-    hub.r.hub_leave(hub.cy, inc["id"], e60, arrived=False)
-    mine = hub.f.my_rig(hub.cy, PC)
-    assert mine["left_behind"] is True and mine["incident_id"] == str(new["id"])
-    hub.clock.t += 5
-    hub.answer(new, to="station", who=hub.cy, phone=PC, status="not_coming")
     assert not is_behind(hub)
 
 

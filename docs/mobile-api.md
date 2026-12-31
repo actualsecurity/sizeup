@@ -1967,9 +1967,9 @@ with anything saying it may be in the rig is never counted.
   rig, never enters `Cad.positions`, moves no status, recommendation or time, and no track is made.
 - It ends with: not coming, the call closed, "arrived", within 150 m of the call, a firehouse reached after leaving one
   (standing at the first shows no place anyway), much further (800 m) from the call and from every firehouse than they
-  have been, "Not in the rig", sharing taken back, any newer answer or pick of their own (a bare "To scene" on this call
+  have been, "Not in the rig", sharing taken back, any newer answer or pick (a bare "To scene" on this call
   excepted: that is what they are shown doing), or 60 minutes after their "to the station". "I'm in the rig" takes it
-  back: they stand as before. A call split off with the rig (#1686) takes them with it.
+  back: they stand as before.
 - **The wording of the yes.** `PUT /api/v1/me/rig/sharing` takes optional `version`: left out 1, the wording from
   before, which every stored yes is; 2 says they may be shown after their rig has left, and that routes and the crew
   list may be kept (#1643, #1669). Only a yes with 2 is shown away from the firehouse. An older hub answers 400 to

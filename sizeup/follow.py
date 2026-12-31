@@ -203,7 +203,6 @@ class Follow:
             best: dict[str, dict] = {}
             latest: dict[str, dict] = {}           # everybody's newest answer by hand that says they are coming
             declined: dict[str, float] = {}        # ... and when they last said by hand that they aren't
-            hand: dict[str, dict] = {}             # ... and the newest they gave themselves (none the hub wrote, #1686)
             if self.responders.answered():
                 for r in self.cad.store.q("SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed')"):
                     for person, row in self.responders.standing(r["id"]).items():
@@ -216,10 +215,6 @@ class Follow:
                             latest[person] = {"incident": r["id"], "acted_at": row["acted_at"], "device": row["device"],
                                               "rig": str((b.get("rig") or {}).get("id") or ""), "place": b.get("place"),
                                               "status": b["status"], "to": to}
-                        if (b["status"] in ("responding", "arrived") and not b.get("auto") and not b.get("by_hub")
-                                and (person not in hand or row["acted_at"] > hand[person]["acted_at"])):
-                            hand[person] = {"incident": r["id"], "acted_at": row["acted_at"], "to": to,
-                                            "rig": str((b.get("rig") or {}).get("id") or "")}
                         if (b["status"] not in ("responding", "arrived")
                                 or not (to == "station" or self.following and to == "scene")
                                 or not b.get("rig") or b.get("auto")):
@@ -233,7 +228,7 @@ class Follow:
                         and (p not in best or best[p]["acted_at"] < a["acted_at"])}
                 for person, own in self._own_rigs(bare).items():
                     best[person] = {**bare[person], "rig": own}
-            kept = self._picks = (key, best, latest, declined, hand)
+            kept = self._picks = (key, best, latest, declined)
         return kept[1]
 
     def _own_rigs(self, bare: dict[str, dict]) -> dict[str, str]:
@@ -332,13 +327,8 @@ class Follow:
             return None
         unit, incident, since, heard = self._unit(row[0]), row[1], row[3], row[4]
         consent, body = self._consent(key), self._coming(key[0], incident)
-        if not body and (moved := self._moved_to(key[0], row[0], incident)) is not None:
-            incident, body = moved, self._coming(key[0], moved)        # (the call was split and the rig went: #1686)
-            if self.responders.mdb.may_write():
-                self._write(("UPDATE responder_behind SET incident = ? WHERE person = ? AND device = ?",
-                             (incident, *key)))
         self.picks()
-        newest = self._picks[4].get(key[0])
+        newest = self._picks[2].get(key[0])
         if (unit is None or not self.rigs.enabled() or self.cad.clock() - since > BEHIND_S
                 or consent is None or consent[0] != "on" or not body or body["status"] in ("not_coming", "arrived")
                 or self._said_no(key[0], unit["id"], incident)
@@ -356,15 +346,6 @@ class Follow:
         state = self.responders.calls.state(incident)
         row = self.responders.standing(incident).get(person) if state is not None and state.open else None
         return row["body"] if row else {}
-
-    def _moved_to(self, person: str, unit: str, old: int) -> int | None:
-        """The open call the hub has written their answer with this rig on, the one on `old` being gone."""
-        for r in self.cad.store.q("SELECT id FROM incidents WHERE status NOT IN ('closed', 'dismissed') AND id != ? "
-                                  "ORDER BY id DESC", (old,)):
-            body = self._coming(person, r["id"])
-            if body.get("by_hub") and str((body.get("rig") or {}).get("id")) == unit:
-                return r["id"]
-        return None
 
     def _behind_end(self, key) -> None:
         with self._mem:
@@ -398,7 +379,7 @@ class Follow:
 
     def _go_behind(self, key, st: Stand, pos: dict, now: float) -> None:
         self.picks()
-        heard = (self._picks[4].get(key[0]) or {}).get("acted_at", st.since_pick)
+        heard = (self._picks[2].get(key[0]) or {}).get("acted_at", st.since_pick)
         ours = [f["ll"] for f in self.cad.firehouses]
         seen = {"been": bool(ours) and rig._metres(pos, ours) <= rig.FOLLOW_AT_M}
         self._write(("DELETE FROM responder_behind WHERE since < ?", (now - BEHIND_S,)),
