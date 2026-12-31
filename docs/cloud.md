@@ -4700,7 +4700,7 @@ Two records in `cad.sqlite` that don't mix:
 | Table | Holds | Never |
 |---|---|---|
 | `rig_trips`, `rig_points` | the rig's code, the call, left / arrived / left scene / back, the path out and back (300 points a leg at most) | a person, phone, account or accuracy |
-| `call_crew` | a person, the rig, from and to, and the signs that made it sure | a place |
+| `call_crew` | a person, the rig, the rig's assignment time, and whether it is sure | a place, or any time of a phone |
 
 - Only from a phone whose yes was to wording that says this is kept (`trip_consent`; `/api/v1` does not store one yet,
   so nothing is written).
@@ -4708,10 +4708,19 @@ Two records in `cad.sqlite` that don't mix:
   chief's car, nothing at the firehouse or on foot at the scene. Nothing on a drill or a test call.
 - On the call for **officers** (the app role) and **admins**, with a CSV of the crew list; to anyone else there is no
   such route (404). Not in the pages' state, the settings file, the other exports or `/api/v1`.
-- The app is sure of a name only when a second phone moved along (a chief in their own car: by their own). One seen
-  going alone is a "maybe": shown apart, on the list only once an officer or admin confirms it (who and when are in the
-  CSV), dropped after 7 days if nobody does.
-- Routes are deleted after 365 days (Settings) and with the call; the crew list stays with the call.
+- **Sure** takes all of it: answered for this rig; with a second consented phone the whole way out (never apart, on
+  the way only: what they do on scene counts for nothing); and both left within a minute of the rig's **own** sign of
+  leaving and arrived within a minute of its own sign of arriving. An own sign is the rig's radio or 60 Control, the
+  county's time for that rig (not the call's), or a dispatcher; never a phone, an app's tap or a guessed time. A chief in
+  their own car is sure by their own ride there.
+- Anyone else seen going is a **"maybe"**: shown apart, on the list only once an officer or admin confirms it (who and
+  when are in the CSV), dropped after 7 days if nobody does. Expect many.
+- From / To on a crew line are the rig's (its Responding or assignment, its clear), the same for all on it, so a name
+  can't be matched to the phone that drew the route. The phones' own times are held in memory only.
+- A no from anybody feeding a rig (sharing off, the wording withdrawn, "Not in the rig") also drops the rig's points
+  not written yet.
+- Routes are deleted after 365 days (Settings) and with the call. **Crew names are not**: the list stays with the call
+  for as long as the call is kept.
 - **In the backups** a deleted route lives on until Litestream's next snapshots drop it (about a day) and the backup
   bucket's old versions expire (30 days, sizeup-aws `1-base.sh`): about a month. A copy restored by hand holds what was
   there then: delete it after use.

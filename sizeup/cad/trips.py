@@ -2,7 +2,7 @@
 
 Two records that don't mix, both in cad.sqlite:
     rig_trips, rig_points   the rig's code, the call, times and places. Nothing of a person or a phone.
-    call_crew               a person, the rig, times and why. No places.
+    call_crew               a person, the rig and why. No places, and no time of a phone.
 
 Fed from the places the live map already allows (cad/rigs.py, follow.py): no second rule for when a phone is a rig.
 turn() runs on the responders' thread; the position path writes nothing for this. A place comes only from a phone
