@@ -1,0 +1,38 @@
+type: object
+description: A road closure or road work in effect now. The fields of an `around.roads` item on a call say the same here.
+required: [id, kind, closure, text, road, from, until, updated, source, on_map, geometry, lat, lon]
+properties:
+  id: {type: string}
+  kind: {type: string, description: "roadwork | closure | detour | event; tolerate others."}
+  closure:
+    type: string
+    description: >
+      full | lanes | ramp | alternating | detour, or empty when the source does not say; tolerate others.
+      Only `full` is a closed road: nothing else may be drawn or worded as one. Shoulder work is not sent, as a call
+      leaves it out.
+  text: {type: string, description: "The console's line, as on a call."}
+  road: {type: string, description: "As the source names it; may be empty."}
+  cross_from: {type: string, description: "Between cross_from and cross_to; left out when not said."}
+  cross_to: {type: string, description: "Left out when not said."}
+  from: {type: [number, "null"], description: "Unix seconds: the start of the span in effect; null when not said."}
+  until: {type: [number, "null"], description: "Unix seconds; null when the source gives no end."}
+  updated: {type: [number, "null"], description: "When the source last changed it; null when it does not say."}
+  source: {type: string}
+  on_map:
+    type: string
+    enum: [shape, point, none]
+    description: "none: there is no place for it, so name `road` in a list and draw nothing."
+  geometry:
+    type: [object, "null"]
+    description: >
+      GeoJSON, [lon, lat], six decimals. `type` is one of Point, LineString, MultiLineString, Polygon or
+      MultiPolygon. Simplified to about 3 m, and at most 500 points in one object. Null with on_map none.
+      A polygon's holes may be ignored.
+    required: [type, coordinates]
+    properties:
+      type: {type: string}
+      coordinates: {type: array}
+  lat:
+    type: [number, "null"]
+    description: "Where its sign goes: on the line itself, half-way along (a polygon: on its outline). Null with on_map none."
+  lon: {type: [number, "null"]}

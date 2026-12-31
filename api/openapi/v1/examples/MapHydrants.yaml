@@ -1,0 +1,5 @@
+version: 0123456789abcdef
+date: "2027-01-15"
+credit: Westchester County GIS
+hydrants:
+  - {id: c1, number: "9001", status: oos, tested_class: null, assumed_class: C, flow_gpm: null, lat: 10.0, lon: 20.0}

@@ -1,0 +1,22 @@
+type: object
+required: [sites, truncated, rev, server_time]
+properties:
+  sites:
+    type: array
+    description: >
+      Buildings where this person has a note, point, document or photo to read. Only that there is some: open one with
+      GET /api/v1/site?lat=&lon=.
+    items:
+      type: object
+      required: [id, building, lat, lon]
+      properties:
+        id: {type: string, description: "Opaque: only to tell entries apart."}
+        building:
+          type: [string, "null"]
+          description: >
+            The hub's id of the building's outline (buildings/<id>); null when no outline is found.
+        lat: {type: number, description: "Inside the outline, where one is found: what is opened there is this building."}
+        lon: {type: number}
+  truncated: {type: boolean}
+  rev: {$ref: ./Rev.yaml}
+  server_time: {type: number}

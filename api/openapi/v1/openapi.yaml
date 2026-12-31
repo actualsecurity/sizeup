@@ -46,6 +46,14 @@ paths:
     $ref: ./paths/outlines-all.yaml
   /api/v1/map/outlines/{z}/{x}/{y}:
     $ref: ./paths/outline-tile.yaml
+  /api/v1/map/roads:
+    $ref: ./paths/map-roads.yaml
+  /api/v1/map/hydrants:
+    $ref: ./paths/map-hydrants.yaml
+  /api/v1/map/firehouses:
+    $ref: ./paths/map-firehouses.yaml
+  /api/v1/map/sites:
+    $ref: ./paths/map-sites.yaml
   /api/v1/channels:
     $ref: ./paths/channels.yaml
   /api/v1/channels/{key}/recordings:
