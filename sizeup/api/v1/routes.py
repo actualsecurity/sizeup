@@ -125,9 +125,9 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/prealerts/{id}", reads.prealert, "device", "reads", "read"),      # (#1461) who sees which: there
     Route("GET", "/api/v1/layers", layers.get_layers, "device", "reads", "read"),       # map layers (#565)
     Route("GET", "/api/v1/layers/{key}", layers.get_layer, "device", "reads", "read"),
-    # the map's outlines by tile (#1709): the "outlines" flag
-    Route("GET", "/api/v1/outlines", outlines.get_index, "device", "outlines", "read"),
-    Route("GET", "/api/v1/outlines/{z}/{x}/{y}", outlines.get_tile, "device", "outlines", "read"),
+    # the map's outlines by tile (#1709): the "map_outlines" flag
+    Route("GET", "/api/v1/map/outlines", outlines.get_index, "device", "map_outlines", "read"),
+    Route("GET", "/api/v1/map/outlines/{z}/{x}/{y}", outlines.get_tile, "device", "map_outlines", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
     # radio recordings (#564): the "media" flag, off until proven
     Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),

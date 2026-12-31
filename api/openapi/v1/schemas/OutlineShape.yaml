@@ -1,7 +1,7 @@
 type: object
 required: [id, p]
 properties:
-  id: {type: string, description: The same shape keeps its id; a changed shape has a new one.}
+  id: {type: string, description: "A building: the hub's ref for it (buildings/<id>). Anything else: made from its geometry, so a changed shape has a new one."}
   p:
     type: array
     description: >

@@ -18,7 +18,7 @@ from tests.test_own_buildings import fake_gis as town_gis
 from tests.test_footprints import BUILDINGS, PARCELS_, Gaz, bldg, rect, set_layer
 from tests.test_rig_location import RIG, TAB, make
 
-LIST = "/api/v1/outlines"
+LIST = "/api/v1/map/outlines"
 OWNER = "Zebedee Ownerperson"
 
 
@@ -50,7 +50,7 @@ def cad(tmp_path):
 
 def hub(cad, on=True):
     ticks = iter(range(1, 10_000))
-    v1 = V1(switches=Switches(lambda: True, lambda: {"outlines": on}), cad=cad,
+    v1 = V1(switches=Switches(lambda: True, lambda: {"map_outlines": on}), cad=cad,
             resolver=lambda h: Principal(TAB, RIG) if "Authorization" in h else None,
             limits=Limits(clock=lambda: float(next(ticks))))
     v1.outlines = om.Outlines(cad)
@@ -125,7 +125,7 @@ def test_a_building_of_ours_replaces_the_countys_and_keeps_its_listed_numbers(ca
     o.current()
     o.wait()
     got = [b for t in [json.loads(gzip.decompress(gz)) for _v, gz in o.current()[2].values()] for b in t["buildings"]]
-    mine = {b["id"]: b for b in got}[f"own-{out['buildings'][0]['id']}"]
+    mine = {b["id"]: b for b in got}[f"buildings/own-{out['buildings'][0]['id']}"]
     assert mine["n"] == ["100"] and "Sample Hall" not in json.dumps(got)
 
 
@@ -142,6 +142,8 @@ def test_tiles_fit_the_spec_and_give_the_shapes_back(cad):
     assert all(sum(len(t[k]) for t in got) == 1 for k in ("driveways", "parking", "walls"))
     ids = [s["id"] for t in got for k in om.KINDS for s in t[k]]
     assert len(set(ids)) == len(ids)
+    refs = {cad.footprints.ref_of(f) for f in cad.gis.features("buildings")}
+    assert {b["id"] for t in got for b in t["buildings"]} == refs                # the hub's refs
     every = [p for t in got for b in t["buildings"] for p in decode(t, b["p"][0])]
     for f in BUILDINGS.values():
         for lon, lat in f["geometry"]["coordinates"][0]:

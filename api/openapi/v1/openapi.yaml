@@ -40,9 +40,9 @@ paths:
     $ref: ./paths/layers.yaml
   /api/v1/layers/{key}:
     $ref: ./paths/layer.yaml
-  /api/v1/outlines:
+  /api/v1/map/outlines:
     $ref: ./paths/outlines.yaml
-  /api/v1/outlines/{z}/{x}/{y}:
+  /api/v1/map/outlines/{z}/{x}/{y}:
     $ref: ./paths/outline-tile.yaml
   /api/v1/channels:
     $ref: ./paths/channels.yaml

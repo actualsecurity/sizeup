@@ -1,4 +1,4 @@
-"""/api/v1 map outlines (#1709, docs/mobile-api.md section 5.3): building outlines with their house numbers, driveways,
+"""/api/v1 map outlines (#1709, docs/mobile-api.md section 5.6): building outlines with their house numbers, driveways,
 parking lots and walls, by fixed map tile, small enough for a phone to keep.
 
 From what the hub already holds: the county GIS layers (sizeup/gis.py; the department's own buildings over the county's)
@@ -6,7 +6,8 @@ and the address points, matched to buildings as a call's address is (sizeup/cad/
 request computes anything: every tile is made, encoded and gzipped on a thread of its own, once per version of the data;
 until the first is ready the reads are 503, and a newer version is made while the old one serves.
 
-Only the geometry, an id and the house numbers leave: no property of a county feature is ever copied (the parcels carry
+A building's id is the hub's ref for it ("buildings/<id>", as the other map reads name buildings); the other shapes' ids
+are made from their geometry. Only the geometry, an id and the house numbers leave: no property of a county feature is ever copied (the parcels carry
 owners' names).
 
 The encoding ("delta-1"): a ring or line is one flat list of integers [x0, y0, dx1, dy1, ...] in steps of 1/SCALE degree
@@ -120,11 +121,10 @@ def build(features: dict, numbers: dict, street, date: str, ref_of, pace=None) -
             if pace is not None and done % PACE_N == 0:
                 pace()
             g = f.get("geometry") or {}
-            nums, own = [], ""
+            nums, ref = [], ""
             if kind == "buildings":
                 ref = ref_of(f)
                 nums = _numbers(numbers.get(ref) or set(), street)
-                own = ref.partition("/")[2] if ref.startswith("buildings/own-") else ""
             for i, part in enumerate(_parts(kind, g)):
                 got = _shape(kind, part)
                 if got is None:
@@ -138,13 +138,17 @@ def build(features: dict, numbers: dict, street, date: str, ref_of, pace=None) -
                     path = [r for r in path if r] if path and path[0] else []
                 if not path:
                     continue
-                item = {"id": f"{own}.{i}" if own and i else own or _id(kind, part), "p": path}
+                item = {"id": (f"{ref}.{i}" if i else ref) if ref else _id(kind, part), "p": path}
                 if nums:
                     item["n"] = nums
                 t = tiles.setdefault(key, {"origin": origin, "box": box, "items": {k: {} for k in KINDS}})
                 b = t["box"]
                 t["box"] = (min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3]))
-                t["items"][kind][item["id"]] = item
+                have, n = t["items"][kind], 1
+                while have.get(item["id"], item) != item:           # two shapes under one ref: both are drawn
+                    n += 1
+                    item["id"] = f"{item['id'].partition('~')[0]}~{n}"
+                have[item["id"]] = item
     out, listed = {}, []
     for (x, y), t in sorted(tiles.items()):
         if pace is not None:
