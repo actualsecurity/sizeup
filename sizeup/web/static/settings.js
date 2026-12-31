@@ -2720,7 +2720,7 @@ function sPersonRow(o) {
   name.title = [Who.text(me, { callsign: false }), ...Who.hover(me)].join("\n");
   a.append(...[name, el("span", "s-p-call", line.callsign),
     S.data.profiles ? Object.assign(el("span", "s-p-title", title), { title }) : null,
-    el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `Rig ${rig}` : ""),
+    el("span", "s-p-role", sRoleName(o.role)), el("span", "s-p-rig", rig ? `${sTieNoun(rig) === "car" ? "Car" : "Rig"} ${rig}` : ""),
     el("span", "s-p-phones dim"), el("span", "s-p-seen dim"), state].filter(Boolean));
   li.append(a);
   return li;
@@ -3042,23 +3042,43 @@ function sDriverList(o, who, change, keyed) {
   return set;
 }
 
+// The chiefs' own cars, which alone are still tied to a person (#1503), or null: a hub from before that, or one without
+// drivers lists (only admins are sent those), where any rig is still tied.
+function sCars() {
+  const cars = S.data.rig_location.cars;
+  return Array.isArray(cars) && (S.data.driver_lists || !canDo("app")) ? cars : null;
+}
+const sTieNoun = (tied) => { const cars = sCars(); return cars && (!tied || cars.includes(tied)) ? "car" : "rig"; };
+
 // Rig location (#1285): whose rig a person's signed-in phone is. The phone is chosen on the phone: an admin only clears it.
+// With sCars() only a chief's car is picked; a rig still tied from before can only be removed.
 function sRigCard(o, who, change, keyed) {
-  const r = S.data.rig_location, tied = r.ties[o.id] || "";
-  if (!tied && !(r.on && o.active && o.email)) return null;
+  const r = S.data.rig_location, tied = r.ties[o.id] || "", cars = sCars();
+  if (!tied && !(r.on && o.active && o.email && (!cars || cars.length))) return null;
+  const left = !!cars && !!tied && !cars.includes(tied), noun = sTieNoun(tied);
   const tie = (unit) => change("rig_location", unit ? { action: "tie", id: o.id, unit } : { action: "untie", id: o.id },
-    unit ? `${who}: rig ${unit}` : `${who}: rig removed`, () => { pick.value = S.data.rig_location.ties[o.id] || ""; });
+    unit ? `${who}: ${sTieNoun(unit)} ${unit}` : `${who}: ${noun} removed`,
+    () => { if (pick) pick.value = S.data.rig_location.ties[o.id] || ""; });
   const row = el("div", "row s-rig");
-  const pick = sSelect([["", "No rig"], ...[...new Set([...r.units, ...(tied ? [tied] : [])])].map((u) => [u, u])], tied, tie, "Rig");
-  row.append(keyed(pick, "rig"));
-  if (tied && r.phones[o.id]) row.append(sBtn("Clear phone", "No phone stands in for this rig until one is chosen on it",
+  let pick = null;
+  if (left) {
+    const stale = el("span", "s-home s-tied", `Tied to ${tied}`);
+    stale.title = "Not a chief's own car. Rigs aren't tied any more: tick them on the drivers list";
+    row.append(stale);
+  } else {
+    const units = cars || [...new Set([...r.units, ...(tied ? [tied] : [])])];
+    pick = sSelect([["", cars ? "No car" : "No rig"], ...units.map((u) => [u, u])], tied, tie, cars ? "Chief's own car" : "Rig");
+    row.append(keyed(pick, "rig"));
+  }
+  if (tied && r.phones[o.id]) row.append(sBtn("Clear phone", `No phone stands in for this ${noun} until one is chosen on it`,
     () => change("rig_location", { action: "clear_phone", id: o.id }, `${who}: phone cleared`)));
-  if (tied) row.append(sBtn("Remove rig", "Stop using this person's phone as the rig's location", () => tie("")));
+  if (tied) row.append(sBtn(`Remove ${noun}`, `Stop using this person's phone as the ${noun}'s location`, () => tie("")));
   const line = el("p", "s-rig-line");
   line.id = "s-rig-line";
   line.hidden = !tied;
-  return sCard(sCardHead("Rig", r.on ? "" : "rig location off", sHelp("A rig tied to a person shows where their chosen phone is, "
-    + "only while it is on a call or returning.")), row, line);
+  return sCard(sCardHead(cars ? "Chief's own car" : "Rig", r.on ? "" : "rig location off", sHelp(
+    `A ${cars ? "chief's car" : "rig"} tied to a person shows where their chosen phone is, only while it is on a call or returning.`)),
+    row, line);
 }
 
 function sRigLine() {
@@ -3066,10 +3086,10 @@ function sRigLine() {
   if (!o || line.hidden) return;
   const phones = sPhonesOf(o);
   if (S.data.rig_location.phones[o.id]) {
-    const d = phones && phones.find((x) => x.rig);
-    setText(line, d ? `Rig phone: ${d.name || d.id}` : "Rig phone chosen");
+    const d = phones && phones.find((x) => x.rig), word = sTieNoun(S.data.rig_location.ties[o.id]) === "car" ? "Car" : "Rig";
+    setText(line, d ? `${word} phone: ${d.name || d.id}` : `${word} phone chosen`);
   } else if (phones && !phones.some(sSignedIn)) setText(line, "No phone signed in");
-  else setText(line, "Their phone isn't chosen for this rig yet. It is chosen on the phone.");
+  else setText(line, `Their phone isn't chosen for this ${sTieNoun(S.data.rig_location.ties[o.id])} yet. It is chosen on the phone.`);
 }
 
 // The app's phones (#558, sizeup/api/v1/devadmin.py): one line each, Revoke signs it out (its next call is a 401). An app

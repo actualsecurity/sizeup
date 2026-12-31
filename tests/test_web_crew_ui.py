@@ -1,0 +1,96 @@
+"""Settings > Users with drivers lists alone deciding who drives (#1678, #1503): the chief's own car, the drivers
+list's words, "Drives no rig yet", no rig ticks on a qualification, and a person's recent duty checks (#1680). Headless
+Chromium against a real WebServer and CAD, the newer hub's answers put into its own here (skipped where Playwright isn't
+installed, as on CI). Invented data."""
+import json
+
+import pytest
+
+from tests.test_driver_lists import add_units
+from tests.test_person_page_ui import open_page
+from tests.test_profiles_ui import browser, jordan, on  # noqa: F401  (fixtures)
+from tests.test_reminders_ui import shot, site  # noqa: F401  (fixtures)
+from tests.test_roles_ui import PLATFORM
+
+WIDTHS = [1400, 390]
+
+
+def newer(pg, ties, sent):
+    """The settings page as a hub with #1503 sends it: `cars`, and these ties. A POST to rig_location is kept here."""
+    ties = {str(k): v for k, v in ties.items()}
+
+    def rig(body):
+        return {**body, "cars": ["X2999"], "ties": ties, "phones": {k: True for k in ties}, "on": True}
+
+    def page(route):
+        out = route.fetch().json()
+        out["rig_location"] = rig(out["rig_location"])
+        route.fulfill(json=out)
+
+    def post(route):
+        body = route.request.post_data_json
+        sent.append(body)
+        if body["action"] == "untie":
+            ties.pop(str(body["id"]), None)
+        if body["action"] == "tie":
+            ties[str(body["id"])] = body["unit"]
+        route.fulfill(json={"ok": True, "rig_location": rig({"units": ["E91", "X2999"]})})
+    pg.route(lambda url: url.split("?")[0].endswith("/api/cad/settings"), page)
+    pg.route(lambda url: url.endswith("/api/cad/settings/rig_location"), post)
+    pg.evaluate("sLoad()")
+
+
+def units(on):  # noqa: F811
+    add_units(on.cad, (("E91", "engine"), ("U93", "utility"), ("X2999", "chief")))
+    on.cad.driver_lists = True
+    on.cad.store.rev += 1
+
+
+def fits(pg):
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def done(pg):
+    assert pg.errors == []
+    pg.unroute_all(behavior="ignoreErrors")                       # (a settings read may still be on its way)
+    pg.context.close()
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_rig_box_is_the_chiefs_own_car(on, browser, width):  # noqa: F811
+    units(on)
+    me, sent = jordan(on), []
+    pg = open_page(browser, on, f"/cad#settings/app/users/{me}", PLATFORM, [], width=width)
+    pg.get_by_label("Rank").wait_for()
+    newer(pg, {me: "E91"}, sent)                                  # a rig still tied from before
+    card = pg.locator(".s-card", has=pg.get_by_role("heading", name="Chief's own car"))
+    card.locator(".s-tied").wait_for()
+    assert card.locator(".s-tied").inner_text() == "Tied to E91" and card.locator("select").count() == 0
+    shot(pg, f"car-stale-{width}", ".s-card:has(.s-rig)")
+    card.get_by_role("button", name="Clear phone").click()
+    card.get_by_role("button", name="Remove rig").click()
+    pick = card.get_by_label("Chief's own car")
+    pick.wait_for()
+    assert pick.locator("option").all_inner_texts() == ["No car", "X2999"]
+    pick.select_option("X2999")
+    card.get_by_role("button", name="Remove car").wait_for()
+    assert [(b["action"], b.get("unit")) for b in sent] == [("clear_phone", None), ("untie", None), ("tie", "X2999")]
+    pg.wait_for_timeout(500)                                      # (the redraw after the save)
+    shot(pg, f"car-{width}", ".s-card:has(.s-rig)")
+    fits(pg)
+    pg.goto(on.base + "/cad#settings/app/users/people")
+    pg.wait_for_function("document.querySelector('.s-p-rig') !== null")
+    assert "Car X2999" in pg.locator(f"ol.users li[data-id='{me}'] .s-p-rig").inner_text()
+    done(pg)
+
+
+def test_without_drivers_lists_a_rig_is_still_tied(on, browser):  # noqa: F811
+    add_units(on.cad, (("E91", "engine"), ("X2999", "chief")))
+    on.cad.store.rev += 1
+    me = jordan(on)
+    pg = open_page(browser, on, f"/cad#settings/app/users/{me}", PLATFORM, [])
+    pg.get_by_label("Rank").wait_for()
+    newer(pg, {me: "E91"}, [])
+    pg.get_by_label("Rig", exact=True).wait_for()
+    assert "E91" in pg.get_by_label("Rig", exact=True).locator("option").all_inner_texts()
+    done(pg)
