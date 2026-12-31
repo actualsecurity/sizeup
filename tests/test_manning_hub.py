@@ -392,15 +392,24 @@ def test_with_real_company_rigs(hub):
         post("profiles", action="assign", id=int(who.id), company=company, rank="", quals=[])
     hub.duty(ava)
     assert states(hub) == {"E60": "manned", "E61": "could_be"}
-    was, hub.cad.driver_lists = hub.cad.driver_lists, False            # (a tie the hub hasn't moved yet, #1503)
-    post("rig_location", action="tie", id=int(ava.id), unit="E61")     # her phone's rig leaves: she may be on it
-    hub.cad.driver_lists = was
-    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": "RS"})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS"})          # the unit shown with her leaves: she may be on it
     assert states(hub) == {}
-    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": hub.cad.eta.quarters_status})
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": hub.cad.eta.quarters_status})
     assert states(hub) == {"E60": "manned", "E61": "could_be"}
     hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OS", "note": "x", "operator": "x"})
     assert states(hub) == {"E61": "manned"}
+
+
+def test_somebody_who_picked_a_rig_that_left_mans_none_of_their_others(hub):
+    ava = hub.member("Ava Sample", "E60", "E61")
+    for code in ("E60", "E61"):
+        hub.cad.unit_station(uid(hub.cad, code), {"station": HQ})
+    hub.duty(ava)
+    assert set(states(hub)) == {"E60", "E61"}
+    inc = hub.call()
+    hub.answer(ava, inc, to="station", place=hub.house, rig=str(uid(hub.cad, "E61")))
+    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": "RS"})
+    assert states(hub) == {}
 
 
 @pytest.mark.parametrize("how", ["their company's rig", "a unit set for them"])

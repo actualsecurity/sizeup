@@ -1974,7 +1974,11 @@ with anything saying it may be in the rig is never counted.
   before, which every stored yes is; 2 says they may be shown after their rig has left, and that routes and the crew
   list may be kept (#1643, #1669). Only a yes with 2 is shown away from the firehouse. An older hub answers 400 to
   `version`: send without it then. The hub says which it holds: `version` in the
-  answer, `rig_sharing_version` in the snapshot.
+  answer.
+- **Asking, and older apps.** The snapshot's `sharing_wording: {asks: 2, has: 0|1|2}` is read by an app that knows the
+  new wording, which asks when `has` < `asks`. Somebody who is no driver or officer and has no drivers list was never
+  asked before: an older app is given no `rig_sharing` for them, so it asks nobody new, and their location is used only
+  after a yes with `version` 2. For everybody else nothing changes until their app asks with the new wording.
 
 #### A tied person on their way, in their own car
 
@@ -3382,7 +3386,7 @@ person the rigs they drive, in Settings > Users beside the qualifications: any n
 any kind, utility and marine too; never a placeholder, another agency's unit or a chief's car (that is 6.1's tie).
 
 - **Who is asked:** everybody active, after "to the station", with or without a list, a rank or a qualification.
-  They are asked for their location too (6.2), in the app's current wording.
+  They are asked for their location too (6.2), only by an app with the new wording.
 - **Two groups** (`rig_choice`). `drives: true`: `rigs` is the units of their driver list that can be taken then.
   `drives: false` (no list): `rigs` is their company's, main one first. `others` is every other available rig, for both;
   the app shows them under "Other rigs". No list and no company: `rigs` is empty and all are in `others`.

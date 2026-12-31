@@ -521,6 +521,28 @@ class CadRigs:
         drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
         return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None, []
 
+    def located(self, person: str) -> bool:
+        """Is this a driver or an officer, or anybody with a list of the rigs they drive: those who were asked for their
+        location before everybody was asked which rig (#1678). The others are asked only in the new wording (#1503)."""
+        if not getattr(self.cad, "driver_lists", False):
+            return self.may(person)
+        titles = self.cad.profiles
+        cols = [*(("rank", "quals") if titles else ()), "rigs"]
+        try:
+            r = self.store.one(f"SELECT {', '.join(cols)} FROM operators WHERE id = ? AND active = 1", (person,))
+        except sqlite3.OperationalError as e:
+            if "no such column" in str(e):
+                return False
+            raise
+        if r is None:
+            return False
+        if driverlists.codes(r["rigs"]):
+            return True
+        if not titles:
+            return False
+        drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
+        return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(",")))
+
     @contextmanager
     def one_read(self):
         """drives() reads every driver list once inside this (one turn's look at the answers, on this thread)."""

@@ -1533,11 +1533,48 @@ def test_a_later_yes_from_a_hub_without_wordings_is_the_first_wording(tmp_path):
     assert hub.f.wording(hub.cy, PC) == 1
 
 
-def test_everybody_asked_which_rig_is_asked_where_they_are(tmp_path):
+def plain(hub):
+    """Cy as somebody who was never asked where they are: no rank, no driving, no drivers list."""
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '', rank = '', quals = '' WHERE email = ?", (CY,))
+
+
+def old_app(hub, who=None, phone=PC):
+    return hub.f.sharing_fields(who or hub.cy, phone).get("rig_sharing")
+
+
+def new_app(hub, who=None, phone=PC):
+    said = hub.f.sharing_fields(who or hub.cy, phone).get("sharing_wording")
+    return said and (said["asks"], said["has"])
+
+
+@pytest.mark.parametrize("who", ["a driver", "an officer", "a driver's list alone"])
+def test_an_older_app_sees_what_it_did_for_somebody_already_asked(tmp_path, who):
     hub = All(tmp_path)
     with hub.cad.store.tx() as db:
-        db.execute("UPDATE operators SET rigs = '', rank = '' WHERE email = ?", (CY,))
-    assert hub.r.rigs.may(hub.cy) and hub.f.sharing_of(hub.cy, PC) == "unasked"
+        if who == "an officer":
+            db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (CY,))
+        if who == "a driver's list alone":
+            db.execute("UPDATE operators SET rank = '' WHERE email = ?", (CY,))
+    assert (old_app(hub), new_app(hub)) == ("unasked", (2, 0))
+    hub.f.consent(hub.cy, PC, True)                                     # the old wording
+    assert (old_app(hub), new_app(hub)) == ("on", (2, 1))
+    hub.f.consent(hub.cy, PC, True, 2)
+    assert (old_app(hub), new_app(hub)) == ("on", None)
+    hub.f.consent(hub.cy, PC, False, 2)
+    assert (old_app(hub), new_app(hub)) == ("off", None)
+
+
+def test_somebody_never_asked_before_is_asked_only_by_the_new_app(tmp_path):
+    hub = All(tmp_path)
+    plain(hub)
+    assert hub.r.rigs.may(hub.cy) and (old_app(hub), new_app(hub)) == (None, (2, 0))
+    hub.f.consent(hub.cy, PC, True)                     # a yes to the old wording: theirs was never that question
+    assert (old_app(hub), new_app(hub)) == (None, (2, 1)) and hub.f._stand(hub.cy, PC) is None
+    hub.f.consent(hub.cy, PC, True, 2)
+    assert (old_app(hub), new_app(hub)) == ("on", (2, 2))
+    hub.f.consent(hub.cy, PC, False, 2)
+    assert (old_app(hub), new_app(hub)) == (None, (2, 2))               # said no to it: not asked again
 
 
 def test_crews_with_the_rig_is_never_noted_as_having_put_it_on(tmp_path):

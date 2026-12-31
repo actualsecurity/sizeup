@@ -25,17 +25,30 @@ properties:
     oneOf:
       - $ref: ./MyRig.yaml
       - type: "null"
-  rig_sharing_version:
-    type: integer
+  sharing_wording:
+    type: object
+    required: [asks, has]
+    additionalProperties: false
+    properties:
+      asks:
+        type: integer
+        description: The wording the hub asks for now (RigSharingWrite `version`).
+      has:
+        type: integer
+        description: >
+          The wording this phone's standing answer was given to; 0: no answer yet. Under `asks`, the app asks with the
+          new wording and sends its `version`.
     description: >
-      With `rig_sharing` on: the wording the hub holds for this phone's yes (RigSharingWrite). Under 2, the app asks
-      again with the new wording.
+      Only an app that knows the new wording reads this (#1503). There for somebody who was never asked before (no
+      `rig_sharing` for them until they say yes to the new wording), for anybody not yet answered, and for a yes to an
+      older wording. Left out otherwise, so also for an older no.
   rig_sharing:
     type: string
     enum: [unasked, "on", "off"]
     description: >
       Whether this phone shares its location while its person is responding to a rig they picked (#1380). Left out for
-      a person who is not asked which rig, and without the `response_location` feature. A person tied to a unit is given
+      a person who is not asked which rig, and for a person who is no driver or officer and has no drivers list until
+      they say yes to the new wording (`sharing_wording`), and without the `response_location` feature. A person tied to a unit is given
       it on the unit's chosen phone only, to be shown on their way in their own car (section 6.2). With
       `chief_cars`, also there for a person tied to a chief's car, whose answers need it (section 10.3). unasked: ask once, up
       front, on the Calls screen when no call of ours is open, before any pick. Read an unknown value as off.

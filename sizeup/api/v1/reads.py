@@ -629,10 +629,7 @@ def snapshot(ctx):
             try:
                 mine["my_rig"] = rigs.my_rig(r, ctx.principal)
                 if chosen := r.follow(ctx.principal.email):
-                    if said := chosen[0].sharing_of(chosen[1], ctx.principal.device):
-                        mine["rig_sharing"] = said
-                        if said == "on":
-                            mine["rig_sharing_version"] = chosen[0].wording(chosen[1], ctx.principal.device)
+                    mine.update(chosen[0].sharing_fields(chosen[1], ctx.principal.device))
             except Exception as e:  # noqa: BLE001 - the rig's part never costs the calls their snapshot
                 r.log(f"api v1: my rig: {type(e).__name__}")
         if (ctx.features or {}).get("dispatching"):

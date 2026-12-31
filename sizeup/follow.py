@@ -494,8 +494,9 @@ class Follow:
         if not self.rigs.enabled() or self._behind(key):         # (left behind: nothing of theirs stands for that rig)
             return None
         consent = self._consent(key)
-        if consent is None or consent[0] != "on" or not self._asked(person):
-            return None
+        if consent is None or consent[0] != "on" or not self._asked(person) \
+                or not (self.wording(*key) >= NEW_WORDING or self._located(person)):
+            return None                                     # (a yes their wording doesn't cover is used for nothing)
         mark = self._mark(key)
         if mark and (mark["at"] < self.rigs._taps().get(rig.SWITCHED, 0.0) or self._over(person, mark)):
             mark = None
@@ -937,23 +938,58 @@ class Follow:
             consent = self._consent((person, device))
         return "unasked" if consent is None else consent[0]
 
+    def _located(self, person: str) -> bool:
+        """Was this person asked for their location before everybody was (CadRigs.located)? An older app may ask them,
+        and their yes to the first wording counts."""
+        if self.car_tie(person) or self._own_unit(person) is not None:
+            return True
+        return self.responders.rigs is not None and self.responders.rigs.located(person)
+
+    def _answered(self, person: str, device: str) -> tuple | None:
+        """(sharing, acted_at) of this phone's standing yes or no: a tied person's own, on its chosen phone."""
+        unit = self._own_unit(person)
+        if unit is not None and self.rigs.phone_of(unit["name"]) == device:
+            return self._own_consent((person, device), unit)
+        return self._consent((person, device))
+
+    def sharing_fields(self, person: str, device: str) -> dict:
+        """The snapshot's `rig_sharing`, which every app reads, and `sharing_wording`, which only one that knows the new
+        wording does. An older app is never given a question to put to somebody who wasn't asked before."""
+        said = self.sharing_of(person, device)
+        if said is None:
+            return {}
+        row = self._one("SELECT version, acted_at FROM responder_share_wording WHERE person = ? AND device = ?",
+                        (person, device))
+        answer = None if said == "unasked" else self._answered(person, device)
+        has = 0 if answer is None else (row[0] if row and row[1] == answer[1] else 1)
+        located = self._located(person)
+        out = {}
+        if located or (said == "on" and has >= NEW_WORDING):
+            out["rig_sharing"] = said
+        # (an older no stands: it isn't asked again)
+        if not located or said == "unasked" or (said == "on" and has < NEW_WORDING):
+            out["sharing_wording"] = {"asks": NEW_WORDING, "has": has}
+        return out
+
     def wording(self, person: str, device: str) -> int:
         """The wording this phone's standing yes was to: 1, the first; NEW_WORDING also shows them after their rig has
         left."""
         row = self._one("SELECT version, acted_at FROM responder_share_wording WHERE person = ? AND device = ?",
                         (person, device))
-        yes = self._consent((person, device))
+        yes = self._answered(person, device)
         return row[0] if row and yes and yes[0] == "on" and yes[1] == row[1] else 1
 
     def _said_to(self, person: str, device: str, on: bool, version: int) -> None:
-        """After a yes or no is written: keeps the wording of a yes, and tells whoever keeps routes and crew lists
+        """After a yes or no is written: keeps the wording it was said to, and tells whoever keeps routes and crew lists
         (cad.trips, where there is one): they keep nothing until the yes is to the new wording."""
-        yes = self._consent((person, device))
-        if not on:
-            self._write(("DELETE FROM responder_share_wording WHERE person = ?", (person,)))
-        elif yes and yes[0] == "on":
-            self._write(("INSERT OR REPLACE INTO responder_share_wording (person, device, version, acted_at) VALUES "
-                         "(?, ?, ?, ?)", (person, device, version, yes[1])))
+        said = self._answered(person, device)
+        put = ("INSERT OR REPLACE INTO responder_share_wording (person, device, version, acted_at) VALUES (?, ?, ?, ?)",
+               (person, device, version, said[1] if said else 0.0))
+        kept = [put] if said and said[0] == ("on" if on else "off") else []
+        if not on:                                          # (a no takes every phone's yes back)
+            self._write(("DELETE FROM responder_share_wording WHERE person = ?", (person,)), *kept)
+        elif kept:
+            self._write(*kept)
         trips = getattr(self.cad, "trips", None)
         if trips is None:
             return
