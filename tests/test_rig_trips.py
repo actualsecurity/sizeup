@@ -1,5 +1,6 @@
 """A rig's route and times on a call (#1643) and who the app saw on it (#1669). Invented people and places."""
 import json
+import time
 
 import pytest
 
@@ -8,7 +9,7 @@ from sizeup.cad.trips import CSV_COLUMNS, Trips
 from sizeup.cloud.access import Identity
 from tests.test_follow import AVA, BEN, P1, P2, Hub
 from tests.test_rig_responding import key_up
-from tests.test_rig_location import add, uid
+from tests.test_rig_location import person, add, uid
 
 
 class TripHub(Hub):
@@ -589,3 +590,208 @@ def test_the_rig_left_without_them(tmp_path, apart):
     hub.out()
     hub.go(*ROAD)                                  # the same ride counts but for what #1666 found
     assert hub.nothing() == bool(apart)
+
+
+# -- the review's cases ---------------------------------------------------------------------------------------
+
+
+def apart_then(hub, inc, ava, ben):
+    """One look with the two phones `ava` and `ben` metres north of the firehouse."""
+    hub.at(ava)
+    hub.at(ben, who=hub.ben, phone=P2, after=0)
+    hub.clock.t += 2
+    hub.trips.turn(hub.f)
+
+
+def test_riding_together_only_after_getting_there_is_not_sure(hub):
+    inc = hub.call()
+    hub.two(inc)
+    hub.crew = False
+    hub.go(5, 5, both=True)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
+    for ava, ben in ((900, 400), (1700, 800), (2500, 1300), (2900, 1800), (2900, 2500), (2900, 2895)):
+        apart_then(hub, inc, ava, ben)
+    hub.there()
+    for n in (3100, 3400, 3700):                          # on the scene, 800 m together with the rig
+        apart_then(hub, inc, n, n + 5)
+    assert not hub.names(inc) and set(hub.maybes(inc)) <= {"Ava Sample", "Ben Sample"}
+
+
+def test_a_car_that_sets_off_long_after_the_rig_is_not_sure(hub):
+    inc = hub.call()
+    hub.two(inc)
+    hub.says = False
+    hub.go(5, 5)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": "Lt. Test"})
+    hub.clock.t += 100                                    # the rig is gone; both are still here
+    hub.go(5, 5)
+    hub.go(*ROAD)
+    hub.there()
+    hub.go(2950)
+    assert not hub.names(inc) and hub.maybes(inc) == ["Ava Sample", "Ben Sample"]
+
+
+def test_a_car_that_gets_there_long_after_the_rig_is_not_sure(hub):
+    inc = hub.call()
+    hub.two(inc)
+    hub.says = False
+    hub.out()
+    hub.go(400, 800, 1300)
+    hub.there()                                           # the rig is there; they are a third of the way
+    hub.go(1500, 1700, 1900, 2100, 2300, 2600, 2900)
+    assert not hub.names(inc)
+
+
+@pytest.mark.parametrize("leaving, arriving", [("App and radio · auto", "Lt. Test"), ("Lt. Test", None),
+                                               ("Ava Sample · app answer", "Lt. Test"), ("", "Lt. Test")])
+def test_without_both_of_the_rigs_own_signs_nobody_is_sure(hub, leaving, arriving):
+    inc = hub.call()
+    hub.two(inc)
+    hub.says = False
+    hub.go(5, 5)
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "operator": leaving})
+    hub.go(*ROAD)
+    if arriving:
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "OL", "operator": arriving})
+    hub.go(2950)
+    assert not hub.names(inc)
+
+
+def test_which_signs_are_the_rigs_own(hub):
+    inc = hub.call()
+    unit = next(u for u in hub.cad.store.units() if u["name"] == "E60")
+    t = hub.clock.t
+
+    def signs():
+        return hub.trips._signs({}, inc["id"], unit, {"assigned_at": t})
+
+    def report(data):
+        with hub.cad.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO source_reports (source, ref, rank, incident_id, first_seen, updated_at, "
+                       "data) VALUES ('cadtimes', 'r', 1, ?, ?, ?, ?)", (inc["id"], t, t, json.dumps(data)))
+    report({"times": {"responding": t + 10, "on_location": t + 20}, "unit_times": {}})
+    assert signs() == (None, None)                        # the call's times say nothing of this rig
+    report({"unit_times": {"E60": {"responding": t + 30, "on_location": t + 300}}})
+    assert signs() == (t + 30, t + 300)
+    with hub.cad.store.tx() as db:
+        db.execute("INSERT INTO status_hints (traffic_id, unit, unit_id, status, intent, heard_at, incident_id, "
+                   "created_at, expires_at, outcome) VALUES ('h', 'E60', ?, 'RS', 'enroute', ?, ?, ?, ?, 'accepted')",
+                   (unit["id"], t + 12, inc["id"], t, t))
+    assert signs() == (t + 12, t + 300)                   # the radio; the earliest of each
+
+
+def test_a_crew_line_holds_no_time_of_a_phone(hub):
+    inc = hub.call()
+    hub.two(inc)
+    hub.out()
+    hub.go(*ROAD)
+    hub.trips.flush()
+    lines = hub.rows("call_crew")
+    (t,) = hub.rows("rig_trips")
+    phones = {p["at"] for p in hub.rows("rig_points")} | {t["at"], t["left_at"], t["arrived_at"]}
+    assert len(lines) == 2 and hub.names(inc) == ["Ava Sample", "Ben Sample"]
+    assert not phones & {v for line in lines for v in line.values() if isinstance(v, float)}
+    assert {line["assigned_at"] for line in lines} == {hub.cad.store.q("SELECT assigned_at FROM assignments")[0]["assigned_at"]}
+    assert min(line["id"] for line in lines) > 1000       # no counting up: nothing says who was written first
+    shown = hub.trips.crew(inc["id"])
+    assert len({(c["since"], c["until"]) for c in shown}) == 1 and shown[0]["since"] not in phones
+
+
+@pytest.mark.parametrize("says_no", ["sharing", "wording", "not_in_rig"])
+def test_a_no_drops_the_points_not_written_yet(hub, monkeypatch, says_no):
+    monkeypatch.setattr("sizeup.cad.trips.FLUSH_S", 1e9)
+    inc = hub.call()
+    hub.two(inc)
+    hub.out()
+    hub.go(*ROAD[:3])
+    hub.trips.flush()
+    written = len(hub.rows("rig_points"))
+    for n in ROAD[3:]:
+        hub.at(n)
+        hub.at(n + 5, who=hub.ben, phone=P2, after=0)
+        hub.clock.t += 2
+        hub.trips.turn(hub.f)
+    assert hub.trips._points
+    if says_no == "sharing":
+        hub.f.consent(hub.ben, P2, False)
+    elif says_no == "wording":
+        hub.trips.consent(hub.ben, P2, 0)
+    else:
+        hub.f.say(hub.ben, P2, False)
+    hub.trips.flush()
+    assert len(hub.rows("rig_points")) == written
+
+
+def test_ten_phones_on_three_rigs_cost_little(hub, monkeypatch):
+    rigs_ = ("E60", "E61", "L31")
+    inc = hub.call()
+    hub.cad.dispatch(inc["id"], {"unit_ids": [uid(hub.cad, u) for u in rigs_[1:]], "operator": "x"})
+    riders = []
+    for i in range(10):
+        email = f"rider{i}@example.org"
+        add(hub.cad, f"Rider {i}", email)
+        with hub.cad.store.tx() as db:
+            db.execute("UPDATE operators SET rank = 'lt' WHERE email = ?", (email,))
+        who_, phone, unit = str(person(hub.cad, email)), f"phone-{i}", rigs_[i % 3]
+        hub.yes(who=who_, phone=phone)
+        hub.pick(inc, unit=unit, who=who_, phone=phone)
+        hub.trips.consent(who_, phone, 1)
+        riders.append((who_, phone, i % 3))
+
+    def move(north):
+        hub.clock.t += 10
+        for who_, phone, k in riders:
+            hub.at(north + 3 * k, who=who_, phone=phone, after=0)
+        hub.clock.t += 2
+    for _ in range(2):
+        move(5)
+        hub.trips.turn(hub.f)
+    for unit in rigs_:
+        hub.cad.unit_status(uid(hub.cad, unit), {"status": "RS", "operator": "Lt. Test"})
+    writes, real, mine_ = [], hub.cad.store.tx, []
+    took = 0.0
+    for north in ROAD:
+        move(north)
+        with monkeypatch.context() as m:
+            m.setattr(hub.cad.store, "tx", lambda: writes.append(1) or real())
+            start = time.perf_counter()
+            hub.trips.turn(hub.f)
+            took = max(took, time.perf_counter() - start)
+        mine_.append(len(writes))
+    assert len(hub.rows("call_crew")) == 10
+    print(f"slowest look {took * 1000:.0f} ms, {len(writes)} writes over {len(ROAD)} looks")
+    assert len(writes) <= 5 * len(riders) and took < 2.0         # a few a line, over the whole trip
+    settled = len(writes)
+    with monkeypatch.context() as m:                      # nothing moved: nothing written
+        m.setattr(hub.cad.store, "tx", lambda: writes.append(1) or real())
+        hub.clock.t += 2
+        hub.trips.turn(hub.f)
+    assert len(writes) == settled
+    with monkeypatch.context() as m:                      # neither a fix nor the state comes through here
+        m.setattr(hub.trips, "_turn", lambda f: pytest.fail("the position path ran the trips"))
+        hub.at(3000, who=riders[0][0], phone=riders[0][1])
+        hub.cad.state()
+
+
+def test_merged_and_separated_calls(hub):
+    first = hub.call()
+    hub.two(first)
+    hub.out()
+    hub.go(*ROAD)
+    hub.trips.flush()
+    other = hub.cad.create({"type": "STRU", "address": "300 Example Ave", "lat": hub.home[0] + 0.02,
+                            "lon": hub.home[1], "operator": "x"})
+    assert hub.trips.read(other["id"]) == {"trips": [], "crew": []}
+    with hub.cad.store.tx() as db:                        # the first folded into the other, as Store._merged records it
+        hub.cad.store._merged(db, first["id"], other["id"], hub.clock.t)
+    got = hub.trips.read(other["id"])
+    assert [t["unit"] for t in got["trips"]] == ["E60"] and hub.names(other) == ["Ava Sample", "Ben Sample"]
+    assert hub.trips.path(other["id"], "E60")["out"]
+    with hub.cad.store.tx() as db:
+        db.execute("INSERT INTO call_crew (id, incident_id, unit, person, assigned_at, maybe) VALUES (5000, ?, 'E60', ?, "
+                   "?, 1)", (other["id"], int(hub.ava), hub.clock.t))
+    assert hub.names(other) == ["Ava Sample", "Ben Sample"] and not hub.maybes(other)     # one line each
+    with hub.cad.store.tx() as db:
+        db.execute("DELETE FROM incident_merges WHERE incident_id = ?", (first["id"],))
+    assert hub.names(first) == ["Ava Sample", "Ben Sample"] and hub.trips.read(first["id"])["trips"]
+    assert not hub.trips.read(other["id"])["trips"] and hub.maybes(other) == ["Ava Sample"]

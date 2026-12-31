@@ -129,9 +129,14 @@ class Trips:
             for key in [k for k in self._kept if k[1] in units]:
                 del self._kept[key]
 
+    def _one(self, sql: str, args=()) -> dict | None:
+        """Off the store's lock (Store.look): the position path never waits for these."""
+        rows = self.store.look(sql, args)
+        return rows[0] if rows else None
+
     def may_keep(self, person, device: str) -> bool:
         """May this phone's fixes be kept? No, unless its yes was to wording that says so."""
-        r = self.store.one("SELECT version FROM trip_consent WHERE person = ? AND device = ?", (int(person), device))
+        r = self._one("SELECT version FROM trip_consent WHERE person = ? AND device = ?", (int(person), device))
         return r is not None and r["version"] >= KEEP_WORDING
 
     # -- one look --------------------------------------------------------------------------------------------------
@@ -161,7 +166,7 @@ class Trips:
         if now - self._sampled < SAMPLE_S:
             return
         self._sampled = now
-        if not self.store.one("SELECT 1 AS x FROM trip_consent WHERE version > 0 LIMIT 1"):
+        if not self._one("SELECT 1 AS x FROM trip_consent WHERE version > 0 LIMIT 1"):
             return                               # nobody's app has said the wording yet: nothing is even looked at
         phones = self._phones(follow, now)
         calls = {unit: self._call(unit) for unit in {p["unit"]["name"] for p in phones}}
@@ -223,7 +228,7 @@ class Trips:
 
     def _call(self, unit: str) -> dict | None:
         """The assignment the rig is on, else the one it is coming back from; its call's place and type."""
-        a = self.store.one(
+        a = self._one(
             "SELECT a.incident_id, a.assigned_at, a.enroute_at, a.onscene_at, a.cleared_at, i.lat, i.lon, i.type, "
             "i.subtype FROM assignments a JOIN incidents i ON i.id = a.incident_id JOIN units u ON u.id = a.unit_id "
             f"WHERE u.name = ? AND NOT {assumed('a')} ORDER BY a.cleared_at IS NULL DESC, a.assigned_at DESC, a.id DESC "
@@ -425,10 +430,13 @@ class Trips:
         if changed:
             self._set(row, **changed)
         if new.get("sure"):                      # changed rigs: what was only maybe on another goes
-            with self.store.tx() as db:
-                self.store.quiet_for_state()
-                db.execute("DELETE FROM call_crew WHERE incident_id = ? AND person = ? AND unit != ? AND sure = 0 AND "
-                           "confirmed_at IS NULL AND removed_at IS NULL", (row["incident_id"], person, name))
+            where = ("incident_id = ? AND person = ? AND unit != ? AND sure = 0 AND confirmed_at IS NULL AND removed_at "
+                     "IS NULL")
+            args = (row["incident_id"], person, name)
+            if self._one(f"SELECT 1 AS x FROM call_crew WHERE {where}", args):
+                with self.store.tx() as db:
+                    self.store.quiet_for_state()
+                    db.execute(f"DELETE FROM call_crew WHERE {where}", args)
 
     def _compare(self, ride: dict, p: dict, phones: list, houses: list, stayed: bool) -> bool:
         """This phone on the way out, against the others of the rig now. True: apart from one."""
