@@ -2,7 +2,7 @@
 list's words, "Drives no rig yet", no rig ticks on a qualification, and a person's recent duty checks (#1680). Headless
 Chromium against a real WebServer and CAD, the newer hub's answers put into its own here (skipped where Playwright isn't
 installed, as on CI). Invented data."""
-import json
+import time
 
 import pytest
 
@@ -147,4 +147,71 @@ def test_a_qualification_has_no_rig_ticks(on, browser, width):  # noqa: F811
     assert pg.get_by_label("ECC: counts as a driver").is_checked() and posted == []
     shot(pg, f"quals-{width}", "#s-users")
     fits(pg)
+    done(pg)
+
+
+def check(ago, **kw):
+    now = time.time()
+    return {"made_at": now - ago, "received_at": now - ago + 5, "woke": "circle", "found": "firehouse", "house": "example-1",
+            "place": "Example Firehouse 1", "told": "taken", "answer": None, "missing": [], "event": None,
+            "app": "1.0 (7)", **kw}
+
+
+CHECKS = [check(60, woke="opened", found="area", house=None, place=None),
+          check(3600, woke="opened", found="unknown", house=None, place=None, told="not_sent", event="paused",
+                missing=["always", "precise"]),
+          check(7200, woke="refresh", found="outside", house=None, place=None, told="failed", answer="offline"),
+          check(9000)]
+
+
+def checks_route(pg, asked, status=200, checks=CHECKS):
+    def answer(route):
+        asked.append(route.request.url)
+        route.fulfill(status=status, json={"person": "1", "checks": checks} if status == 200 else {"error": "not found"})
+    pg.route(lambda url: "/api/cad/area/checks" in url, answer)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_recent_checks_are_asked_for_only_when_opened(on, browser, width):  # noqa: F811
+    me, asked = jordan(on), []
+    pg = open_page(browser, on, f"/cad#settings/app/users/{me}", PLATFORM, [], width=width)
+    checks_route(pg, asked)
+    card = pg.locator("#s-recent")
+    card.wait_for()
+    pg.wait_for_timeout(500)
+    assert asked == [] and card.get_attribute("open") is None
+    card.locator("summary").click()
+    card.locator("tbody tr").first.wait_for()
+    assert asked[0].endswith(f"/api/cad/area/checks?person={me}") and card.locator("tbody tr").count() == 4
+    top = card.locator(".s-pause").inner_text()
+    assert top.startswith("Paused ") and "Location not set to Always, Precise Location off" in top
+    assert "on again" not in top
+    text = card.locator("tbody").inner_text()
+    for want in ("Example Firehouse 1", "In the area", "Outside", "Background refresh", "Failed: offline", "Not sent"):
+        assert want in text, want
+    pg.evaluate("sRender(true, true)")                             # a redraw: still open, not asked again
+    pg.locator("#s-recent tbody tr").first.wait_for()
+    assert len(asked) == 1
+    shot(pg, f"checks-{width}", "#s-recent")
+    fits(pg)
+    assert pg.evaluate("[...document.querySelectorAll('.s-recent-scroll')].every((n) => n.scrollWidth <= n.clientWidth)")
+    done(pg)
+
+
+def test_recent_checks_are_gone_where_the_hub_has_none(on, browser):  # noqa: F811
+    asked = []
+    pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", PLATFORM, [])
+    checks_route(pg, asked, status=404)
+    pg.locator("#s-recent summary").click()
+    pg.wait_for_function("!document.querySelector('#s-recent')")
+    pg.evaluate("sRender(true, true)")
+    assert pg.locator("#s-recent").count() == 0 and len(asked) == 1
+    done(pg)
+
+
+def test_recent_checks_are_for_app_admins(on, browser):  # noqa: F811
+    pg = open_page(browser, on, f"/cad#settings/app/users/{jordan(on)}", {**PLATFORM, "may": "dispatcher",
+                   "role": "dispatcher"}, [])
+    pg.locator(".s-person-page").wait_for()
+    assert pg.locator("#s-recent").count() == 0
     done(pg)

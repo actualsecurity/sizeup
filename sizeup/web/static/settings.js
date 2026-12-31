@@ -2754,6 +2754,7 @@ function sUsers(panel) {
 }
 
 function sPeopleList(panel) {
+  S.checks = null;                                  // (another visit to a person's page starts closed)
   const ops = S.data.operators;
   const added = ops.filter(sFresh).length;
   const ol = el("ol", "s-rows users");
@@ -2897,7 +2898,7 @@ function sPersonPage(panel, o) {
   act.id = "s-person-act";
   act.hidden = true;
   page.append(...[sCard(sCardHead("Person", ""), person), sCard(sCardHead("Access", ""), access), sRigCard(o, who, change, keyed),
-    phones, act].filter(Boolean));
+    phones, sChecksCard(o), act].filter(Boolean));
   panel.replaceChildren(back, ...head, page);
 }
 
@@ -3247,6 +3248,89 @@ function sPersonActivityRender() {
   ol.append(...got.rows.map((r) => sActRow(r, false)));
   if (!got.rows.length) ol.append(el("li", "empty", "None"));
   sPut(card, ...[sCardHead("Activity", "", all), seen, ol].filter(Boolean));
+}
+
+// Recent checks (#1680): what a person's phone's automatic duty checks found, 7 days. App admins only, closed until
+// opened, and asked for only then (each read is in the reader's activity). A hub without the route: no card.
+function sChecksCard(o) {
+  if (!canDo("app") || !o.email || S.noChecks) return null;
+  if (S.checks && S.checks.id !== o.id) S.checks = null;
+  const card = el("details", "card s-card s-fold s-recent"), sum = el("summary"), body = el("div", "s-recent-body");
+  card.id = "s-recent";
+  sum.title = "What their phone's automatic duty checks found, kept 7 days";
+  sum.append(el("h2", "", "Recent checks"));
+  card.append(sum, body);
+  card.open = !!S.checks;                            // (a redraw keeps it open, with what it has)
+  card.addEventListener("toggle", () => {
+    if (!card.isConnected) return;
+    if (card.open && !S.checks) sLoadChecks(o.id);
+    else if (!card.open) { S.checks = null; body.replaceChildren(); }
+  });
+  if (S.checks) sChecksFill(body, S.checks);
+  return card;
+}
+
+async function sLoadChecks(id) {
+  const got = S.checks = { id };
+  const draw = () => {
+    const body = S.checks === got && document.querySelector("#s-recent .s-recent-body");
+    if (body) sChecksFill(body, got);
+  };
+  draw();
+  try {
+    const r = await fetch(`/api/cad/area/checks?person=${id}`, { cache: "no-store" });
+    if (r.status === 404) {
+      S.noChecks = true;
+      S.checks = null;
+      const card = $("#s-recent");
+      if (card) card.remove();
+      return;
+    }
+    if (!r.ok) throw new Error(String(r.status));
+    got.list = (await r.json()).checks;
+  } catch (e) {
+    got.failed = true;
+  }
+  draw();
+}
+
+function sChecksFill(body, got) {
+  const R = PeopleRules, list = got.list;
+  if (!list || !list.length) {
+    body.replaceChildren(el("p", "dim", got.failed ? "Not loaded" : list ? "None in 7 days" : "Loading"));
+    return;
+  }
+  const last = R.lastPause(list), top = el("p", "s-pause");
+  if (last) {
+    const why = R.missingWords(last.paused);
+    top.append(el("strong", last.resumed ? "" : "s-paused", `Paused ${fmtTime(last.paused.made_at)}`),
+      why ? ` · ${why}` : "", last.resumed ? ` · on again ${fmtTime(last.resumed.made_at)}` : "");
+  } else top.textContent = "No pause";
+  const table = el("table"), head = el("tr"), rows = el("tbody");
+  head.append(...["When", "Found", "Woke by", "Hub", "Missing"].map((t) => el("th", "", t)));
+  table.append(el("thead"), rows);
+  table.tHead.append(head);
+  for (const c of list) {
+    const tr = el("tr");
+    const cell = (cls, label, text) => {
+      const td = el("td", cls, text);
+      td.dataset.l = label;
+      tr.append(td);
+      return td;
+    };
+    cell("s-c-when", "", fmtTime(c.made_at)).title = [`Received ${fmtTime(c.received_at)}`, c.app && `app ${c.app}`]
+      .filter(Boolean).join(" · ");
+    cell("s-c-found", "", R.foundWords(c));
+    cell("s-c-woke", "Woke by", R.word("woke", c.woke));
+    cell("s-c-told", "Hub", R.toldWords(c));
+    cell("s-c-missing", "", [c.event === "paused" ? "Paused" : c.event === "resumed" ? "On again" : "", R.missingWords(c)]
+      .filter(Boolean).join(": "));
+    rows.append(tr);
+  }
+  const scroll = el("div", "s-recent-scroll");
+  scroll.tabIndex = 0;
+  scroll.append(table);
+  body.replaceChildren(top, scroll);
 }
 
 function sActRow(r, who) {

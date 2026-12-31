@@ -17,7 +17,29 @@ const PeopleRules = (() => {
     return quals.some((q) => q.driver && (held || []).includes(q.id)) && !(listed || []).some((u) => units.includes(u));
   }
 
-  return { noDriver, drivesNone };
+  // What a phone's duty check found (#1680, GET /api/cad/area/checks) in the phone's own setting names. A value this
+  // page doesn't know is shown as it came.
+  const WORDS = {
+    missing: { always: "Location not set to Always", precise: "Precise Location off", off: "Location off",
+               refresh: "Background App Refresh off", low_power: "Low Power Mode on" },
+    woke: { circle: "Firehouse circle", record: "Visit record", moved: "Moved", alert: "Alert",
+            refresh: "Background refresh", opened: "App opened" },
+    found: { area: "In the area", outside: "Outside", unknown: "Not known" },
+    told: { taken: "Sent", unchanged: "No change", failed: "Failed", refused: "Refused", not_sent: "Not sent" },
+  };
+  const word = (kind, v) => WORDS[kind][v] || String(v).replace(/_/g, " ");
+  const missingWords = (c) => (c.missing || []).map((m) => word("missing", m)).join(", ");
+  const foundWords = (c) => (c.found === "firehouse" ? c.place || c.house || "Firehouse" : word("found", c.found));
+  const toldWords = (c) => word("told", c.told) + (c.answer ? `: ${c.answer.replace(/_/g, " ")}` : "");
+  // checks, newest first -> {paused: the last check that paused automatic duty, resumed: the first after it that put it
+  // on again, or null}, or null where none paused
+  function lastPause(checks) {
+    const i = checks.findIndex((c) => c.event === "paused");
+    if (i < 0) return null;
+    return { paused: checks[i], resumed: checks.slice(0, i).reverse().find((c) => c.event === "resumed") || null };
+  }
+
+  return { noDriver, drivesNone, word, missingWords, foundWords, toldWords, lastPause };
 })();
 if (typeof window !== "undefined") window.PeopleRules = PeopleRules;
 if (typeof module !== "undefined") module.exports = PeopleRules;

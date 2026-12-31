@@ -40,3 +40,18 @@ def test_a_driving_qualification_and_no_rig_ticked():
     out = rules(f"""console.log(JSON.stringify({json.dumps(cases)}.map(([held, listed]) =>
       R.drivesNone({json.dumps(quals)}, held, listed, ["E91"]))))""")
     assert out == [True, True, False, True, False, False, False]       # (E99: not one that can be given)
+
+
+def test_the_checks_in_words_and_the_last_pause():
+    def c(n, event=None, **kw):
+        return {"made_at": n, "event": event, "missing": [], **kw}
+    lists = [[c(4), c(3, "resumed"), c(2, "paused", missing=["always", "precise"]), c(1, "paused")],
+             [c(2, "paused", missing=["refresh"]), c(1, "resumed")], [c(1)], []]
+    out = rules(f"""console.log(JSON.stringify({json.dumps(lists)}.map((l) => {{ const p = R.lastPause(l);
+      return p && [p.paused.made_at, R.missingWords(p.paused), p.resumed && p.resumed.made_at]; }})))""")
+    assert out == [[2, "Location not set to Always, Precise Location off", 3], [2, "Background App Refresh off", None],
+                   None, None]
+    out = rules("""console.log(JSON.stringify([R.foundWords({found: "firehouse", place: null, house: "st9"}),
+      R.foundWords({found: "outside"}), R.toldWords({told: "refused", answer: "area_off"}), R.toldWords({told: "taken"}),
+      R.word("woke", "something_new")]))""")
+    assert out == ["st9", "Outside", "Refused: area off", "Sent", "something new"]
