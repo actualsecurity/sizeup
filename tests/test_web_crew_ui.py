@@ -94,3 +94,21 @@ def test_without_drivers_lists_a_rig_is_still_tied(on, browser):  # noqa: F811
     pg.get_by_label("Rig", exact=True).wait_for()
     assert "E91" in pg.get_by_label("Rig", exact=True).locator("option").all_inner_texts()
     done(pg)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_the_drivers_lists_words(on, browser, width):  # noqa: F811
+    units(on)
+    me = jordan(on)
+    pg = open_page(browser, on, f"/cad#settings/app/users/{me}", PLATFORM, [], width=width)
+    legend = pg.locator(".s-drives legend")
+    assert legend.inner_text() == "Rigs this user is on the drivers list for"          # a hub from before: as it was
+    newer(pg, {}, [])
+    pg.wait_for_function("document.querySelector('.s-drives legend').textContent === 'Drives · other rigs as crew'")
+    assert "Other rigs" in legend.get_attribute("title")
+    pg.locator(".s-drives").get_by_label("E91", exact=True).check()
+    pg.wait_for_function(f"(S.data.driver_lists.lists[{me}] || []).includes('E91')")
+    pg.wait_for_timeout(500)
+    shot(pg, f"drives-{width}", ".s-person-page > :nth-child(2)")
+    fits(pg)
+    done(pg)

@@ -3025,10 +3025,14 @@ function sCompanyRigs(p, co, send) {
 // offered now (retired, say) stays, marked, until unticked.
 function sDriverList(o, who, change, keyed) {
   const d = S.data.driver_lists, listed = () => S.data.driver_lists.lists[o.id] || [];
-  const mine = listed(), set = el("fieldset", "s-quals s-drives");
-  const legend = el("legend", "", "Rigs this user is on the drivers list for"
-    + (mine.length && !mine.some((u) => d.units.includes(u)) ? " · nothing to offer" : ""));
-  legend.title = "Select each one. \"To the station\" in the app offers only these; with none selected, all of them.";
+  const mine = listed(), set = el("fieldset", "s-quals s-drives"), alone = !!sCars();     // (#1678: the list alone drives)
+  const none = mine.length && !mine.some((u) => d.units.includes(u));
+  const legend = el("legend", "", alone ? `Drives · other rigs as crew${none ? " · none offered" : ""}`
+    : `Rigs this user is on the drivers list for${none ? " · nothing to offer" : ""}`);
+  legend.title = alone
+    ? "Only the ticked rigs make them a driver, and the app offers these first. The rest are under \"Other rigs\": on one "
+      + "of those they are crew."
+    : "Select each one. \"To the station\" in the app offers only these; with none selected, all of them.";
   set.append(legend);
   for (const unit of [...d.units, ...mine.filter((u) => !d.units.includes(u))]) {
     const [label, box] = sCheck(d.units.includes(unit) ? unit : `${unit} (not offered)`, mine.includes(unit));
