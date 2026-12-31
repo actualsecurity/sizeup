@@ -1323,6 +1323,12 @@ class Store:
             f"AND NOT {assumed('a')} AND NOT ({app_only('a')} AND a.cleared_at - a.assigned_at <= ?) "
             "ORDER BY a.cleared_at, a.id", (*later, since, app_taken))
 
+    def runs_of(self, units: list[str], after: float) -> list[dict]:
+        """{unit, assigned_at, cleared_at} of every call these units (by code) are on, or came off after `after`."""
+        return self.q("SELECT u.name AS unit, a.assigned_at, a.cleared_at FROM units u JOIN assignments a ON "
+                      f"a.unit_id = u.id WHERE u.name IN ({','.join('?' * len(units))}) AND "
+                      "(a.cleared_at IS NULL OR a.cleared_at > ?)", (*units, after))
+
     def manning_history(self, since: float) -> list[dict]:
         """The newest status changes of every unit that cleared a call since then, oldest first; not those of the
         full department rule taking a rig off (no report of the unit's)."""

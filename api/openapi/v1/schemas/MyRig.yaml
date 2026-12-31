@@ -22,7 +22,14 @@ properties:
       Not required: why. on_call | returning (share true); in_quarters | not_on_call | not_tied | off | not_in_rig
       (false). Which phone is chosen is this_phone's to say. A client goes by `share` and reads an unknown reason as none.
       With `rig_follow` also, after "Responding with the rig", too_far and no_place (false).
-      With response_location also: standby (true), no_firehouse | getting_other | too_long (false).
+      With response_location also: standby (true), no_firehouse | getting_other | too_long (false). With `rig_follow`, after
+      "Responding with the rig", not_at_station (false): the rig was moved, and this phone, never seen at its firehouse
+      for the call, is not its.
+  waits:
+    type: string
+    description: >
+      Only after "Responding with the rig" (`rig_follow`), and only while the rig's radio is all that is missing for
+      it to move the rig: "radio". Left out otherwise. Read an unknown value as none.
   by:
     type: string
     enum: [tie, choice]

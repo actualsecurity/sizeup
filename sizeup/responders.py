@@ -113,6 +113,12 @@ SCHEMA = (
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
     "PRIMARY KEY (person, unit, incident))",
+    # "Responding with the rig" whose phone's first place was near, waiting for the rig's radio (#1656)
+    "CREATE TABLE IF NOT EXISTS responder_follow_pair (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
+    "tap REAL NOT NULL, done INTEGER NOT NULL DEFAULT 0, apart INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (person, device))",
+    # when a phone was last at a rig's own firehouse (follow.py sighted()): ids and a time alone, no place
+    "CREATE TABLE IF NOT EXISTS responder_follow_there (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
+    "at REAL NOT NULL, PRIMARY KEY (person, device, unit))",
     # a tied person on the way in their own car (follow.py): seen at the firehouse, or over; ids and times alone
     "CREATE TABLE IF NOT EXISTS responder_follow_own (person TEXT NOT NULL, device TEXT NOT NULL, doc TEXT NOT NULL, "
     "PRIMARY KEY (person, device))",
