@@ -3,7 +3,7 @@ feature, and "Responding with the rig" does too (#1401, section 6.2), behind `ri
 writes to the board, and only with location allowed on the phone that answered:
 
     to the scene, with a rig      `rig_follow`, anyone who may be asked about a rig: that rig, Responding once their
-                                  phone is in it (put(), and the turns after)
+                                  phone is near and the rig's radio has been heard (#1656; follow.py's heard())
     to the scene                  `chief_cars`, a person tied to a unit of the chief officer kind: their car, Responding
     to the station, with a rig    that rig, Dispatched once their phone is at the firehouse (follow.py's marks), and
                                   Responding only on their own word that they are in it and out
@@ -28,6 +28,7 @@ from collections.abc import Callable
 
 from sizeup import responders as R
 from sizeup.cad import rigs as rig
+from sizeup.cad.automode import _hm
 from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.store import APP, CadError, OosLocked, app_only, assumed
 from sizeup.fence import FencedWrite
@@ -302,6 +303,8 @@ class ChiefCars:
             want = self._wants(eff["body"], self._tie(person, ties)["unit"]) if eff is not None else None
             cards, gone = self._family(card), False
             marks = ",".join("?" * len(cards))
+            if want is not None:
+                self._unpair(person, want, cards, ties)
             for r in self.store.q(
                     "SELECT p.assignment_id AS aid, p.person, p.added_at, a.incident_id AS iid, a.unit_id AS uid FROM "
                     "app_units p CROSS JOIN assignments a ON a.id = p.assignment_id WHERE p.confirmed_at IS NULL AND "
@@ -314,6 +317,28 @@ class ChiefCars:
                 rec = self._record(eff, person)
                 if gone or rec is None or rec["state"] == "waiting" or rec["why"] == "no_location":
                     self._keep(eff, person, card, want, "off")
+
+    def _unpair(self, person: str, uid: int, cards: set[int], ties: dict) -> None:
+        """"Not in the rig" after the pair (#1656): what the pair confirmed is the app's word again, so that it comes
+        off with the rest. Not once its en route stands (not_in_step left it), the county lists it, or another person's
+        answer asks for it."""
+        marks = ",".join("?" * len(cards))
+        for (aid,) in self.responders._rows(f"SELECT aid FROM responder_units WHERE why = 'pair' AND unit = ? AND card "
+                                            f"IN ({marks}) AND aid IS NOT NULL", (uid, *cards)):
+            a = self.store.one("SELECT a.incident_id AS iid, u.name FROM assignments a JOIN units u ON u.id = a.unit_id "
+                               "WHERE a.id = ? AND a.cleared_at IS NULL AND a.enroute_at IS NULL AND a.onscene_at IS "
+                               "NULL", (aid,))
+            if a is None or self._held(a["iid"], person, uid, ties) or self._listed(a["iid"], a["name"]):
+                continue
+            with self.store.tx() as db:
+                db.execute("UPDATE app_units SET confirmed_at = NULL WHERE assignment_id = ?", (aid,))
+
+    def _listed(self, iid: int, name: str) -> bool:
+        """Does a report of the county's have this unit on the call?"""
+        rows = [*self.store.q("SELECT seen FROM auto_incidents WHERE incident_id = ?", (iid,)),
+                *self.store.q("SELECT seen FROM auto_runs WHERE incident_id = ?", (iid,))]
+        return any(str(n).casefold() == name.casefold()
+                   for r in rows for n in json.loads(r["seen"] or "{}").get("units") or [])
 
     def _took(self, r: dict) -> Callable[[], None]:
         """Written down as the app's own take-off; the returned call takes that back, for one that didn't happen."""
@@ -457,6 +482,8 @@ class ChiefCars:
             return
         car = want == tie["unit"]
         scene = not car and eff["body"].get("to") == "scene"      # "Responding with the rig"
+        # their own tap moves the rig only with its radio (#1656); an answer the hub wrote for one already in it: not a tap
+        pair = scene and not eff["body"].get("by_hub")
         rec = self._record(eff, person)
         card = int(eff["thing"][5:])
         if rec is not None:
@@ -469,7 +496,7 @@ class ChiefCars:
         if rec is not None and rec["state"] == "waiting":
             # stopped between the two databases: the write was made, what became of it was not kept
             aid = self._marked(person, eff, want, self._family(card))
-            if aid is not None:
+            if aid is not None and not pair:
                 return self._keep(eff, person, card, want, "on", aid=aid)
 
         def not_put(why: str) -> None:
@@ -477,7 +504,9 @@ class ChiefCars:
 
         now = self.cad.clock()
         late = eff["received_at"] - eff["acted_at"] > FRESH_S \
-            or (car or scene) and now - eff["acted_at"] > FRESH_S
+            or (car or scene) and now - eff["acted_at"] > FRESH_S \
+            and not (pair and (rec is not None and rec["state"] == "waiting"     # (the radio may be minutes later)
+                               or self.follow.waiting((person, eff["device"]), want, eff["acted_at"])))
         if late:
             if self._on(want, self._family(card)):         # it is on the call: never said to be too late
                 return self._keep(eff, person, card, want, "on", rs=0 if rec else 1)
@@ -494,6 +523,19 @@ class ChiefCars:
         if unit is None or not car and want not in ours:
             return not_put("failed")                       # a placeholder, another department's, off the board
         there = self._on(want, self._family(iid)) if scene else None
+        if there is not None and pair:
+            where = self.follow.in_rig(person, eff["device"], want) if self.cad.rigs.enabled() else "no"
+            if where == "no" and not self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND "
+                                                    f"{assumed('a')}", (there["id"],)):
+                return self._keep(eff, person, card, want, "on", rs=1)     # (assumed: a yes may still come)
+            if self.follow.moved_on(there["incident_id"], want, eff["acted_at"]):
+                return self._keep(eff, person, card, want, "on", rs=1)     # (the tap is dead: the rig has moved on)
+            heard = None
+            if where in ("in", "apart"):
+                heard = self.follow.heard(there["incident_id"], unit["name"], eff["acted_at"])
+            if heard is None:
+                return self._keep(eff, person, card, want, "waiting")
+            return self._pair(person, eff, card, there["id"], want, heard, put=False)
         if there is not None:                                    # already there: the board's word stands
             # (one only the full department rule put on: their word, once their phone is in it, makes it firm)
             if self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND {assumed('a')}", (there["id"],)) \
@@ -515,13 +557,20 @@ class ChiefCars:
             return self._keep(eff, person, card, want, "on", rs=1)
         if not self.cad.rigs.enabled() or not scene and not self.allowed(tie["email"], eff["device"]):
             return not_put("no_location")
+        oos = self.store.lists.role(unit["status"]) == "oos"
+        heard = None
         if scene:
+            if pair and oos:
+                return not_put("out_of_service")
+            if pair and self.follow.moved_on(iid, want, eff["acted_at"]):
+                return not_put("busy")                             # (on another call since the tap: it is dead)
             where = self.follow.in_rig(person, eff["device"], want)
             if where == "no":
                 return not_put("no_location")
-            if where == "wait":
+            if pair and where in ("in", "apart"):
+                heard = self.follow.heard(iid, unit["name"], eff["acted_at"])
+            if where == "wait" or pair and heard is None:
                 return self._keep(eff, person, card, want, "waiting")
-        oos = self.store.lists.role(unit["status"]) == "oos"
         if not car and not scene and not oos:
             st = self.follow._stand(person, eff["device"])
             if st is None or st.unit["id"] != want or st.incident not in self._family(card):
@@ -530,16 +579,17 @@ class ChiefCars:
             if not st.share or st.mark is None or "seen" not in st.mark:
                 return self._keep(eff, person, card, want, "waiting")
         moving = self._movable(person, want, self._family(iid), self._ties(), eff["received_at"]) if scene else []
-        self._write(person, eff, card, iid, unit, car, scene, moving)
+        self._write(person, eff, card, iid, unit, car, scene, moving, heard)
 
     def _seq(self, eff: dict) -> int:
         return self.responders._rows("SELECT seq FROM responder_changes WHERE id = ?", (eff["id"],))[0][0]
 
     def _write(self, person: str, eff: dict, card: int, iid: int, unit: dict, car: bool, scene: bool,
-               moving: list[dict]) -> None:
+               moving: list[dict], heard: float | None = None) -> None:
         name = self._name(person)
         lists = self.store.lists
-        status = lists.status_for("enroute" if car or scene else "dispatched")
+        # (with the radio's moment it is put on Dispatched and then said Responding as heard, _pair)
+        status = lists.status_for("enroute" if car or scene and heard is None else "dispatched")
         app = {"person": person, "seq": self._seq(eff), "why": f"app answer, {name}", "ours": self._ours(),
                "moving": [r["aid"] for r in moving]}
         self._keep(eff, person, card, unit["id"], "waiting")
@@ -567,6 +617,8 @@ class ChiefCars:
                 self.cad.auto.recheck_close([r["iid"]])
                 self.cad.radiolog.units_soon(r["iid"])
         said = app.get("said")
+        if said == "on" and heard is not None:
+            return                                             # (put there meanwhile: the next look pairs it)
         if said == "busy":
             where = f"still on {app['number']}" if app["number"] else "on location, on no call"
             self.store.note(iid, f"{name} answered in the app; {unit['name']} {where}: not moved",
@@ -576,7 +628,51 @@ class ChiefCars:
         if said == "on" and car:
             self._forward(iid, unit["id"], name)
         aid = app.get("aid") or self._marked(person, eff, unit["id"], self._family(iid))
+        if heard is not None and aid is not None:
+            return self._pair(person, eff, card, aid, unit["id"], heard, put=True)
         self._keep(eff, person, card, unit["id"], "on", aid=aid, rs=int(scene))
+
+    def _pair(self, person: str, eff: dict, card: int, aid: int, uid: int, heard: float, put: bool) -> None:
+        """Their tap and the rig's radio (#1656): the unit is on the call, confirmed, and Responding from the
+        transmission, never from before it was put there (put: by this, so from when the call came in). One already
+        en route or Responding keeps its time and its status."""
+        a = self.store.one("SELECT incident_id AS iid, assigned_at FROM assignments WHERE id = ?", (aid,))
+        marked = self.store.one(f"SELECT 1 AS x FROM assignments a WHERE a.id = ? AND ({app_only('a')} OR "
+                                f"{assumed('a')})", (aid,))
+        mine = put or marked is not None                 # ("Not in the rig" puts it back as it was)
+        if not put:
+            self.store.app_firm(aid, person, self._seq(eff))
+        floor = min(self.store.incident(c)["created_at"] for c in self._family(a["iid"])) if put else a["assigned_at"]
+        self._say_heard(a["iid"], uid, person, max(heard, floor))
+        self.store.full_firm(a["iid"], uid)
+        self.cad.radiolog.units_soon(a["iid"])
+        self._keep(eff, person, card, uid, "on", "pair" if mine else "", aid=aid, rs=1)
+
+    def _say_heard(self, iid: int, uid: int, person: str, at: float) -> None:
+        """Forward only, as the radio's own word, and kept as #1482's step (`rig`), which one click or "Not in the
+        rig" undoes. Never again once a person undid it."""
+        auto, lists = self.cad.auto, self.store.lists
+        status = lists.status_for("enroute")
+        with auto._lock:
+            u, a = self.store.unit(uid), self._on(uid, {iid})
+            if a is None or a["enroute_at"] is not None or a["onscene_at"] is not None \
+                    or not (lists.role(u["status"]) in ("dispatched", "free") or u["status"] in R.WAITING) \
+                    or self.store.one("SELECT 1 AS x FROM auto_steps WHERE incident_id = ? AND source = 'rig' AND ref "
+                                      "LIKE ? AND undone_at IS NOT NULL AND undone_by NOT LIKE '%· app'",
+                                      (iid, f"{a['id']}:%")):
+                return
+            try:
+                self.store.set_unit_status(uid, status, "App and radio · auto", why=f"App and radio {_hm(at)}",
+                                           by="rig", cause=oos_cause("rig", f"App and radio {_hm(at)}", "enroute",
+                                                                     incident_id=iid))
+            except (OosLocked, CadError) as e:
+                return self.log(f"chief cars: {type(e).__name__}")
+            with self.store.tx() as db:
+                db.execute("UPDATE assignments SET enroute_at = ? WHERE id = ?", (at, a["id"]))
+                self.store.dispatch_not_after_status(db, a["id"])
+            auto._step(iid, "status", "rig", f"{u['name']} {lists.status_phrase(status, u['name'], u['board'])}", at,
+                       unit=u, prev=u["status"], status=status, col="enroute_at", ref=f"{a['id']}:{person}",
+                       event_kind="status")
 
     def _left_dispatched(self, a: dict, uid: int) -> bool:
         """Is this assignment the app's own Dispatched, with nothing but the app having given the unit a status since?"""
@@ -677,6 +773,8 @@ class ChiefCars:
         # a card nobody has accepted yet takes no unit, but its call isn't over: that is never said of a live one
         over = "call_over" if call is None or call["status"] not in (*OPEN, "queued") else ""
         if rec is not None:
+            if rec["state"] == "waiting" and self._on(want, cards):     # on the call already, the radio not yet heard
+                return out(want, "on")
             if rec["state"] == "not_put":
                 return out(want, "not_put", over if rec["why"] == "call_over" else rec["why"])
             if rec["state"] == "on" and not self._on(want, cards):

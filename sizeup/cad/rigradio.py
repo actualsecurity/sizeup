@@ -46,6 +46,21 @@ class KeyUps:
                 got = self._kept[key] = (now, made, rows)
         return got[1], got[2]
 
+    def for_tap(self, made: float, unit: str, tapped: float) -> float | None:
+        """For "Responding with the rig" (#1656): the unit's latest transmission from when the call was made up to the
+        tap, else its first after it; the same kind of transmission as at a departure. None: none yet."""
+        now = self.cad.clock()
+        with self._lock:
+            got = self._kept.get(("tap", made))
+            if got is None or not 0 <= now - got[0] < KEEP_S:
+                sql, args = self.sql()
+                rows = [(r["start"], u.strip()) for r in self.cad.store.q(sql, (made, now + MARGIN_S, *args))
+                        for u in r["rig"].split(",")]
+                self._kept = {k: v for k, v in self._kept.items() if now - v[0] < KEEP_S}
+                got = self._kept[("tap", made)] = (now, made, rows)
+        starts = [start for start, u in got[2] if u == unit]
+        return max((s for s in starts if s <= tapped), default=None) or min(starts, default=None)
+
     def at_departure(self, iid: int, assigned: float, unit: str, left: float,
                      near_at: float | None = None) -> tuple[float | None, float | None]:
         """(seconds from the departure, the first fix away, to the unit's transmission at about that moment, or None;

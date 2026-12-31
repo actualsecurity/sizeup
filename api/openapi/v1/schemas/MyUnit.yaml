@@ -12,7 +12,8 @@ properties:
     type: string
     enum: [waiting, "on", not_put, "off"]
     description: >
-      waiting: not put on yet (still being written, or a picked rig until the person's phone is at the firehouse). on: it
+      waiting: not put on yet (still being written; a picked rig "to the station" until the person's phone is at the
+      firehouse; "Responding with the rig" until the phone's first place is near and the rig's radio is heard). on: it
       is on the call, by this answer or already. not_put: it won't be, see `why`. off: the app put it on and took it off
       again after a changed answer. Read an unknown value as not_put.
   why:
