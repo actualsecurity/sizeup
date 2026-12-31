@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+from itertools import islice
 from typing import Iterable
 
 from sizeup.cad.alarms import GAP, KEYWORDS, find, phrase_items, tokens
@@ -82,10 +83,11 @@ def _apart(items: list[str], sep: str, keywords: Iterable[str]) -> list[str]:
     return items
 
 
-def clean_list(items: Iterable[str], keywords: Iterable[str] = ()) -> list[str]:
-    """items in order, without the alarming ones."""
+def clean_list(items: Iterable[str], keywords: Iterable[str] = (), cap: int | None = None) -> list[str]:
+    """items in order, without the alarming ones: the first cap of them (the rest is not looked at: a list of thousands,
+    for every clip)."""
     kws = tuple(str(k) for k in keywords or ())
-    return [x for x in items if not alarming(str(x), kws)]
+    return list(islice((x for x in items if not alarming(str(x), kws)), cap))
 
 
 def clean_context(items: Iterable[str], keywords: Iterable[str] = ()) -> list[str]:

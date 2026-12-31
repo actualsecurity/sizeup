@@ -100,10 +100,14 @@ def test_a_context_list_holds_none_from_any_of_its_sources():
     assert job.extra["ctx_names"] == ["Engine 60", "HQ"] and job.extra["list_vocab_v"]
 
 
-def test_two_terms_alone_are_a_read_back_two_names_a_call_up():
-    ctx, names = ["Engine 60", "HQ", "Main Street", "working fire"], ["Engine 60", "HQ"]
-    assert sttmodels.context_echo("Main Street, working fire.", ctx, 2.0, names)
-    assert not sttmodels.context_echo("HQ, Engine 60.", ctx, 2.0, names)
-    assert not sttmodels.context_echo("Engine 60, Main Street.", ctx, 2.0, names)
-    assert not sttmodels.context_echo("Main Street.", ctx, 2.0, names)
-    assert not sttmodels.context_echo("Main Street, working fire.", ctx, 2.0)          # (names not known: as before)
+def test_real_traffic_made_of_two_terms_is_kept():
+    ctx = ["Engine 60", "shots fired", "Main Street"]
+    assert not sttmodels.context_echo("Shots fired, shots fired.", ctx, 2.0)
+    assert not sttmodels.context_echo("Shots fired, Main Street.", ctx, 2.0)
+
+
+def test_a_long_list_is_looked_at_only_until_there_are_enough(monkeypatch):
+    seen, real = [], aw.alarming
+    monkeypatch.setattr(aw, "alarming", lambda x, k=(): seen.append(x) or real(x, k))
+    got = aw.clean_list(["mayday", *(f"Street {i}" for i in range(5000))], cap=12)
+    assert got == [f"Street {i}" for i in range(12)] and len(seen) == 13

@@ -2890,7 +2890,7 @@ class HubApp(SecondReading, App):
             ts = self._terms_for_item(item)
             kws = stt_alarmwords.of_app(self)          # (#1693: nothing that raises an alarm, from any of the four)
             names, calls, planes = (stt_alarmwords.clean_list(x, kws) for x in (names, calls, planes))
-            terms = stt_alarmwords.clean_list(stt_terms.prompt_terms(ts.terms), kws)[:sttmodels.CONTEXT_MAX] \
+            terms = stt_alarmwords.clean_list(stt_terms.prompt_terms(ts.terms), kws, sttmodels.CONTEXT_MAX) \
                 if ts is not None and ts.terms else []
             job.context = stt_alarmwords.clean_context(sttmodels.context_list(names, calls, planes, terms), kws)
             # (#869: what of the context names a unit or an aircraft: a ref among them never scores for a model)
@@ -3366,8 +3366,7 @@ class HubApp(SecondReading, App):
         # the context it was decoded with (the worker says which form; an older worker's: the prompt it was sent)
         ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
         prompt_v, prompt_n = sttmodels.context_version(ctx, job.prompt, job.context)
-        echo = ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds,        # (its list read back)
-                                                         job.extra.get("ctx_names"))
+        echo = ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds)   # (its context list read back)
         # a model stuck on a phrase (sizeup/stt_quality.py's loop): discarded, the next engine takes it (never a page or
         # an urgent clip: its words, whatever they are, go now; a "mayday" said again and again is real)
         if raw and job.cls != URGENT and (echo or stt_quality.assess(raw, job.seconds) == "repeated"):
@@ -3725,8 +3724,7 @@ class HubApp(SecondReading, App):
         ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
         prompt_v, prompt_n = sttmodels.context_version(ctx, job.prompt, job.context)
         if raw and (stt_quality.assess(raw, job.seconds) == "repeated"
-                    or (ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds,
-                                                                  job.extra.get("ctx_names")))):
+                    or (ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds))):
             text, status = "", "loop"
         else:
             sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""
@@ -3974,8 +3972,7 @@ class HubApp(SecondReading, App):
         ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
         prompt_v, prompt_n = sttmodels.context_version(ctx, job.prompt, job.context)
         if raw and (stt_quality.assess(raw, job.seconds) == "repeated"
-                    or (ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds,
-                                                                  job.extra.get("ctx_names")))):
+                    or (ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds))):
             text, status = "", "loop"
         else:
             sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""

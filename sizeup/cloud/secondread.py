@@ -221,7 +221,7 @@ class SecondReading:
         sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""
         text, _ = judge(raw, job.seconds, prompt=sent, vocab_v=(vocab_v or "list") if ctx == "list" and sent
                         else vocab_v if ctx == "prompt" else "")
-        if ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds, job.extra.get("ctx_names")):
+        if ctx == "list" and sttmodels.context_echo(raw, job.context, job.seconds):
             text = ""                                   # (its context list read back)
         self._second_got(job.extra["clip"], text, None, "gpu-worker",
                          sttpool.model_label(str(res.get("model") or ""), job.worker, "gpu"), vocab_v)

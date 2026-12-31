@@ -2091,7 +2091,7 @@ Each channel has its own speech-to-text model on the GPU workers (`sizeup/sttmod
   aircraft can't reach it.
 - **Context read back:** every phrase of the text a context item, and 3 or more of them, or 2 that are too few words
   for a long clip (8 s or more, under 0.3 a second: a 15 s clip "read" as two names). A real call-up of two names ("60 Control, Engine
-  63" in 2 s) is kept (`sttmodels.context_echo`); two that are both only terms of the list, no name among them, are not.
+  63" in 2 s) is kept (`sttmodels.context_echo`).
 - **No alarm words (#1693):** the alarm phrases (the built-in ones always, and Settings' own) and the airband's distress
   words never go in a prompt or a context list, whichever source they come from: `sizeup/stt_alarmwords.py`. A model
   given "Mayday" wrote it over ordinary clips.
