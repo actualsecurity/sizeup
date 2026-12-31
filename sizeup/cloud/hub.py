@@ -127,6 +127,7 @@ from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
 from sizeup.cloud.secondread import SAID, SecondReading
 from sizeup.cloud import sttworkers as sttworkers_mod
+from sizeup.cloud.tapout import API as TAPOUT_API, TapoutApi, TapoutKeys
 from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, WorkerRegistry
 from sizeup.incidents import Traffic
 from sizeup.radio.page import page_from_dict
@@ -944,6 +945,8 @@ class Hub:
     def handle(self, method: str, path: str, query: str, headers, body: Callable[[int], bytes | None] | None):
         if path.startswith(STT_API):                 # a GPU worker (#639): its own token, never a station's; not "seen"
             return self.app.stt_api.handle(method, path, headers, body)
+        if path.startswith(TAPOUT_API):              # Tapout's own key (sizeup/cloud/tapout.py): not a station either
+            return self.app.tapout_api.handle(method, path, headers, body)
         if path == "/api/station/status":            # read only (the deploy check): not "seen", nothing changes
             p = self._principal(headers, read_only=True)
             if not isinstance(p, Principal):
@@ -1637,6 +1640,10 @@ class HubApp(SecondReading, App):
             self.mdb.db.on_refuse = self.audio.db.on_refuse = self.fence.check    # refused: the process stops (#501)
         self.audio.may_delete = self._may_delete_audio
         self.hub = Hub(self, cfg, log)
+        tapout = self.cad.tapout = TapoutKeys(self.mdb, log=log)      # Tapout's post to the hub; Settings > Stations > Tapout
+        self.tapout_api = TapoutApi(tapout, lambda: self.prealert, self._may_write_audio, log)
+        if self.prealert is not None:
+            self.prealert.hub_key, tapout.on_revoke = tapout.active_id, self.prealert.hub_forget
         # the GPU worker pool (#639, sizeup/sttpool.py): AWS-channel clips and the shed clips' catch-up go to a worker
         # first while one is ready, else the way they went before; off with no worker added (Settings > Station > STT
         # workers). Every transcript is kept as written (sizeup/sttruns.py), its latency per channel on Health.
@@ -1707,6 +1714,7 @@ class HubApp(SecondReading, App):
         self.cad.sources.paging_ok = self.hub.connected
         self.cad.sources.trigger = self._sources_poll_now      # a pre-alert here: the station's adapters poll now
         self.health.sources = self.cad.sources.panel
+        self.health.tapout = lambda **kw: self.prealert.health_alert(**kw) if self.prealert is not None else None
         # the intel engine's counters, a line per pack: in scope / considered (sizeup/intel/counters.py); first, a warning
         # row when intel pushes go nowhere (no intel topic of its own, or one refused: notify.Pushes.intel_health); then
         # the Listen links' self-test and cleanup (sizeup/intel/listen.py health()); and last, the local model behind the
@@ -1724,7 +1732,7 @@ class HubApp(SecondReading, App):
         self.health.intel = intel_rows
         # MTA TrainTime or its fallback (#362); Tapout's phone pre-alert (not configured until an admin sets the topic)
         # and each aircraft source with the FAA registry (#542: last good read, failures and back-off on hover)
-        self.health.feeds = lambda: [self.trains.feed_health()] + ([self.prealert.feed_health()] if self.prealert is not None else []) \
+        self.health.feeds = lambda: [self.trains.feed_health()] + ([self.prealert.feed_health(), self.prealert.device_row()] if self.prealert is not None else []) \
             + (self.aircraft.feed_health() if getattr(self, "aircraft", None) is not None else [])
         # the hub's own error spikes (#285, sizeup/errwatch.py): the same status notifier; main() tees the log into it
         from sizeup import errwatch
