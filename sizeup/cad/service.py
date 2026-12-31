@@ -3512,14 +3512,6 @@ class Cad:
             card, was, d, moved = r["card_id"], r["into_id"], json.loads(r["page"]), []
             app = getattr(self, "responders", None)
             named = app.named_rigs(was, r["at"]) if app is not None else set()
-            # first: each phone in a rig notes the assignment it is on. The new one keeps the old assigned_at, so that
-            # is how it is seen to have moved (follow.py)
-            follow = getattr(self, "follow", None)
-            try:
-                if follow is not None:
-                    follow.follow_rigs()
-            except Exception as e:  # noqa: BLE001 - the split is made whatever this does
-                self.log(f"CAD: page split: follow: {type(e).__name__}")
             self.sources.split_join(card, was, iid,
                                     lambda db: moved.extend(self._move_rigs(db, r, d, was, iid, named)))
             if moved:
@@ -3577,10 +3569,9 @@ class Cad:
             db.execute("UPDATE assignments SET cleared_at = ?, enroute_at = NULL, onscene_at = NULL WHERE id = ?",
                        (now, x["id"]))
             if not there:
-                # assigned_at as it was: one run going on ("Not in the rig" said during it still holds, manning.py)
                 new = db.execute("INSERT INTO assignments (incident_id, unit_id, dispatched_at, enroute_at, onscene_at, "
                                  "assigned_at) VALUES (?, ?, ?, ?, ?, ?)",
-                                 (to, uid, x["dispatched_at"], x["enroute_at"], x["onscene_at"], x["assigned_at"])).lastrowid
+                                 (to, uid, x["dispatched_at"], x["enroute_at"], x["onscene_at"], now)).lastrowid
                 self._copy_marks(db, x["id"], new, to)
                 if self.lists.response(x["name"]) != "agency":
                     db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (to,))

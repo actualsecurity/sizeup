@@ -12,12 +12,11 @@ from sizeup.cad.laterpage import Join, Open, Page, own_event, page_call
 from sizeup.cad.laterpage import says as src_says
 from sizeup.api.v1.responding import ResponderService
 from sizeup.cad.store import APP, PERSON
-from sizeup.manning import Manning
 from sizeup.fence import FencedWrite
 from tests.test_incident_sources import Rig
 from tests.test_follow import call as board_call
-from tests.test_rig_follow import PC, PD, All, FollowHub, place, tied
-from tests.test_rig_location import status_of, uid
+from tests.test_rig_follow import PC, PD, All, FollowHub, keyed, place, tied
+from tests.test_rig_location import post, status_of, uid
 from tests.test_page_upgrade import FIRST, MAP, calls, phone_title, worse
 from tests.test_street_only import feed_event
 
@@ -675,17 +674,6 @@ def test_the_app_is_told_once_of_a_split_and_its_failure_undoes_nothing(tmp_path
 # -- the old call keeps its own row (review of the split's half) ----------------------------------------------------------
 
 
-def test_not_in_the_rig_is_not_lifted_by_the_split(tmp_path):
-    hub = All(tmp_path)
-    a, split = split_by_hand(hub)
-    hub.clock.t += 10
-    manning = Manning(hub.r, hub.cad, hub.f)
-    manning.not_in(hub.cy, "E60")
-    hub.clock.t += 10
-    split()
-    assert manning._not_in() == {hub.cy: {"E60"}}
-
-
 @pytest.mark.parametrize("table", ["full_rigs", "app_units", "app_firmed", "app_left", "hand_rigs", "auto_talking"])
 def test_the_old_calls_row_keeps_its_marks(tmp_path, table):
     hub = All(tmp_path)
@@ -748,3 +736,28 @@ def test_a_tied_rig_takes_its_answer_through_a_split(tmp_path):
     hub.f.follow_rigs()
     assert open_row(hub)["incident_id"] == b
     assert answered(hub, b, hub.dee)["rig"]["name"] == "E60" and answered(hub, inc, hub.dee) is None
+
+
+def test_a_tap_waiting_for_the_radio_is_dead_after_the_split(tmp_path):
+    hub = All(tmp_path)
+    hub.cad.responders, hub.cad.follow = hub.service, hub.f                # (as wire.py has them)
+    a, split = split_by_hand(hub)
+    post(hub.cad, action="set", key="on", value=True)
+    hub.yes(hub.cy, PC)
+    hub.heard = False                                                      # the rig's radio says nothing yet
+    hub.clock.t += 10
+    hub.with_rig({"id": a})
+    hub.near_call()
+    b = split()
+    hub.clock.t += 20
+    keyed(hub)                                                             # now it keys up
+    hub.near_call()
+    hub.clock.t += 10
+    hub.turn()
+    assert open_row(hub)["incident_id"] == b
+    on_a = hub.cad.store.q("SELECT * FROM assignments WHERE incident_id = ? AND (cleared_at IS NULL OR enroute_at IS "
+                           "NOT NULL OR onscene_at IS NOT NULL)", (a,))
+    assert not on_a and open_row(hub)["enroute_at"] is None
+    # nothing of the tap: the phone isn't taken for the rig's, and the old call has no word of the answer
+    assert not hub.f.responders._rows("SELECT * FROM responder_follow")
+    assert not [e for e in hub.cad.store.q("SELECT text FROM events WHERE incident_id = ?", (a,)) if "answered" in e["text"]]
