@@ -421,3 +421,46 @@ def test_hydrants_go_gzipped_to_a_client_that_takes_it_and_plain_to_one_that_doe
     assert head["Content-Encoding"] is None and len(json.loads(plain)["hydrants"]) == 40
     assert packed_head["Content-Encoding"] == "gzip" and gzip.decompress(packed) == plain
     assert head["ETag"] == packed_head["ETag"] and "Accept-Encoding" in head["Vary"] + packed_head["Vary"]
+
+
+def test_a_moved_point_never_keeps_its_old_building_and_is_placed_by_the_edit_itself(cad, tmp_path, held):
+    gate, count = held
+    with_places(cad, tmp_path / "gaz.sqlite")
+    v1 = site_cad(cad)
+    status, got = add_point(v1, site={"lat": lat_of(100), "lon": LON}, lat=lat_of(100), lon=LON)
+    assert status == 200, got
+    assert [e["building"] for e in sites_read(v1, cad)["sites"]] == ["buildings/7100"]
+    gate.clear()
+    cad.preplan.edit(got["point"]["id"], {"lat": lat_of(102), "lon": LON, "operator": "Casey"})
+    (entry,) = get(v1, SITES, who="val")[1]["sites"]
+    assert (entry["building"], entry["lat"]) == (None, lat_of(102))
+    gate.set()
+    cad.mapobjects.wait()
+    assert len(count) == 2                                      # placed once, started by the edit
+    cad.preplan.edit(got["point"]["id"], {"lat": lat_of(100), "lon": LON, "operator": "Casey"})
+    cad.mapobjects.wait()                                       # no ask in between
+    assert len(count) == 3
+    assert [e["building"] for e in get(v1, SITES, who="val")[1]["sites"]] == ["buildings/7100"]
+
+
+def test_a_row_whose_outline_could_not_be_read_is_tried_again_later_not_kept(cad, monkeypatch):
+    from sizeup.cad import mapobjects
+    v1 = site_cad(cad)
+    note(cad, lat_of(100))
+    real, asked = cad.mapobjects._outline, []
+
+    def outline(r):
+        asked.append(1)
+        if len(asked) == 1:
+            raise OSError("read failed")
+        return real(r)
+    monkeypatch.setattr(cad.mapobjects, "_outline", outline)
+    assert [e["building"] for e in sites_read(v1, cad)["sites"]] == [None]
+    get(v1, SITES, who="val")
+    cad.mapobjects.wait()
+    assert len(asked) == 1                                      # not again at once
+    later = mapobjects.time.monotonic() + mapobjects.RETRY_S + 1
+    monkeypatch.setattr(mapobjects.time, "monotonic", lambda: later)
+    get(v1, SITES, who="val")
+    cad.mapobjects.wait()
+    assert [e["building"] for e in get(v1, SITES, who="val")[1]["sites"]] == ["buildings/7100"]

@@ -1683,7 +1683,9 @@ Behind `map_objects` (off by default; it needs `reads`). Signed-in app users onl
   found (`building`, else null), the same id as in the outline tiles. A note with no map point is not marked.
 - **Sites need `map_objects` and `site_info`:** 404 is off; 503 with `Retry-After` is not built yet. Which outline each
   note, point and document stands in is worked out off the request threads, one pass at a time, and again only for a row
-  that changed. Meanwhile the last answer serves; a row removed, expired or kept from a role goes at once.
+  that changed, started by the edit itself. Meanwhile the last answer serves; a row removed, expired or kept from a role
+  goes at once, and one whose address or point changed is marked at its own new point with `building: null` until it is
+  placed. A row whose outline could not be read is tried again a minute later at the earliest.
 - **Firehouses:** `id` is the duty place's; `units` are the snapshot's unit ids of those whose home it is.
 - **Limits:** 200 road items (full, ramp, detour, lanes, then others) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
   buildings. Hydrants are built and serialized once for each change.

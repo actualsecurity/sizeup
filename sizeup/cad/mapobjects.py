@@ -30,15 +30,20 @@ def _elsewhere(g: dict | None) -> bool:
         return False
 
 
+RETRY_S = 60.0                  # a row whose outline could not be read is tried again after this
+
+
 class MapObjects:
     def __init__(self, cad):
         self._cad = cad
         self._lock = threading.Lock()
         self._hydrants: tuple | None = None        # (the merge it was built from, assume, the day, the answer)
         self._sites: tuple | None = None           # (what they were built from, the rows)
-        self._placed: dict[tuple, tuple] = {}      # (of, row id) -> (what from, ref, lat, lon)
+        self._placed: dict[tuple, tuple] = {}      # (of, row id) -> (what from, ref, lat, lon, try again at or None)
         self._builder: threading.Thread | None = None
         self._ready = False                        # one pass over every row has ended
+        self._asked = False                        # a phone has asked: from then an edit is placed at once
+        self._again = False                        # an edit came while a pass ran
         self._keys: dict[tuple, object] = {}       # (a parcel's address, town) -> its address key, for one pass
 
     # -- the roads --------------------------------------------------------------------------------------------------
@@ -200,18 +205,14 @@ class MapObjects:
 
     def _place(self, r: dict) -> str | None:
         """The row's outline; and moves its point into that outline when it stands outside, so that what is opened at
-        the point is this building and not the one next door."""
-        try:
-            ref, g = self._outline(r)
-            if g and not contains(g, r["lat"], r["lon"]):
-                inside = samples(g)
-                if inside:
-                    cy, cx = (sum(p[i] for p in inside) / len(inside) for i in (0, 1))
-                    r["lat"], r["lon"] = min(inside, key=lambda p: (p[0] - cy) ** 2 + (p[1] - cx) ** 2)
-            return ref
-        except Exception as e:  # noqa: BLE001 - which outline is extra: the site is still listed
-            atbuilding._fault(self._cad, e)
-            return None
+        the point is this building and not the one next door. Raises when the outlines can't be read."""
+        ref, g = self._outline(r)
+        if g and not contains(g, r["lat"], r["lon"]):
+            inside = samples(g)
+            if inside:
+                cy, cx = (sum(p[i] for p in inside) / len(inside) for i in (0, 1))
+                r["lat"], r["lon"] = min(inside, key=lambda p: (p[0] - cy) ** 2 + (p[1] - cx) ** 2)
+        return ref
 
     def _mark(self) -> tuple:
         """What the outlines are read from, cheaply: a change of it works every row out again, behind the last."""
@@ -223,18 +224,78 @@ class MapObjects:
             atbuilding._fault(self._cad, e)
             return ("fault",)
 
-    def _build(self, todo: list, keys: set) -> None:
+    @staticmethod
+    def _from(r: dict) -> tuple:
+        """What of a row says where it is: a change of any of it makes the outline worked out before not its own."""
+        return r["bldg_key"], r["building_ref"], r["lat"], r["lon"], r["label"]
+
+    def _todo(self) -> tuple[list[dict], list[tuple], set]:
+        """(the rows, those to work out now as (key, from, mark, row), every row's key)."""
+        rows = self._site_rows()
+        mark, todo, keys, now = self._mark(), [], set(), time.monotonic()
+        for r in rows:
+            key = (r["of"], r["id"])
+            keys.add(key)
+            had = self._placed.get(key)
+            if had is None or had[0] != (self._from(r), mark) or had[4] is not None and now >= had[4]:
+                todo.append((key, self._from(r), mark, r))
+        return rows, todo, keys
+
+    def edited(self) -> None:
+        """A note, point or document was written (the services' _bump): place it now, so that the next ask has its
+        building. Never costs the write."""
+        if not self._asked:
+            return
+        try:
+            with self._lock:
+                self._start()
+        except Exception as e:  # noqa: BLE001 - placed at the next ask instead
+            atbuilding._fault(self._cad, e)
+
+    def _start(self) -> None:
+        """A pass on a thread that ends with it (self._lock held); one at a time."""
+        if self._builder is not None:
+            self._again = True
+            return
+        t = threading.Thread(target=self._build, name="map-sites", daemon=True)
+        t.start()
+        self._builder = t
+
+    def _build(self) -> None:
         """One at a time, resting between rows so that the calls' reads of the store and the index go first."""
-        for n, (key, sig, row) in enumerate(todo):
-            at = dict(row)
+        try:
+            while True:
+                with self._lock:
+                    self._again = False
+                _rows, todo, keys = self._todo()
+                for n, (key, said, mark, row) in enumerate(todo):
+                    self._placed[key] = self._placing(key, said, mark, row)
+                    if n % 5 == 4:
+                        time.sleep(0.005)
+                for key in [k for k in self._placed if k not in keys]:
+                    del self._placed[key]
+                self._ready = True
+                with self._lock:
+                    if not self._again:
+                        self._builder = None
+                        return
+        except Exception as e:  # noqa: BLE001 - the next ask starts another
+            atbuilding._fault(self._cad, e)
+            with self._lock:
+                self._builder = None
+        finally:
+            self._keys.clear()
+
+    def _placing(self, key: tuple, said: tuple, mark: tuple, row: dict) -> tuple:
+        at = dict(row)
+        try:
             ref = self._place(at)
-            self._placed[key] = (sig, ref, at["lat"], at["lon"])
-            if n % 5 == 4:
-                time.sleep(0.005)
-        for key in [k for k in self._placed if k not in keys]:
-            del self._placed[key]
-        self._keys.clear()
-        self._ready = True
+            return (said, mark), ref, at["lat"], at["lon"], None
+        except Exception as e:  # noqa: BLE001 - which outline is extra: the site is still listed, and tried again
+            atbuilding._fault(self._cad, e)
+            had = self._placed.get(key)
+            kept = had[1:4] if had is not None and had[0][0] == said else (None, row["lat"], row["lon"])
+            return (said, mark), *kept, time.monotonic() + RETRY_S
 
     def wait(self, timeout: float = 30.0) -> None:
         t = self._builder
@@ -242,30 +303,27 @@ class MapObjects:
             t.join(timeout)
 
     def _known(self) -> list[dict] | None:
-        """The current rows with the outline and point last worked out for each; a row not worked out yet is left out,
-        and one since edited keeps its last until its turn. None: the first pass over the rows is not over."""
-        rows = self._site_rows()
-        mark, todo, keys = self._mark(), [], set()
-        for r in rows:
-            key = (r["of"], r["id"])
-            keys.add(key)
-            sig = (r["bldg_key"], r["building_ref"], r["lat"], r["lon"], r["label"], mark)
-            had = self._placed.get(key)
-            if had is None or had[0] != sig:
-                todo.append((key, sig, r))
+        """The current rows with the outline and point worked out for each. A row whose address, point or ref changed
+        since has no building until its turn, at its own new point; a new one is left out until then. None: the first
+        pass over the rows is not over."""
+        self._asked = True
+        rows, todo, _keys = self._todo()
         with self._lock:
-            if not todo:
+            if todo:
+                self._start()
+            else:
                 self._ready = True
-            elif self._builder is None or not self._builder.is_alive():
-                self._builder = threading.Thread(target=self._build, args=(todo, keys), name="map-sites", daemon=True)
-                self._builder.start()
             if not self._ready:
                 return None
         out = []
         for r in rows:
             had = self._placed.get((r["of"], r["id"]))
-            if had is not None:
+            if had is None:
+                continue
+            if had[0][0] == self._from(r):
                 out.append(dict(r, ref=had[1], lat=had[2], lon=had[3]))
+            else:
+                out.append(dict(r, ref=None, moved=True))
         return out
 
     def sites(self, may: str, now: float) -> list[dict] | None:
@@ -289,10 +347,12 @@ class MapObjects:
         refs = {r["bldg_key"]: r["ref"] for r in seen if r["ref"] and r["bldg_key"]}
         groups: dict[str, list] = {}
         for r in seen:
-            ref = r["ref"] or refs.get(r["bldg_key"])
+            ref = r["ref"] or (None if r.get("moved") else refs.get(r["bldg_key"]))
             if ref is None and not r["bldg_key"] and r["lat"] is None:
                 continue
             key = ref or r["bldg_key"] or f"@{r['lat']:.4f},{r['lon']:.4f}"
+            if r.get("moved"):                              # on its own: never under another row's building
+                key = f"moved:{r['of']}:{r['id']}"
             groups.setdefault(key, []).append(dict(r, ref=ref, own=r["ref"]))
         out = []
         for key, rows in groups.items():
