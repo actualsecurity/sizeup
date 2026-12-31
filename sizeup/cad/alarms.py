@@ -1053,6 +1053,8 @@ class Alarms:
                 elif heard and not emergency:      # (too late to push, so nobody is asked: what is known decides, #1697)
                     verdict = self._late_verdict(t, tid, text, cfg)
                     if verdict.action != proof.RAISE:
+                        self.log(f"alarms: {tid} on {t.get('source')}: possible mayday, {(now - end) / 60:.0f} min after it "
+                                 f"ended, not confirmed ({verdict.reason}): logged only")
                         return None
                     unconfirmed = not verdict.confirmed
                 if heard and not unconfirmed:           # (the intel entry of the same words, if held: let go)

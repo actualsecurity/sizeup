@@ -90,11 +90,15 @@ def test_one_word_too_late_to_push_says_not_confirmed_and_asks_nobody(hub, shed)
 def test_too_late_to_push_the_other_engines_words_on_it_still_count(hub, alt, want):       # noqa: F811
     at = time.time() - 3 * 3600
     said = datetime.datetime.fromtimestamp(at + 3, TZ).strftime("%H%M")
+    lines = []
+    hub.app.cad.alarms.log = lines.append
     hub.app.cad.alarms.on_traffic(
         {"id": "FG1-9", "start": at, "end": at + 3, "source": "FG1", "talkgroup": None, "unit": "", "rig": "E1",
          "radio_id": "", "text": f"Mayday, {said}.", "late": True, "late_fill": True, "model": AWS,
          "alt": alt.format(said=said), "alt_model": GPU})
     assert [(lv, un) for _t, lv, un in alarms_of(hub)] == want
+    # (none shown: it is in the log, without its words)
+    assert any("possible mayday" in x for x in lines) is (not want) and not any(said in x for x in lines)
 
 
 def test_the_same_engines_earlier_reading_is_no_second_opinion(hub, shed):      # noqa: F811
