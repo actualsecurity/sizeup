@@ -369,7 +369,7 @@ class Follow:
                          "'in_rig'", key)
         if said and said[0] == str(st.unit["id"]) and said[1] in self._family(st.incident):
             return False                                        # (their word: they are in it)
-        noticed = self._noticed.setdefault((key, a["id"]), now)
+        noticed = self._noticed.setdefault((key, st.unit["id"], a["assigned_at"]), now)
         if pos["at"] < noticed + rig.FOLLOW_ASK_S:
             return False
         if st.house is not None and rig._metres(pos, [st.house]) <= rig.FOLLOW_AT_M:

@@ -436,10 +436,12 @@ def test_scene_rigs_come_in_two_groups_by_the_driver_list(tmp_path):
 
 
 def tie_from_before(hub, email=DEE, unit="E60"):
-    """A rig tie as it was made before rigs lost theirs (#1503): the code for one is still there."""
+    """A rig tie as it was made before rigs lost theirs (#1503), on a hub that hasn't moved it yet: the code for one
+    is still there."""
     hub.cad.driver_lists = False
     post(hub.cad, action="tie", id=person(hub.cad, email), unit=unit)
     hub.cad.driver_lists = True
+    hub.cad.settings.move_rig_ties = lambda: None       # (these are about the tied phone itself)
 
 
 def tied(tmp_path):
