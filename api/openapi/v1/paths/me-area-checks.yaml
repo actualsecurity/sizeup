@@ -5,7 +5,9 @@ put:
     For finding out why automatic duty did not work: the checks since the last send, also those made without signal. It
     decides nothing (no duty, area or manning) and `PUT /me/area` never depends on it. Never a position: any field the
     schema does not name is refused. Sent while sharing is on, or paused by the app itself. Kept 7 days, at most 500 a
-    person, read by app admins only; deleted when sharing is turned off or the person is deactivated. The same `id` from
+    person, read by app admins only; deleted when sharing is turned off, the phone signs out or is revoked, or the
+    person is deactivated (with `area` and `responders` both off, at the next start with either on; until then they
+    can't be read). The same `id` from
     the same phone replaces what was sent before. After no signal, 429 or 503 the
     phone keeps the batch and sends it at a later wake (never a retry loop); after 400, 404 (an older hub) or 409 it
     drops it.

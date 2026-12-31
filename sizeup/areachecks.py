@@ -3,6 +3,7 @@ table in hub.sqlite and its own transaction; it decides nothing, and the area's 
 from __future__ import annotations
 
 import json
+import re
 
 from sizeup.responders import AreaOff, Invalid, OtherDevice
 
@@ -21,6 +22,8 @@ EVENTS = ("paused", "resumed")
 MISSING = ("always", "precise", "off", "refresh", "low_power")
 REQUIRED = {"id", "age_s", "woke", "found", "told", "app"}
 KEYS = REQUIRED | {"at", "answer", "missing", "event"}
+# a version and its build, "1.0.2 (45)": no comma, sign or second number that a position could be written as
+VERSION = re.compile(r"[0-9]{1,4}(\.[0-9]{1,4}){0,3}( ?[(\[][0-9A-Za-z]{0,16}[)\]])?([ -][A-Za-z]{1,12})?")
 
 
 def _text(v, most: int) -> bool:
@@ -49,7 +52,7 @@ def _check(c) -> dict:
         raise Invalid(f"missing: of {', '.join(MISSING)}")
     if "event" in c and c["event"] not in EVENTS:
         raise Invalid(f"event: {', '.join(EVENTS)}")
-    if not _text(c["app"], 32):
+    if not (_text(c["app"], 32) and VERSION.fullmatch(c["app"])):
         raise Invalid("app: the app's version")
     return c
 
@@ -58,14 +61,16 @@ class AreaChecks:
     def __init__(self, responders):
         self.r = responders
 
-    def _write(self, statements) -> None:
-        """(sql, rows) pairs in one short transaction of this table's own."""
+    def _write(self, statements, first=None) -> None:
+        """(sql, rows) pairs in one short transaction of this table's own; first(db) is asked inside it, before them."""
         mdb = self.r.mdb
         with mdb._lock:
             for stmt in SCHEMA:
                 mdb.db.execute(stmt)
             mdb.db.execute("BEGIN IMMEDIATE")
             try:
+                if first is not None:
+                    first(mdb.db)
                 for sql, rows in statements:
                     mdb.db.executemany(sql, rows)
                 mdb.db.execute("COMMIT")
@@ -83,20 +88,32 @@ class AreaChecks:
             raise Invalid(f"checks: 1 to {BATCH} of them, and nothing else")
         checks = [_check(c) for c in checks]
         r._person(person)
+
+        def may(consent) -> None:
+            if consent is None or consent[0] == "off":
+                raise AreaOff("sharing is off")
+            if consent[1] != device:
+                raise OtherDevice("another of your phones reports")
+
         consent = r._sharing(person)
-        if consent is None or consent["sharing"] == "off":
-            raise AreaOff("sharing is off")
-        if consent["device"] != device:
-            raise OtherDevice("another of your phones reports")
+        may(consent and (consent["sharing"], consent["device"]))       # (before anything is made of the batch)
         now = r.clock()
-        rows = [(person, device, c["id"], now - c["age_s"], now,
-                 json.dumps({k: v for k, v in c.items() if k not in ("id", "age_s")}, separators=(",", ":")))
-                for c in checks if c["age_s"] <= KEEP_S]
+        houses = {s["id"] for s in r._sites()}
+        rows = []
+        for c in checks:
+            if c["age_s"] <= KEEP_S:
+                body = {k: v for k, v in c.items() if k not in ("id", "age_s")}
+                if "at" in body and body["at"] not in houses:     # (nothing but a firehouse of ours is kept)
+                    body["at"] = ""
+                rows.append((person, device, c["id"], now - c["age_s"], now, json.dumps(body, separators=(",", ":"))))
         self._write([
             ("INSERT OR REPLACE INTO area_checks (person, device, id, made_at, received_at, body) VALUES "
              "(?, ?, ?, ?, ?, ?)", rows),
             ("DELETE FROM area_checks WHERE person = ? AND rowid NOT IN (SELECT rowid FROM area_checks WHERE "
-             "person = ? ORDER BY made_at DESC LIMIT ?)", [(person, person, KEEP)])])
+             "person = ? ORDER BY made_at DESC LIMIT ?)", [(person, person, KEEP)])],
+            # asked again where it is written: a sign-out or "off" meanwhile leaves no row behind it
+            first=lambda db: may(db.execute("SELECT sharing, device FROM responder_sharing WHERE person = ?",
+                                            (person,)).fetchone()))
         return len(rows)
 
     def _kept(self, person: str) -> bool:
@@ -106,6 +123,14 @@ class AreaChecks:
     def forget(self, person: str) -> None:
         if self.r._rows("SELECT 1 FROM area_checks WHERE person = ? LIMIT 1", (person,)):
             self._write([("DELETE FROM area_checks WHERE person = ?", [(person,)])])
+
+    def forget_device(self, device: str) -> None:
+        """Signed out or revoked (a deactivated person's phones are): its rows, and all of the person whose reporting
+        phone it was."""
+        self.r._leader()
+        if self.r._rows("SELECT 1 FROM area_checks LIMIT 1"):
+            self._write([("DELETE FROM area_checks WHERE device = ? OR person IN (SELECT person FROM responder_sharing "
+                          "WHERE device = ?)", [(device, device)])])
 
     def sweep(self) -> None:
         """Hourly, on the leader: what is over 7 days old, and all of somebody who turned it off or was deactivated."""
@@ -127,7 +152,7 @@ class AreaChecks:
                 "made_at DESC, id DESC LIMIT ?", (person, self.r.clock() - KEEP_S, KEEP)):
             c = json.loads(raw)
             out.append({"made_at": made, "received_at": received, "woke": c["woke"], "found": c["found"],
-                        "house": c.get("at"), "place": names.get(c.get("at")), "told": c["told"],
+                        "house": c.get("at") or None, "place": names.get(c.get("at")), "told": c["told"],
                         "answer": c.get("answer"), "missing": c.get("missing", []), "event": c.get("event"),
                         "app": c["app"]})
         return out
