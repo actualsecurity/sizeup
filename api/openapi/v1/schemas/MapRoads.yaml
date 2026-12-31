@@ -1,0 +1,47 @@
+type: object
+required: [closures, checked_at, local_checked, not_dated, sources, coverage, notices, truncated, failed, rev, server_time]
+properties:
+  closures:
+    type: [array, "null"]
+    description: >
+      In the order full, ramp, detour, lanes, others. Null ("Not available"): not known, because no source that can
+      list a closure was read lately, or `failed` names it. Never "none". A list, an empty one too: at least one such
+      source was read lately. It may still be incomplete ("List may not be complete") when any of `sources` has
+      current false, local_checked is false, not_dated is above 0, or `truncated` names closures.
+    items: {$ref: ./MapClosure.yaml}
+  checked_at: {type: [number, "null"], description: "The oldest read among the current sources that can list a closure, to a quarter hour; null when closures is."}
+  not_dated:
+    type: [integer, "null"]
+    description: >
+      Road items of the sources read that are left out because their dates are only in their words (some may be over):
+      above 0 the list is not complete. Null when closures is.
+  sources:
+    type: array
+    description: Each source road closures come from, so that "not read" is told from "none".
+    items:
+      type: object
+      required: [id, name, checked_at, current, closures]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        checked_at: {type: [number, "null"], description: "When last read, to a quarter hour; null: not read yet."}
+        current: {type: boolean, description: "Read lately enough that its items are in this answer."}
+        closures: {type: boolean, description: "It can list a closure (a village's notices cannot: their dates are only in words)."}
+  local_checked:
+    type: boolean
+    description: >
+      True only when 511NY's events and every work-zone feed that is on were read lately. False: no item is no proof
+      for a local street.
+  coverage:
+    type: [string, "null"]
+    description: >
+      One sentence saying which roads were checked, to show with the list, an empty one too: an app says "none" only as
+      "none listed", with this. Null when closures is.
+  notices:
+    type: [array, "null"]
+    description: Null only when they could not be read.
+    items: {$ref: ./MapNotice.yaml}
+  truncated: {type: array, items: {type: string, enum: [closures, notices]}, description: "There were more than are sent."}
+  failed: {type: array, items: {type: string, enum: [closures, notices]}, description: "A part that could not be read."}
+  rev: {$ref: ./Rev.yaml}
+  server_time: {type: number}

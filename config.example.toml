@@ -341,6 +341,9 @@ critical_alerts = false
 # "rigs" in `features` (with "auth"): a phone says where its rig is while it is on a call, and the app's map draws the
 # rigs (#1285, docs/mobile-api.md section 6.1). Also needs the switch and a tie in Settings.
 # "rig_choice" (with "responders"): drivers and officers going to the station say which firehouse and which rig.
+# "map_outlines" (with "auth"): building outlines with house numbers, driveways, parking lots and walls for the app's map.
+# "map_objects" (with "reads"): what is on the app's map with no call open: road closures, notices, hydrants, firehouses
+#   and, with "site_info", which buildings have site information. Off.
 # "alert_times" (with "auth" and "push"): the app says how long its alerts took to arrive; Health > Feeds shows median and
 # slowest per kind (#1431, docs/mobile-api.md section 4.3).
 # "driver_lists" (with "rig_choice"): an admin sets the rigs a person drives (Settings > Users), and that person is offered

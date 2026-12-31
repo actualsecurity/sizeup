@@ -672,6 +672,7 @@ class Store:
         self.on_unassigned = None          # fn(incident id): a unit just taken off it (cleared, moved); never raises here
         self.quarters_status = lambda: ""  # fn() -> the "in quarters" status (Settings > Dispatch): a released placeholder's
         self.back_s = lambda: 3600.0      # fn() -> seconds after a release a rig is at quarters by itself (0: off)
+        self.home_window = lambda station, ll: None   # fn -> seconds from a call home, margin and all (service.py)
         self.feed_aliases = lambda: {}      # the CAD feeds' {code: our unit} (service.py, offcall.alone)
         self._back = None                 # (what to_quarters last looked at, when to look again)
         self._old_hand: dict = {}         # unit_history id -> a person's? (offcall.is_hand, rows from before unit_hand)
@@ -1320,14 +1321,26 @@ class Store:
         h = self.one("SELECT * FROM unit_history WHERE unit_id = ? ORDER BY id DESC LIMIT 1", (uid,))
         return h is not None and offcall.is_hand(self.q, h, APP_OPS, self._old_hand)
 
-    def to_quarters(self, trips: dict | None = None) -> list[str]:
+    def _drive_back_s(self, u) -> float | None:
+        """The drive home from the call this release took it off (margin and all): None where it never went to it,
+        the call has no point, or its station none."""
+        c = self.look("SELECT a.incident_id, i.lat, i.lon FROM assignments a JOIN incidents i ON i.id = a.incident_id "
+                      f"WHERE a.unit_id = ? AND a.cleared_at = ? AND NOT {assumed('a')} ORDER BY a.id DESC LIMIT 1",
+                      (u["id"], u["status_at"]))
+        if not c or c[0]["lat"] is None or c[0]["lon"] is None or not offcall.went(
+                self.look, self.lists, u["id"], c[0]["incident_id"], self.feed_aliases()):
+            return None
+        return self.home_window(self.lists.station(u["name"]), [c[0]["lon"], c[0]["lat"]])
+
+    def to_quarters(self, trips: dict | None = None, away: set | frozenset = frozenset()) -> list[str]:
         """Rigs of ours Available long enough after automation released them, or whose device is at the firehouse
-        (trips: unit id -> the clear it came home from, rigs.py), set At quarters. From stored rows alone; the leader
-        only. -> their names."""
+        (trips: unit id -> the clear it came home from, rigs.py), set At quarters. away: the unit ids a fresh position
+        has away from their firehouse, which no timer sets. Otherwise from stored rows alone; the leader only. -> their
+        names."""
         if not self.may_write() or not self.quarters_status():
             return []
         now, back_s, trips = self.clock(), self.back_s(), trips or {}
-        key = (self.state_rev, self.quarters_status(), back_s, tuple(sorted(trips.items())))
+        key = (self.state_rev, self.quarters_status(), back_s, tuple(sorted(trips.items())), tuple(sorted(away)))
         if self._back is not None and self._back[0] == key and now < self._back[1]:
             return []
         out, later, todo = [], float("inf"), []
@@ -1348,10 +1361,16 @@ class Store:
             since = u["status_at"] if said is None else said
             cleared = trips.get(u["id"])
             arrived = said is None and cleared is not None and cleared == u["clear"]
-            if offcall.due(since, now, back_s, arrived, hand, hand and u["set_at"] != u["clear"]):
+            if u["id"] in away and not arrived:
+                continue                                                 # (looked at again when away changes)
+            back = back_s
+            if said is None and not hand and back_s > 0 and u["status_at"] == u["clear"]:
+                drive = self._drive_back_s(u)
+                back = back_s if drive is None else min(back_s, drive)
+            if offcall.due(since, now, back, arrived, hand, hand and u["set_at"] != u["clear"]):
                 todo.append((u, q))
-            elif not hand and back_s > 0:
-                later = min(later, since + back_s)
+            elif not hand and back > 0:
+                later = min(later, since + back)
         if todo:
             with self.tx() as db:
                 for u, q in todo:

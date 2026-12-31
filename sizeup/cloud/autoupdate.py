@@ -112,6 +112,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 STABLE_S = 30.0            # the hub says the same build this long before the station asks for it
 REFRESH_S = 600.0          # the want is rewritten this often while the hub answers
+TURN_REFRESH_S = 20.0      # the hub's word on this station's turn (turns.py) is rewritten this often while it answers
+TURN_MAX_AGE_S = 60.0      # an older one says nothing: no switch without the hub's word
+TURN_WAIT_S = 3600.0       # waited this long for its turn: the run ends (its unit has 3 h), the next one goes on
+TURN_LATE_S = 6 * 3600.0   # behind for this long and still waiting for its turn: "behind", which Health says
 PASS_AGAIN_S, PASS_LEFT_S = 60.0, 2700.0       # a pass for the builds: asked for this often at most, with less than this left
 NO_PASS_S = 3600.0         # ... this often from a hub that has none to give
 WANT_MAX_AGE_S = 3600.0    # an older want (the hub out of reach): ignored
@@ -488,6 +492,11 @@ def describe(build: str, hub: str, upd: dict | None, now: float | None = None) -
     if upd.get("state") == "deferred" and same_build(upd.get("to"), hub) and now < until + 120:
         # built and checked, the switch waits for its moment (moment()): bounded, so not "behind"
         why = str(hold.get("why") or "")[:100]
+        if hold.get("phase") == "turn":
+            behind = hold.get("behind")
+            long = isinstance(behind, (int, float)) and now - behind >= TURN_LATE_S
+            return {"state": "behind" if long else "deferred", "text": f"updating {short(build)} -> {short(hub)}: ready, one station at a time"
+                                                 + (f" ({why})" if why else "") + win}
         return {"state": "deferred", "text": f"updating {short(build)} -> {short(hub)}: staged, switching by "
                                              f"{_clock(until)}" + (f" ({why})" if why else "") + win}
     if (upd.get("state") in ("waiting", "updating") and same_build(upd.get("to"), hub)
@@ -526,6 +535,11 @@ def _newest_failed(failed: dict, n: int) -> dict:
 
 # -- the station process's side ----------------------------------------------------------------------
 
+def builds_pass() -> bool:
+    """A NixOS station (station.nix), whose builds lie in a private storage."""
+    return os.environ.get("SIZEUP_BUILDS_PASS") == "1"
+
+
 class Watch:
     """In the sizeup process (StationLink): the hub's build from each answer -> the want file the
     root updater acts on. Never runs git, never restarts anything."""
@@ -547,7 +561,30 @@ class Watch:
         self._written: str | None = None
         self._at = 0.0
         self._read: tuple[float, dict] = (-1.0, {})
+        self._turn: tuple[str, float] = ("", 0.0)
         self._pass_asked = self._pass_until = -1e18
+
+    def turn(self, word) -> None:
+        """One answer from the hub: its word on this station's turn to switch (turns.py; None: a hub that gives none)."""
+        if self.want is None or not self.want.parent.is_dir():
+            return
+        d = word if isinstance(word, dict) and word.get("on") else {"on": False}
+        left = d.get("left")
+        text = json.dumps({"on": bool(d["on"]), "for": norm(d.get("for")), "why": public(str(d.get("why") or ""))[:200],
+                           "until": round(self.clock() + left) if isinstance(left, (int, float)) else 0})
+        now, (was, at) = self.clock(), self._turn
+        if text == was and now - at < TURN_REFRESH_S:
+            return
+        file = self.want.with_name("update-turn")
+        tmp = file.with_name(".update-turn.new")
+        try:
+            tmp.write_text(text + "\n")
+            os.replace(tmp, file)
+            self._turn = (text, now)
+        except OSError as e:
+            if self._turn[0]:
+                self.log(f"auto-update: can't write {file}: {e}")
+            self._turn = ("", 0.0)
 
     def hub(self, build) -> None:
         """One answer from the hub: its build (None / "" = it didn't say)."""
@@ -584,7 +621,7 @@ class Watch:
     def pass_wanted(self) -> bool:
         """On NixOS the builds lie in a private storage ($SIZEUP_BUILDS_PASS): time to ask the hub for a pass?"""
         now = self.clock()
-        if self.want is None or os.environ.get("SIZEUP_BUILDS_PASS") != "1" or now - self._pass_asked < PASS_AGAIN_S \
+        if self.want is None or not builds_pass() or now - self._pass_asked < PASS_AGAIN_S \
                 or self._pass_until - now > PASS_LEFT_S or not self.behind():
             return False
         self._pass_asked = now
@@ -1722,24 +1759,47 @@ class Updater:
             pass
 
     def read_want(self) -> str:
-        """The hub's build as the station last heard it; "" if none, malformed or too old. The sizeup
-        user writes that file: no symlink followed, no FIFO waited on, 64 bytes at most."""
+        """The hub's build as the station last heard it; "" if none, malformed or too old."""
+        text, at = self._from_station(self.p.want, 64)
+        words = text.split()
+        return norm(words[0]) if words and time.time() - at <= WANT_MAX_AGE_S else ""
+
+    @staticmethod
+    def _from_station(path: Path, most: int) -> tuple[str, float]:
+        """(what it says, when it was written); ("", 0.0) without one. The sizeup user writes that file: no symlink
+        followed, no FIFO waited on, `most` bytes at most."""
         try:
-            fd = os.open(self.p.want, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
-            return ""
+            return "", 0.0
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                return ""
-            words = os.read(fd, 64).decode("ascii", "replace").split()
+            return (os.read(fd, most).decode("utf-8", "replace"), st.st_mtime) if stat.S_ISREG(st.st_mode) else ("", 0.0)
         except OSError:
-            return ""
+            return "", 0.0
         finally:
             os.close(fd)
-        if time.time() - st.st_mtime > WANT_MAX_AGE_S or not words:
-            return ""
-        return norm(words[0])
+
+    def read_turn(self, sha: str) -> tuple[str, str]:
+        """("", "") when this station may switch to sha now as far as the other stations go; else ("turn", why not). A
+        station process from before turns never writes the file (none, or one its predecessor left: older than the
+        build it does write): as ever. No answer from the hub: no switch."""
+        text, at = self._from_station(self.p.want.with_name("update-turn"), 1024)
+        if not at or self._from_station(self.p.want, 64)[1] > at + TURN_MAX_AGE_S:
+            return "", ""
+        now = time.time()
+        try:
+            d = json.loads(text)
+            on, whose, until, why = bool(d["on"]), str(d["for"]), float(d["until"]), str(d["why"])
+        except (ValueError, KeyError, TypeError):
+            return "turn", "the hub's word can't be read"
+        if not on:                                           # (one station: with or without the hub, as ever)
+            return "", ""
+        if not -5 <= now - at <= TURN_MAX_AGE_S:             # (from the future: the clock was set back)
+            return "turn", "no word from the hub"
+        if same_build(whose, sha) and now < until:
+            return "", ""
+        return "turn", why or "waiting for its turn"
 
     def retry_later(self, st: dict, sha: str) -> bool:
         """A stage of sha broke for a reason worth retrying, and its time hasn't come yet."""
@@ -1775,12 +1835,14 @@ class Updater:
                 return busy_rc
             return fn()
 
+    turn_waited = 0.0                   # in this run, over all the builds it went on to (its unit has 3 h)
+
     def run(self) -> int:
         rc = 0
         for _ in range(RUNS):           # the hub moved again while this ran (or while it waited: update()): once more
             want_before = self.read_want()
             rc = self.locked(self._run)
-            if self.read_want() == want_before:
+            if self.read_want() == want_before or self.turn_waited >= TURN_WAIT_S:
                 break
         return rc
 
@@ -1861,6 +1923,8 @@ class Updater:
             now = self.clock()
             if phase:
                 spent[phase] = spent.get(phase, 0.0) + now - prev
+                if phase == "turn":
+                    self.turn_waited += now - prev
             prev = now
             # sizeup-station autoupdate off (or [station] auto_update = false) while it waits: nothing switches
             self._settings = None
@@ -1874,15 +1938,16 @@ class Updater:
             # chased (the staged one goes first); the hub going back (to this station's build) or elsewhere still
             # stops this switch
             w = self.read_want() if not only else ""
-            if w and not same_build(w, want) and not (late and w in ahead):
-                if late and not same_build(w, build) and self.descends(w, sha):
+            chase = phase == "turn"      # (only its turn holds it, for who knows how long: always the newest build then)
+            if w and not same_build(w, want) and (chase or not (late and w in ahead)):
+                if late and not chase and not same_build(w, build) and self.descends(w, sha):
                     ahead.add(w)
                     self.note(f"auto-update: {tag}: the hub moved on to {short(w)}: {_mins(now - behind)} behind, "
                               f"so {short(sha)} (staged) goes first")
                 else:
                     if same_build(w, build):
                         said = f"the hub went back to {short(w)}, the build this station runs: not switching"
-                    elif late:
+                    elif late and not chase:
                         said = f"the hub moved to {short(w)}, not a build after {short(sha)}: not switching to it"
                     else:
                         said = (f"the hub moved on to {short(w)} while this waited: {short(want)} skipped, "
@@ -1899,8 +1964,15 @@ class Updater:
                 hold = self.hold()
             ph, why = moment(now, seen, behind, hold, urgent_at, start=t0, settle_s=self.settle_s,
                              ceiling_s=self.ceiling_s, quiet_max_s=self.quiet_max_s)
-            if not ph:
-                break
+            if not ph:                                       # (last, so a turn is asked for only by who is ready)
+                ph, not_yet = self.read_turn(sha)
+                if not ph:
+                    break
+                why, until = not_yet, now + 3600.0
+                if self.turn_waited >= TURN_WAIT_S:
+                    self.note(f"auto-update: {tag}: still waiting for its turn ({why}): going on at the next check")
+                    self.save(st, state="behind", current=build, hold=None)
+                    return False, {"waited": now - t0}
             # the journal: each reason the first time, then where it stands every NOTE_S (a carrier coming and going
             # every few seconds is not a line each time); state.json: a change of reason, at most every 15 s
             if ph not in noted or now - said >= NOTE_S:
@@ -1908,7 +1980,7 @@ class Updater:
                 noted.add(ph)
                 said = now
             if not saved_ph or (ph != saved_ph and now - saved >= 15) or now - saved >= HOLD_SAVE_S:
-                self.save(st, hold={"phase": ph, "why": public(why)[:200], "since": t0, "until": until})
+                self.save(st, hold={"phase": ph, "why": public(why)[:200], "since": t0, "until": until, "behind": behind})
                 saved_ph, saved = ph, now
             phase = ph
             self.sleep(SETTLE_POLL_S if ph == "settle" else QUIET_POLL_S)

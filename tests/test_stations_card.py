@@ -229,6 +229,50 @@ def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site
         pw.stop()
 
 
+def test_an_admin_lets_a_second_station_listen_and_stops_it(site):
+    """#1071 H3b: "Listen" and "Stop" in its row's menu; the hub's own station has neither."""
+    site.reg.add("st-hq", "Headquarters")
+    site.reg.add("st-north", "North")
+
+    def live(sid):
+        on = site.reg.listening().get(sid)
+        out = {"state": "online" if on or sid == "st-hq" else "refused", "seen": 1_800_000_000.0}
+        return {**out, "listening": {**on, "events": {"traffic": 12, "page": 1}, "old": 40}} if on else out
+    site.cad.stations_live = live
+    pw, browser, pg = browser_page(site, CASEY)
+
+    def pick(sid, name):
+        for _ in range(20):          # (the table redraws on its own poll, which can close a menu opened just before it)
+            card.get_by_role("button", name=f"Actions: {sid}").click()
+            try:
+                return pg.get_by_role("menuitem", name=name).click(timeout=1500)
+            except Exception:  # noqa: BLE001
+                pg.keyboard.press("Escape")
+        raise AssertionError(f"no {name} for {sid}")
+    try:
+        pg.goto(site.base + "/cad#settings/station/stations")
+        card = pg.locator("#s-station-stations .card")
+        card.wait_for()
+        assert card.get_by_text("multi-station isn't on yet").is_visible()
+        card.get_by_role("button", name="Actions: st-hq").click()
+        pg.get_by_role("menuitem", name="Rename").wait_for()
+        assert not pg.get_by_role("menuitem", name="Listen").count()
+        pg.keyboard.press("Escape")
+        pick("st-north", "Listen")
+        cell = card.locator("tr", has_text="North").locator("td", has_text="online · listening")
+        cell.wait_for()
+        assert site.reg.listening()["st-north"]["by"]
+        assert "nothing it hears is applied" in cell.get_attribute("title") and "traffic 12 · page 1" in cell.get_attribute("title")
+        assert not card.get_by_text("multi-station isn't on yet").count()
+        shot(pg, "stations-listening")
+        pick("st-north", "Stop")
+        card.locator("tr", has_text="North").locator("td", has_text="refused").wait_for()
+        assert site.reg.listening() == {} and pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()
+
+
 def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_token_is_loud(site):
     """The trap: the hub's station (the slot) was once renamed, so its config's [station] id (st-hq) is a former id,
     and an admin enrolled a token under another id. The slot's row shows the config's id as a red chip, the form warns
@@ -296,7 +340,7 @@ def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_toke
 
 
 def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
-    """Every row has the same actions; the hub's station's say what happens to what the hub takes."""
+    """Every row has the same actions (but Listen, for a second station: #1071); the hub's station's say what happens to what the hub takes."""
     reg = site.reg
     reg.add("st-hq", "Headquarters")
     reg.add("st-north", "North")
@@ -309,7 +353,8 @@ def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
         for sid, says in (("st-hq", "It is the hub's station: nothing reaches the hub until it has a new token"),
                           ("st-north", "")):
             card.get_by_role("button", name=f"Actions: {sid}").click()
-            assert [i.inner_text() for i in pg.get_by_role("menuitem").all()] == ["Rename", "Rotate", "Revoke"]
+            assert [i.inner_text().split("\n")[0] for i in pg.get_by_role("menuitem").all()] == \
+                (["Listen"] if sid != "st-hq" else []) + ["Rename", "Rotate", "Revoke"]
             pg.get_by_role("menuitem", name="Revoke").click()
             text = dlg.inner_text()
             assert f"Revoke {sid}? Refused from its next request." in text and says in text

@@ -5,7 +5,8 @@ hub.sqlite (sizeup/cloud/stations.py listening()); none is the default, and any 
 The hub takes from it
     state     its own StationState (status, skew, clock, talkgroups, update, talkers); answered with role "listening" and
               the build, so it updates, and only the caps in CAPS: it makes no speech-to-text input, hands no text to the
-              pool and streams nothing. The caps, pool word and live_want replace what it had kept from before
+              pool and streams nothing. The caps, pool word and live_want replace what it had kept from before.
+              The update turns don't count it (Hub.taken): turn is {on: false}, and it updates when it is ready
     events    acked under its own cursor, counted per type, never applied (HubApp.apply isn't reached). COMPARED ones go to
               Hub.compare, which hands them to Hub.copies when there is one
     source_*  dropped, with a critical Health alert: its incident adapter polls beside the primary's
@@ -22,6 +23,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 import threading
 import time
 import zlib
@@ -41,6 +43,7 @@ SOURCE = "source_"                       # an incident source's events (hub.py S
 AHEAD_S = 60.0                           # an event this far in the future: its time isn't usable
 ADAPTER_HOLD_S = 300.0                   # its adapter runs: one of its events this recent (health every 60 s, seen every 120)
 SAY_S = 3600.0
+P25_ID = re.compile(r"\d+-(\d{10})_")     # a P25 clip's id: "<talkgroup>-<epoch s>_<frequency>..."
 MAX_STOP = 64                            # streams an answer to a live post stops (contracts: station-live-answer)
 LANE_N, LANE_BYTES = 500, 16 * 1024 * 1024    # events waiting for Hub.copies at most, and their audio
 
@@ -109,7 +112,10 @@ def began(ev: dict, skew: float | None, now: float) -> float | None:
     usable time."""
     d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
     cid, at = d.get("id"), ev.get("at")
-    t = perf.air_start(cid if isinstance(cid, str) else "", d.get("start"))
+    cid = cid if isinstance(cid, str) else ""
+    t = perf.air_start(cid, d.get("start"))
+    if t is None and (m := P25_ID.match(cid)):
+        t = float(m.group(1))
     if t is None and isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and at > 0:
         t = float(at)
     if t is None or skew is None or t + skew > now + AHEAD_S:

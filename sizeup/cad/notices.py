@@ -427,6 +427,22 @@ class Notices:
             self.cad.log(f"CAD: notices: {errkind(e)}")
             return []
 
+    def in_force(self) -> list[dict]:
+        """Every notice up now, for the app's map with no call (#1709): a line worded as a call is told it
+        (place_notices: a street notice says where on its street), with since when and the notice's own place."""
+        now = self.cad.clock()
+        out = []
+        for n, r in sorted(self.up().items()):
+            info = self._info(r, now)
+            place = streetnotices.where(r) if r["street"] else ""
+            if place:
+                info = dict(info, title=f"{info['title']}, {place}", place=place)
+            out.append({"incident_id": n, **info, "from_at": r["since"], "code": r["code"] or "",
+                        "address": r["address"] or "", "lat": r["lat"], "lon": r["lon"],
+                        # a point is the notice's place only when it is confirmed and the words name a spot
+                        "spot": not (streetnotices.doubted(r["geo_alts"]) or streetnotices.whole_street(r))})
+        return out
+
     def at_address(self, where: str) -> list[dict]:
         """The notices up at an address typed in Search (its building's, and its street's)."""
         key = self.cad.premise._key_text(where).bldg_key

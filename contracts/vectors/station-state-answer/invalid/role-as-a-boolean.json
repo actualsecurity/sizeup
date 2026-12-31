@@ -22,5 +22,8 @@
     "rev": 7,
     "lease_s": 8.0,
     "channels": []
+  },
+  "turn": {
+    "on": false
   }
 }

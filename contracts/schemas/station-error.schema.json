@@ -10,6 +10,7 @@
   "required": ["error"],
   "additionalProperties": true,
   "properties": {
+    "build": {"type": "string", "description": "multi_station_off to a state post: the hub's build, so a station it doesn't take keeps up to date too."},
     "error": {"type": "string", "description": "A sentence for people. Fixed text, never the token."},
     "reason": {
       "type": "string",
