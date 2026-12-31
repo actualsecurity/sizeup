@@ -265,6 +265,14 @@ def test_a_crash_or_another_build_is_no_switch(fleet):
     assert fleet.turns.held is None and fleet.turns.stop is None
 
 
+def test_one_station_never_waits_for_the_hubs_disk(fleet):
+    fleet.three.wants()
+    fleet.post()
+    del fleet.all[1:]
+    fleet.db["full"] = "1"
+    assert fleet.turns.held and fleet.turns.word(fleet.one) == {"on": False}
+
+
 def test_no_turn_that_is_not_written_down(fleet):
     fleet.three.wants()
     fleet.db["full"] = "1"
@@ -366,6 +374,18 @@ def waits(side, monkeypatch):
 def test_a_late_station_that_waits_for_its_turn_takes_the_newer_build(waits):
     waits.then = lambda n: n == 3 and waits.want.write_text(C + "\n")
     assert waits.go()[0] is False and waits.n <= 4 and waits.u.load()["state"] == "behind"
+
+
+def test_a_run_that_waited_long_enough_does_not_go_on_to_the_next_build(waits, monkeypatch):
+    runs = []
+
+    def one(run):
+        runs.append(1)
+        waits.want.write_text(("d" if len(runs) % 2 else "e") * 40 + "\n")
+        waits.u.turn_waited += 0.6 * autoupdate.TURN_WAIT_S
+        return 0
+    monkeypatch.setattr(waits.u, "locked", one)
+    assert waits.u.run() == 0 and len(runs) == 2
 
 
 def test_a_long_wait_ends_the_run_and_shows_as_behind(waits):

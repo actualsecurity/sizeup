@@ -155,11 +155,15 @@ def test_a_station_the_hub_does_not_take_keeps_up_to_date_too(tmp_path, monkeypa
         h.close()
 
 
-def test_other_refusals_say_nothing_about_a_build():
+def test_other_refusals_say_nothing_about_a_build(monkeypatch):
     from sizeup.cloud.client import HubError
     from sizeup.cloud.station import StationLink
     link = object.__new__(StationLink)
     link.not_taken = False
+    monkeypatch.delenv("SIZEUP_BUILDS_PASS", raising=False)      # today's station: as ever, whatever the hub says
+    link._not_taken(HubError("no", 409, reason="multi_station_off", body={"build": B}))
+    assert not link.not_taken
+    monkeypatch.setenv("SIZEUP_BUILDS_PASS", "1")
     for e in (HubError("no", 0), HubError("no", 401, reason="token_revoked", body={"build": B}), HubError("no", 503, body={"build": B})):
         link._not_taken(e)                                       # (no Watch here: touching it would raise)
     assert not link.not_taken

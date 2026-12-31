@@ -90,12 +90,16 @@ class Turns:
             return {"on": True, "why": "the hub can't tell now"}
 
     def _word(self, me, now: float) -> dict:
-        self._load()
         members = self.members()
         if len(members) < 2:
-            if self.held or self.stop or self.asked:
-                self._keep(None, None, {})
+            try:
+                self._load()
+                if self.held or self.stop or self.asked:
+                    self._keep(None, None, {})
+            except Exception as e:  # noqa: BLE001 - tidying up: one station never waits for it
+                self.log(f"turns: not cleared: {type(e).__name__}")
             return {"on": False}
+        self._load()
         views = {m.id: m.turn(now) for m in members}
         self._step(views, now)
         v = views.get(me.id)

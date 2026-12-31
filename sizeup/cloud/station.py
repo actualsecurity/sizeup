@@ -87,7 +87,7 @@ from sizeup.cad.alarms import MAX_AGE_S as ALARM_MAX_AGE_S
 from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cloud.aircraftlink import AircraftForwarder
 from sizeup.cloud.adapters import request_reset
-from sizeup.cloud.autoupdate import Watch
+from sizeup.cloud.autoupdate import Watch, builds_pass
 from sizeup.cloud.clockreport import ClockReport
 from sizeup.cloud.client import BLOCKED, BLOCKED_SAID, REFUSED_HINT, REJECTED, Backoff, HubClient, HubError
 from sizeup.cloud.health import Metrics, station_metrics
@@ -1297,11 +1297,11 @@ class StationLink:
             self._stop.wait(0.05)           # a burst of changes goes up as one update
 
     def _not_taken(self, e: HubError) -> None:
-        """The hub knows this station and takes another one (multi_station_off): it still keeps up to date. It covers
-        nothing, so it needs no turn."""
-        build = (e.body or {}).get("build")
-        if e.status != 409 or e.reason != "multi_station_off":
+        """The hub knows this station and takes another one (multi_station_off): a NixOS one still keeps up to date (one
+        on Ubuntu stays as it is, as ever). It covers nothing, so it needs no turn."""
+        if e.status != 409 or e.reason != "multi_station_off" or not builds_pass():
             return
+        build = (e.body or {}).get("build")
         self.not_taken = True
         if isinstance(build, str) and build:
             self.updates.turn(None)

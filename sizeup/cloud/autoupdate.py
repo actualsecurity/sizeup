@@ -535,6 +535,11 @@ def _newest_failed(failed: dict, n: int) -> dict:
 
 # -- the station process's side ----------------------------------------------------------------------
 
+def builds_pass() -> bool:
+    """A NixOS station (station.nix), whose builds lie in a private storage."""
+    return os.environ.get("SIZEUP_BUILDS_PASS") == "1"
+
+
 class Watch:
     """In the sizeup process (StationLink): the hub's build from each answer -> the want file the
     root updater acts on. Never runs git, never restarts anything."""
@@ -616,7 +621,7 @@ class Watch:
     def pass_wanted(self) -> bool:
         """On NixOS the builds lie in a private storage ($SIZEUP_BUILDS_PASS): time to ask the hub for a pass?"""
         now = self.clock()
-        if self.want is None or os.environ.get("SIZEUP_BUILDS_PASS") != "1" or now - self._pass_asked < PASS_AGAIN_S \
+        if self.want is None or not builds_pass() or now - self._pass_asked < PASS_AGAIN_S \
                 or self._pass_until - now > PASS_LEFT_S or not self.behind():
             return False
         self._pass_asked = now
@@ -1830,12 +1835,14 @@ class Updater:
                 return busy_rc
             return fn()
 
+    turn_waited = 0.0                   # in this run, over all the builds it went on to (its unit has 3 h)
+
     def run(self) -> int:
         rc = 0
         for _ in range(RUNS):           # the hub moved again while this ran (or while it waited: update()): once more
             want_before = self.read_want()
             rc = self.locked(self._run)
-            if self.read_want() == want_before:
+            if self.read_want() == want_before or self.turn_waited >= TURN_WAIT_S:
                 break
         return rc
 
@@ -1916,6 +1923,8 @@ class Updater:
             now = self.clock()
             if phase:
                 spent[phase] = spent.get(phase, 0.0) + now - prev
+                if phase == "turn":
+                    self.turn_waited += now - prev
             prev = now
             # sizeup-station autoupdate off (or [station] auto_update = false) while it waits: nothing switches
             self._settings = None
@@ -1960,7 +1969,7 @@ class Updater:
                 if not ph:
                     break
                 why, until = not_yet, now + 3600.0
-                if spent.get("turn", 0.0) >= TURN_WAIT_S:
+                if self.turn_waited >= TURN_WAIT_S:
                     self.note(f"auto-update: {tag}: still waiting for its turn ({why}): going on at the next check")
                     self.save(st, state="behind", current=build, hold=None)
                     return False, {"waited": now - t0}
