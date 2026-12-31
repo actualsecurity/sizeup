@@ -3930,7 +3930,7 @@ class Sources:
             return []
         self._towns()
         event = self.store.incident(iid)
-        if event["status"] not in OPEN or not self._has_feed(iid):
+        if event["status"] not in OPEN or not self._has_feed(iid) or self.store.notice(iid):
             return []
         event, out = self._open_call(event), []
         for r in rows:
@@ -3938,11 +3938,19 @@ class Sources:
             page = laterpage.Page(d["said"], r["at"], d["text"], frozenset(d["units"]), tuple(d.get("towns") or ()),
                                   frozenset(d.get("family") or ()))
             joined = self.store.incident(r["into_id"])
+            if self._said_worse(r["card_id"], r["into_id"]):
+                continue                          # what it said stays with the call it was said on: nothing is undone
             if laterpage.own_event(page, self._open_call(joined), event) and self.store.one(
                     "SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id = ? AND merged_at IS NOT NULL AND "
                     "undone_at IS NULL", (r["card_id"], r["into_id"])):
                 out.append(r)
         return out
+
+    def _said_worse(self, card: int, into: int) -> bool:
+        """The page on `into` (its monitor incident) announced something worse or somebody trapped there."""
+        ref = str(self.store.incident(card)["source_ref"] or "").split(":")           # "monitor:<incident>"
+        return len(ref) > 1 and self.store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step = ?",
+                                               (into, f"{worse_mod.PAGE_SAID}:{ref[1]}")) is not None
 
     def split_join(self, card: int, into: int, to: int, move=None) -> None:
         """The page's reports and what they did taken off `into` and put on `to`, its own county event: the card stays

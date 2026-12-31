@@ -9,7 +9,7 @@ page moves there (own_event). Pure functions: what joins, and what moves. sizeup
                 "near": the same street a few numbers away, or a cross street of the call; only the same family of
                 call, and when the page names rigs already on it or nothing else of ours is open
     says        the page's address when its number or street is not the call's: the call and its alert show it
-    own_event   the county's later event at the page's place, dispatched around the page"""
+    own_event   the county's later event of the page's kind at its place, dispatched around the page"""
 
 from __future__ import annotations
 
@@ -234,8 +234,10 @@ def page_call(page: Page, calls: Sequence[Open], theirs: bool = False) -> Join |
 
 
 def own_event(page: Page, joined: Open, event: Open) -> bool:
-    """A county event that came after the page joined a call: the page's own. At the page's place, dispatched around
-    the page, and closer to it than the joined call was."""
-    return (event.county and event.id != joined.id and abs(page.at - event.dispatched) <= AROUND_S
+    """A county event that came after the page joined a call: the page's own. The kind of call the page says (unknown
+    on either side: not it), at the page's place, dispatched around the page, and closer to it than the joined call
+    was."""
+    return (event.county and event.id != joined.id and bool(page.family & event.family)
+            and abs(page.at - event.dispatched) <= AROUND_S
             and abs(page.at - event.dispatched) < abs(page.at - joined.dispatched)
             and not never_joins(page.text) and same_place(page, event))

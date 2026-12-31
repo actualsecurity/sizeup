@@ -297,11 +297,13 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
             title = _line(f"Upgrade: {title}", TITLE_MAX)
         if now_is and not ended:
             said, _, heard = now_is["label"].partition(". Page says ")
-            head = said.split(",")[0]
-            if head in ("Upgrade", "Update"):                    # a page that joined by its place: the call's type
-                said = f"{head}: {title}"
+            # nothing but the word: the call's type says what (a bare "Upgrade" reads as it did where PCFD dispatches)
+            if said == "Update" or said == "Upgrade" and cad.auto.mode() == "60control":
+                said = f"{said}: {title}"
             said = said if said.startswith(("Upgrade", "Update:")) else f"Now: {said}"
             title = _line(f"{said}. Page says {heard}" if heard else said, TITLE_MAX)
+            if heard:                                            # both addresses where the crew looks for one
+                where = f"{where or NO_ADDRESS} · page says {heard.split(', ')[0]}"
         if ended:
             word = "Call closed" if r["status"] == "closed" else "Cancelled"
             title, where = word, " · ".join(x for x in (title, where) if x)

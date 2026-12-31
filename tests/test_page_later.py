@@ -8,6 +8,7 @@ import json
 import pytest
 
 from sizeup.cad import sources as src
+from sizeup.cad import worse as worse_mod
 from sizeup.cad.laterpage import Join, Open, Page, own_event, page_call
 from sizeup.cad.laterpage import says as src_says
 from sizeup.api.v1.responding import ResponderService
@@ -128,7 +129,7 @@ def test_a_later_page_at_the_place_joins_and_sounds(tmp_path, where):
     got = rig.page("p2", later(where, what="commercial alarm" if where.startswith("4 ") else "water condition"), fresh=True)
     assert got["id"] == a and [i["id"] for i in calls(rig)] == [a]
     alert = phone_title(rig, a)
-    assert alert.raised > before and alert.title.startswith("Update: Alarm" if where.startswith("4 ") else f"Update: Service ({CALL})") and alert.body == "47 Sampleford Ave"
+    assert alert.raised > before and alert.title.startswith("Update: Alarm" if where.startswith("4 ") else f"Update: Service ({CALL})") and alert.body == "47 Sampleford Ave" + (" · page says 4 Sampleford Avenue" if where.startswith("4 ") else "")
     assert "L31" in rigs(rig, a)
     assert worse(rig, a)["label"] == ("Update. Page says 4 Sampleford Avenue" if where.startswith("4 ") else f"Update: Service ({CALL})")
     assert any(x.startswith("Updated ") for x in lines(rig, a))
@@ -842,7 +843,7 @@ def test_the_page_said_again_is_no_second_alert(tmp_path, at):
     ("upgrade of your last alarm, brush fire", f"Upgrade: Brush fire ({CALL})"),
     ("upgrade your last alarm, person trapped in an elevator", f"Upgrade: Person trapped, elevator ({CALL})"),
     ("full department response to your last alarm", "Upgrade: full department response"),
-    ("upgrade your last alarm to a structure fire", "Upgrade: Structure fire"),
+    ("upgrade your last alarm to a structure fire", "Upgrade, structure fire"),
 ])
 def test_the_last_alarm_upgraded_says_what_the_page_says(tmp_path, text, title, at):
     rig, a = scene(tmp_path)
@@ -951,3 +952,120 @@ def test_pcfd_dispatching_says_nothing_more(tmp_path):
     rig.poll()
     rig.page("p2", later(what="a person trapped in an elevator"), fresh=True)
     assert "trapped" not in phone_title(rig, a).title.lower() and worse(rig, a) is None
+
+
+# -- review of fc26a9d5 --------------------------------------------------------------------------------------------------
+
+
+def test_own_event_takes_only_the_pages_own_kind_of_call():
+    old, ems = call(1), frozenset({"ems"})
+    assert not own_event(page(), old, call(2, disp=1850.0, family=ems))
+    assert not own_event(page(), old, call(2, disp=1850.0, family=frozenset()))
+    assert not own_event(page(family=frozenset()), old, call(2, disp=1850.0))
+    assert not own_event(page(units=("E60",), family=frozenset()), old, call(2, disp=1850.0, family=frozenset()))
+
+
+def then_the_county(rig, a, typ, at=1900, units=()):
+    rig.at(at)
+    rig.poll()
+    b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", units, typ=typ, dt=at - 40)
+    assert b != a
+    return b
+
+
+def not_split(rig, a, b, had):
+    assert rigs(rig, a) == had and "L31" not in rigs(rig, b)
+    assert rig.cad.store.one("SELECT split_into FROM page_joins")["split_into"] is None
+    assert not any("has its own event" in x for x in lines(rig, a))
+
+
+@pytest.mark.parametrize("what", ["water condition", "heavy smoke showing, upgrade to a structure fire"])
+@pytest.mark.parametrize("typ", ["ALS", "NOTIF/WATER", "SOMETHING ODD"])
+def test_no_split_into_another_kind_of_event_or_a_notice(tmp_path, typ, what):
+    rig = Whole(tmp_path)
+    rig.cad.auto.set_mode("60control", "test")
+    a = feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ="STRU" if "fire" in what else "ALARM/COMM")
+    rig.at(400)
+    rig.poll()
+    assert rig.page("p2", later(what=what), fresh=True)["id"] == a
+    had, was = rigs(rig, a), (rig.cad.store.incident(a)["type"], worse(rig, a))
+    b = then_the_county(rig, a, typ, at=480)
+    not_split(rig, a, b, had)
+    assert (rig.cad.store.incident(a)["type"], worse(rig, a)) == was
+
+
+@pytest.mark.parametrize("what, readings", [
+    ("structure fire, one person trapped", 1), ("person stuck in the elevator", 1), ("gas leak", 1),
+    ("one person trapped", 1), ("person not breathing", 1),
+    ("structure fire, one person trapped", 2), ("person stuck in the elevator", 2), ("one person trapped", 2),
+])                                                   # (a second reading announces only somebody trapped)
+def test_a_page_that_said_something_worse_is_never_split_off(tmp_path, what, readings):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(what=what if readings == 1 else "commercial alarm"), fresh=True)
+    if readings == 2:
+        rig.page("p2", later(what=what))
+    had, was = rigs(rig, a), (rig.cad.store.incident(a)["type"], worse(rig, a), phone_title(rig, a).title)
+    assert was[1]
+    b = then_the_county(rig, a, "ALARM/COMM")
+    not_split(rig, a, b, had)
+    assert (rig.cad.store.incident(a)["type"], worse(rig, a), phone_title(rig, a).title) == was
+    alert = phone_title(rig, b)
+    assert not alert.told_only and not alert.merged_into and alert.title == CALL
+
+
+def test_a_rig_the_county_lists_on_the_second_event_goes_by_the_countys_own_rule(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(what="one person trapped"), fresh=True)
+    b = then_the_county(rig, a, "ALARM/COMM", units=("L31",))
+    # (not the split's move: the county's own rule for a rig already on another of its calls)
+    assert any(x.startswith("L31 on ") and x.endswith(": not moved") for x in lines(rig, b))
+    assert "L31" in rigs(rig, a) and worse(rig, a)
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+@pytest.mark.parametrize("what", [
+    "no one was trapped", "nobody was trapped", "nobody appears to be trapped", "no persons trapped",
+    "no patients were trapped", "no residents trapped", "no children were trapped", "no passengers trapped",
+    "extrication not required", "the passenger has been extricated", "smoke trapped in the attic",
+    "no injuries or entrapment",
+])
+def test_more_words_for_nobody(tmp_path, what, at):
+    rig, a, alert, _ = heard(tmp_path, what, at)
+    assert "trapped" not in alert.title.lower()
+
+
+@pytest.mark.parametrize("what", [
+    "unknown if anyone is trapped", "possibly trapped", "one person trapped, no other injuries",
+    "nobody trapped on one, one trapped on two", "heavy smoke, trapped occupant", "the driver has not been extricated",
+    "the driver is being extricated",
+])
+def test_in_doubt_somebody_is_trapped(what):
+    assert worse_mod.somebody_trapped(f"Port Chester Fire Department, Ladder 31, 47 Sampleford Avenue, {what}.")
+
+
+@pytest.mark.parametrize("what, title", [("a person trapped", "Person trapped"),
+                                         ("a person trapped in an elevator", "Person trapped, elevator")])
+def test_the_page_toned_again_later_keeps_the_words(tmp_path, what, title):
+    rig, a, alert, _ = heard(tmp_path, what, 1800)
+    rig.at(3000)
+    rig.poll()
+    rig.page("p3", later(what=what), fresh=True)
+    assert phone_title(rig, a).title == f"Update: {title} ({CALL})"
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+@pytest.mark.parametrize("number", ["147", "40", "45"])
+@pytest.mark.parametrize("what", ["structure fire", "commercial alarm, one person trapped",
+                                  "commercial alarm, person not breathing"])   # (its kind: joins at another number)
+def test_a_worse_page_at_another_number_shows_both_addresses(tmp_path, what, number, at):
+    rig, a = scene(tmp_path)
+    rig.at(at)
+    rig.poll()
+    assert rig.page("p2", later(f"{number} Sampleford Avenue", what=what, units="Engine 60, "), fresh=True)["id"] == a
+    alert = phone_title(rig, a)
+    assert "47 Sampleford Ave" in alert.body and f"{number} Sampleford" in alert.body
+    assert f"Page says {number} Sampleford" in alert.title

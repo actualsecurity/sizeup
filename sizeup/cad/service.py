@@ -3292,6 +3292,7 @@ class Cad:
             self._page_upgraded(ev["id"], inc, owed)
         if ev:
             self._page_trapped(ev["id"], inc, last)
+            self._mark_said(ev["id"], inc, last)
             self._page_also(ev["id"], inc, notes)
             ev = self.store.incident(ev["id"])
         worse_mod.read_pages(self.store, getattr(inc, "pages", []) or [], getattr(inc, "page_text", []) or [])
@@ -3399,6 +3400,7 @@ class Cad:
             self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
         self._page_worse(into, inc, f, card=card)   # news that makes it worse sounds too ("not breathing"): before the merge
         self._page_trapped(into, inc, last, card=card)
+        self._mark_said(into, inc, last)          # under the lock: no county event takes the page from here on
         self.sources.join_upgrade(card, into)
         if upgrade:
             self._page_enrich(into, inc, f, lines)
@@ -3414,11 +3416,29 @@ class Cad:
         self.sources.upgrade_applied(card, into)
         if later:
             page = self.sources.later_page(at, f["address_raw"] or f["address"],
-                                           {"words": inc.page_text, "units": inc.units})
+                                           {"f": f, "words": inc.page_text, "units": inc.units})
             self.sources.record_join(card, into, page, sorted(self._open_rigs(into) - before))
 
     def _last_worse(self) -> int:
         return self.store.one("SELECT MAX(rowid) AS n FROM incident_worse")["n"] or 0
+
+    def _mark_said(self, iid: int, inc, last: int) -> None:
+        """This page announced something worse on the call (rows after `last`), or says somebody is trapped there: it is
+        never split off to another event (#1665)."""
+        try:
+            if self.auto.mode() != "60control" or not self.sources._has_feed(iid):
+                return
+            steps = ", ".join("?" * len(worse_mod.STEPS))
+            if self.store.one(f"SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND rowid > ? AND told = 1 AND "
+                              f"step IN ({steps})", (iid, last, *worse_mod.STEPS)) is None \
+                    and not any(worse_mod.somebody_trapped(t) for t in getattr(inc, "page_text", None) or []):
+                return
+            with self.store.tx() as db:
+                worse_mod.seen(db, iid, {f"{worse_mod.PAGE_SAID}:{inc.id}": ""}, self.clock())
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the page stands whatever this does
+            self.log(f"CAD: page said: {type(e).__name__}")
 
     def _page_trapped(self, iid: int, inc, last: int, card: int | None = None) -> None:
         """A page on a county call that says somebody is trapped, in any words, sounds it once, with the call (60
@@ -3443,8 +3463,11 @@ class Cad:
                     if not self.sources._has_feed(iid):
                         worse_mod.seen(db, iid, {f"{worse_mod.SOMEONE}:{page}": words}, now)
                         continue
-                    if db.execute("UPDATE incident_worse SET label = label || ', ' || ? WHERE incident_id = ? AND told = 1 "
-                                  "AND rowid > ?", (words, iid, last)).rowcount == 0:
+                    # (before ". Page says <address>")
+                    if db.execute("UPDATE incident_worse SET label = CASE instr(label, '. Page says ') WHEN 0 THEN label || "
+                                  "', ' || ? ELSE substr(label, 1, instr(label, '. Page says ') - 1) || ', ' || ? || "
+                                  "substr(label, instr(label, '. Page says ')) END WHERE incident_id = ? AND told = 1 AND "
+                                  "rowid > ?", (words, words, iid, last)).rowcount == 0:
                         what = self._with_call(iid, words)
                         step = worse_mod.UPGRADE + str(page)
                         worse_mod.record(self.store, db, call, {step: f"Update: {what[0].upper()}{what[1:]}"}, now,

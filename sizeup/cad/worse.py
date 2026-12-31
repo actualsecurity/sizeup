@@ -124,13 +124,16 @@ _HOLDS_PEOPLE = re.compile(r"\b(?:fire|flames|smoke|vehicle|car|truck|auto|bus|v
                            r"roll ?over|overturn\w*|pin job|train|collaps\w*|cave in|machine\w*|conveyor|equipment|water|"
                            r"river|pond|pool|flood\w*|ice|fell|fall|fallen|confined space|trench|hole|shaft|debris)\b")
 _NOT_PEOPLE = re.compile(r"\b(?:animal|bird|cat|dog|deer|raccoon|squirrel|water)s?(?: is| are)? $")
+_NOT_HELD = re.compile(r"\b(?:smoke|heat|fumes|air)(?: is| was)? $")      # "smoke trapped in the attic"
 # somebody trapped, whatever holds them (a lift, a door: no step of its own): said beside the call (somebody_trapped)
 _PERSON = (r"(?:persons?|people|someone|somebody|one|child|children|kid|baby|occupants?|residents?|patients?|man|woman|"
-           r"male|female|party|parties|subjects?|workers?|victims?|members?)")
+           r"male|female|party|parties|subjects?|workers?|victims?|members?|passengers?)")
 _STUCK = (rf"\b{_PERSON}(?: (?:is|are|was|now|still|currently|being))* stuck\b|"
           r"\bstuck (?:in|inside|on|behind) (?:a |an |the )?(?:elevator|lift|doors?|bathroom|room)\b")
 _SOMEBODY = re.compile(rf"{_TRAPPED.pattern}|{_STUCK}")
 SOMEONE = "someone"                            # incident_worse.step: it has been said on the call (+ ":<page id>": heard)
+# incident_worse.step (+ ":<monitor incident>"): that page announced something worse or somebody trapped here
+PAGE_SAID = "page_said"
 _LEVEL = re.compile(r"\b(?P<n>second|2nd|third|3rd|fourth|4th|fifth|5th) alarm\b")
 _LEVELS = {"second": "alarm2", "2nd": "alarm2", "third": "alarm3", "3rd": "alarm3", "fourth": "alarm4",
            "4th": "alarm4", "fifth": "alarm5", "5th": "alarm5"}
@@ -150,16 +153,20 @@ _LEVEL_AFTER = re.compile(r"(?: assignment| response)?(?: (?:structure|working) 
                           r"(?=$| (?:all|respond\w*|engine|ladder|tower|rescue|squad|truck|units?|members|companies|60 control|"
                           r"control|time|cross|please|port chester|rye|\d)))")
 # a negation counts only directly before the statement, with nothing between but these
-_FILLERS = (r"(?:(?:sign|signs|evidence|report|reports|indication|mention) of|(?:smoke|heat|flames?) (?:or|and|nor)|a|an|any|"
-            r"the|active|visible|actual|going to be|longer|reported|further|of|more|such|one|is|are|currently|people|persons?|"
-            r"occupants?|victims?)")
+_FILLERS = (r"(?:(?:sign|signs|evidence|report|reports|indication|mention) of|(?:smoke|heat|flames?|injur\w*) (?:or|and|nor)|"
+            r"(?:appears?|seems?) to be|a|an|any|the|active|visible|actual|going to be|longer|reported|further|of|more|such|"
+            r"one|is|are|was|were|be|currently|people|persons?|occupants?|victims?|patients?|residents?|children|"
+            r"passengers?)")
 _NEGATOR = re.compile(r"\b(?:no|not|isn t|nobody|negative|without|denies|check(?:ing)? (?:for|on)|rule(?:d)? out|"
                       r"cancel(?:ling|led)?|disregard|unfounded|false|prior|previous|previously|earlier)(?: " + _FILLERS + r")* *$")
 # a statement, right after it, that it is over
 _TAKEN_BACK = re.compile(r"(?:(?: (?:is|was|s|has|been|now|all|reported|reportedly|being))* (?:extinguished|knocked down|"
                          r"under control|cancelled|canceled|unfounded|ruled out|put out(?! (?:a|an|the|on|another)\b))\b"
                          r"|(?: (?:is|was|s|has been))(?: now)? out\b(?! (?:of|the|front|rear|back|a|side)\b)"
-                         r"| (?:disregard|false alarm)\b)")
+                         r"| (?:disregard|false alarm)\b|(?: (?:is|was))? not (?:required|needed|necessary)\b)")
+# "the passenger has been extricated": nobody is trapped any more ("has not been", "is being" still are)
+_FREED = re.compile(r"\b(?:has been|have been|been|was|were|is|are|already|successfully) $")
+_NOT_YET = re.compile(r"\b(?:not|hasn t|haven t|isn t)(?: yet)?(?: been)? $")
 # "fire out" alone ends it only at the end of its clause
 _OUT = re.compile(r"(?: now)? out(?: on arrival)?\b")
 _STOVE_OUT = re.compile(r"\bfood (?:on|in) (?:the |a )?(?:stove|oven|microwave)(?: is| was)?(?: now)? out on arrival\b")
@@ -222,6 +229,8 @@ def _said(pattern, t: str, breaks: set[int], unsure=None):
         if m[0] == "cpr" and (_CPR_ON.match(t, m.end()) or _CPR_DOING.search(before)):
             negated = False
         out = _OUT.match(t, m.end())
+        if m[0] == "extricated" and _FREED.search(before) and not _NOT_YET.search(before):
+            negated = True
         if negated or _TAKEN_BACK.match(t, m.end()) or (out and (out.end() in breaks or out.end() == len(t))) \
                 or (unsure and unsure.search(before)):
             continue
@@ -231,12 +240,12 @@ def _said(pattern, t: str, breaks: set[int], unsure=None):
 
 def somebody_trapped(text: str) -> str:
     """"person trapped" ("person trapped, elevator") when a page's words say somebody is trapped, stuck or entrapped
-    and don't deny it; else ""."""
+    and don't deny it; else "". In doubt ("unknown if anyone is trapped") it counts."""
     t, breaks = _words(text)
     if _PRACTICE.search(t):
         return ""
-    m = _said(_SOMEBODY, t, breaks, unsure=_UNKNOWN)
-    if not m or _NOT_PEOPLE.search(t[:m.start()]):
+    m = _said(_SOMEBODY, t, breaks)
+    if not m or not _a_person(t, breaks, m):
         return ""
     return "person trapped, elevator" if re.search(r"\belevator\b|\b(?:in|inside) (?:a |the )?lift\b", t) \
         else "person trapped"
@@ -247,6 +256,12 @@ def said_trapped(store, inc: dict, page_id: str) -> bool:
     return "trapped" in known(store, inc, "radio") or store.one(
         "SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step IN (?, ?)",
         (inc["id"], SOMEONE, f"{SOMEONE}:{page_id}")) is not None
+
+
+def _a_person(t: str, breaks: set[int], m) -> bool:
+    """Not an animal, water or smoke that is trapped ("heavy smoke, trapped occupant": a clause ended between)."""
+    before = t[:m.start()]
+    return not (_NOT_PEOPLE.search(before) or _NOT_HELD.search(before) and m.start() - 1 not in breaks)
 
 
 def elsewhere(text: str, inc: dict) -> bool:
@@ -310,7 +325,7 @@ def matches(text: str, typ: str = "", sub: str = "") -> list[tuple[str, str, str
         if m:
             out.append((step, m[0], near(m, 6, 6)))
     m = _said(_TRAPPED, t, breaks, unsure=_UNKNOWN)
-    if m and holds and not lifts and not _NEVER_TRAPPED.search(near(m, 6, 6)) and not _NOT_PEOPLE.search(t[:m.start()]):
+    if m and holds and not lifts and not _NEVER_TRAPPED.search(near(m, 6, 6)) and _a_person(t, breaks, m):
         out.append(("trapped", m[0], near(m, 6, 6)))
     return out
 
@@ -525,13 +540,12 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
     found = newly(store, inc, word_steps(text, inc["type"], inc["subtype"]), inc["type"], "radio")
     head = "Upgrade" if found else head
     trapped = somebody_trapped(text) if cad.auto.mode() == "60control" else ""
-    if trapped and said_trapped(store, inc, page_id):
-        trapped = ""
+    first = bool(trapped) and not said_trapped(store, inc, page_id)
     if trapped and not found:                              # "Update: Person trapped (Alarm · Commercial)", and it sounds
         full = "full department response"
         words = cad._with_call(iid, trapped)
         what = f"{full}, {words}" if full in what else words[0].upper() + words[1:]
-        always = True
+        always = always or first
     said = f"{head}: {what}" if what else head
     if not always and not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
                                "undone_at IS NULL AND at >= ?", (iid, now - UPGRADE_REPEAT_S)):
