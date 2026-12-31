@@ -112,3 +112,24 @@ def test_the_drivers_lists_words(on, browser, width):  # noqa: F811
     shot(pg, f"drives-{width}", ".s-person-page > :nth-child(2)")
     fits(pg)
     done(pg)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_driving_qualification_with_no_rig_is_marked_on_the_row(on, browser, width):  # noqa: F811
+    units(on)
+    me = jordan(on)
+    ecc = next(q["id"] for q in on.cad.settings.profile_lists()["quals"] if q["short"] == "ECC")      # (a driver's)
+    on.cad.settings_post("profiles", {"action": "assign", "id": me, "quals": [ecc]})
+    pg = open_page(browser, on, "/cad#settings/app/users/people", PLATFORM, [], width=width)
+    row = pg.locator(f"ol.users li[data-id='{me}']")
+    row.wait_for()
+    assert pg.locator(".s-p-norig").count() == 0                              # a hub from before: nothing
+    newer(pg, {}, [])
+    row.locator(".s-p-norig").wait_for()
+    assert row.locator(".s-p-norig").inner_text() == "Drives no rig yet" and pg.locator(".s-p-norig").count() == 1
+    shot(pg, f"no-rig-{width}", "#s-users")
+    fits(pg)
+    on.cad.settings_post("driver_lists", {"action": "add", "id": me, "unit": "E91"})
+    pg.evaluate("sLoad()")
+    pg.wait_for_function("!document.querySelector('.s-p-norig')")
+    done(pg)

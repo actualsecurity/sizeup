@@ -32,3 +32,11 @@ def test_a_rig_has_a_driver_when_somebody_coming_on_it_is_not_crew():
              []]
     out = rules(f"console.log(JSON.stringify({json.dumps(calls)}.map((c) => [...R.noDriver(c)])))")
     assert out == [[], ["E91"], ["E91"], ["E91"], [], []]
+
+
+def test_a_driving_qualification_and_no_rig_ticked():
+    quals = [{"id": "ecc", "driver": True}, {"id": "emt", "driver": False}]
+    cases = [(["ecc"], None), (["ecc"], []), (["ecc"], ["E91"]), (["ecc"], ["E99"]), (["emt"], []), ([], []), (None, None)]
+    out = rules(f"""console.log(JSON.stringify({json.dumps(cases)}.map(([held, listed]) =>
+      R.drivesNone({json.dumps(quals)}, held, listed, ["E91"]))))""")
+    assert out == [True, True, False, True, False, False, False]       # (E99: not one that can be given)

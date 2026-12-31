@@ -11,7 +11,13 @@ const PeopleRules = (() => {
     return new Set(coming.map((x) => x.rig).filter((r) => !driven.has(r)));
   }
 
-  return { noDriver };
+  // A driving qualification (quals: the settings' list, `driver` true) and none of the rigs that can be given (units)
+  // ticked on their drivers list: they drive no rig (#1678).
+  function drivesNone(quals, held, listed, units) {
+    return quals.some((q) => q.driver && (held || []).includes(q.id)) && !(listed || []).some((u) => units.includes(u));
+  }
+
+  return { noDriver, drivesNone };
 })();
 if (typeof window !== "undefined") window.PeopleRules = PeopleRules;
 if (typeof module !== "undefined") module.exports = PeopleRules;

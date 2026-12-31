@@ -2714,6 +2714,12 @@ function sPersonRow(o) {
   const quiet = Object.assign(el("span", "chip s-state pending s-p-alerts", "Alerts not set up"),
     { hidden: true, title: "None of their signed-in phones has alerts set up" });
   state.append(quiet);
+  const p = S.data.profiles, d = S.data.driver_lists;
+  if (o.active && p && d && sCars() && PeopleRules.drivesNone(p.quals, o.quals, d.lists[o.id], d.units)) {   // (#1678)
+    const none = el("span", "chip s-state default s-p-norig", "Drives no rig yet");
+    none.title = "A driving qualification, and no rig ticked on their drivers list";
+    state.append(none);
+  }
   const title = sTitleShort(o), me = sAsWho(o), line = Who.parts(me);
   const name = el("span", "s-p-name");      // (the name alone is cut with an ellipsis)
   name.append(...Who.spaced(Who.nodes(me, { callsign: false, titled: false })));
