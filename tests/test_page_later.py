@@ -813,7 +813,7 @@ def test_a_worse_page_sounds_what_it_says_once(tmp_path, what, title, typ, at):
 @pytest.mark.parametrize("what, says", [
     ("brush fire", "Brush fire"),
     ("an elevator emergency", "Elevator"),
-    ("a person trapped in an elevator", "Elevator"),          # (worse.py: never a lift's)
+    ("a person trapped in an elevator", "Person trapped, elevator"),   # (#1665: said, not "Upgrade")
     ("water condition", "Service"),
     ("medical emergency", "EMS assist"),
 ])
@@ -840,7 +840,7 @@ def test_the_page_said_again_is_no_second_alert(tmp_path, at):
 @pytest.mark.parametrize("at", [60, 1800])
 @pytest.mark.parametrize("text, title", [
     ("upgrade of your last alarm, brush fire", f"Upgrade: Brush fire ({CALL})"),
-    ("upgrade your last alarm, person trapped in an elevator", f"Upgrade: Elevator ({CALL})"),
+    ("upgrade your last alarm, person trapped in an elevator", f"Upgrade: Person trapped, elevator ({CALL})"),
     ("full department response to your last alarm", "Upgrade: full department response"),
     ("upgrade your last alarm to a structure fire", "Upgrade: Structure fire"),
 ])
@@ -867,6 +867,10 @@ PLAZA = "12 SAMPLE RD PORT_CHESTER : @SAMPLE PLAZA"
     ("a structure fire", "Engine 62", "Structure fire"),                            # worse
     ("a brush fire", "Engine 63", f"Update: Brush fire ({CALL})"),                  # ... and of another kind
     ("an elevator emergency", "Engine 63", f"Update: Elevator ({CALL})"),
+    ("a person trapped", "Engine 62", f"Update: Person trapped ({CALL})"),           # somebody trapped always sounds
+    ("a person trapped in an elevator", "Engine 62", f"Update: Person trapped, elevator ({CALL})"),
+    ("a person trapped behind a door", "Engine 63", f"Update: Person trapped ({CALL})"),
+    ("a fire alarm, nobody trapped", "Engine 62", None),
 ])
 def test_a_page_soon_after_the_call_sounds_for_news(tmp_path, gaz, where, said, ago, what, units, title):  # noqa: F811
     rig = Call(gaz, "60control")
@@ -878,3 +882,72 @@ def test_a_page_soon_after_the_call_sounds_for_news(tmp_path, gaz, where, said, 
     alert = phone_title(rig, on())
     assert bool(alert.raised) == (title is not None)
     assert title is None or alert.title.split(": ", 1)[-1] == title.split(": ", 1)[-1]   # ("Now:" or "Upgrade:")
+
+
+# -- somebody trapped ----------------------------------------------------------------------------------------------------
+
+TRAPPED, LIFT = f"Update: Person trapped ({CALL})", f"Update: Person trapped, elevator ({CALL})"
+
+
+@pytest.mark.parametrize("at, units", [(60, "Engine 60, "), (60, "Ladder 31, "), (1800, "Engine 60, ")])
+@pytest.mark.parametrize("what, title", [
+    ("a person trapped", TRAPPED),
+    ("a person trapped in an elevator", LIFT),
+    ("a person trapped behind a door", TRAPPED),
+    ("people stuck in the elevator", LIFT),
+    ("stuck in an elevator", LIFT),
+    ("a child stuck behind a door", TRAPPED),
+    ("report of an entrapment", TRAPPED),
+])
+def test_somebody_trapped_is_said_with_the_call_and_sounds_once(tmp_path, what, title, at, units):
+    rig, a, alert, sounded = heard(tmp_path, what, at, units=units)
+    assert sounded and alert.title == title == worse(rig, a)["label"]
+    assert rig.cad.store.incident(a)["type"] == "ALARM"
+    rig.at(at + 20)
+    rig.page("p2", later(what=f"{what}, {what}", units=units))           # a second reading
+    rig.at(at + 40)
+    rig.page("p3", later(what=what, units=units))                        # said again
+    assert phone_title(rig, a).raised == alert.raised
+    assert len([x for x in lines(rig, a) if x.startswith("Updated ")]) == 1
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+@pytest.mark.parametrize("what", ["nobody trapped", "no one stuck", "no one is stuck in the elevator", "no entrapment",
+                                  "a cat stuck in an elevator", "the elevator is stuck"])
+def test_words_that_deny_it_or_mean_no_person_are_not_said(tmp_path, what, at):
+    rig, a, alert, _ = heard(tmp_path, what, at)
+    assert "trapped" not in alert.title.lower()
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+@pytest.mark.parametrize("what, title", [
+    ("person not breathing, a person trapped behind a door", "Upgrade: Not breathing, person trapped"),
+    ("a person trapped in a vehicle", "Upgrade: People trapped"),        # (worse.py's own, as before)
+])
+def test_trapped_beside_something_worse(tmp_path, what, title, at):
+    rig, a, alert, sounded = heard(tmp_path, what, at)
+    assert sounded and alert.title == title == worse(rig, a)["label"]
+
+
+@pytest.mark.parametrize("text, title", [
+    ("upgrade your last alarm, person trapped", f"Upgrade: Person trapped ({CALL})"),
+    ("full department response to your last alarm, a person trapped",
+     f"Upgrade: full department response, person trapped ({CALL})"),
+])
+def test_trapped_said_by_an_upgrade_soon_after_another(tmp_path, text, title):
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", "Port Chester Fire Department, upgrade of your last alarm. Time out 1500.", fresh=True)
+    before = phone_title(rig, a).raised
+    rig.at(1900)
+    rig.page("p3", f"Port Chester Fire Department, {text}. Time out 1500.", fresh=True)
+    assert phone_title(rig, a).raised > before and phone_title(rig, a).title == title
+
+
+def test_pcfd_dispatching_says_nothing_more(tmp_path):
+    rig, a = scene(tmp_path, "pcfd")
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(what="a person trapped in an elevator"), fresh=True)
+    assert "trapped" not in phone_title(rig, a).title.lower() and worse(rig, a) is None

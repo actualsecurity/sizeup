@@ -3286,10 +3286,12 @@ class Cad:
         """_from_monitor, then what the page's place was read from on the event's timeline, once each."""
         notes: list[str] = []
         owed = self._upgrades_owed(inc)
+        last = self._last_worse()
         ev = self._from_monitor(inc, notes)
         if ev and owed:
             self._page_upgraded(ev["id"], inc, owed)
         if ev:
+            self._page_trapped(ev["id"], inc, last)
             self._page_also(ev["id"], inc, notes)
             ev = self.store.incident(ev["id"])
         worse_mod.read_pages(self.store, getattr(inc, "pages", []) or [], getattr(inc, "page_text", []) or [])
@@ -3388,7 +3390,7 @@ class Cad:
                       owed: list[tuple[str, str, float]]) -> None:
         """The page's card put on the call it is about: an upgrade sounds it again, with its scope and rigs; news only
         puts the page there. One call of sources._lock from the card's making: no alert for a new call."""
-        later = how == "later"
+        later, last = how == "later", self._last_worse()
         upgrade = how == upgrade_mod.UPGRADE or later
         before = self._open_rigs(into) if later else set()
         if later:
@@ -3396,6 +3398,7 @@ class Cad:
         elif upgrade:
             self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
         self._page_worse(into, inc, f, card=card)   # news that makes it worse sounds too ("not breathing"): before the merge
+        self._page_trapped(into, inc, last, card=card)
         self.sources.join_upgrade(card, into)
         if upgrade:
             self._page_enrich(into, inc, f, lines)
@@ -3413,6 +3416,47 @@ class Cad:
             page = self.sources.later_page(at, f["address_raw"] or f["address"],
                                            {"words": inc.page_text, "units": inc.units})
             self.sources.record_join(card, into, page, sorted(self._open_rigs(into) - before))
+
+    def _last_worse(self) -> int:
+        return self.store.one("SELECT MAX(rowid) AS n FROM incident_worse")["n"] or 0
+
+    def _page_trapped(self, iid: int, inc, last: int, card: int | None = None) -> None:
+        """A page on a county call that says somebody is trapped, in any words, sounds it once, with the call (60
+        Control dispatching): also where the page was otherwise silent, and beside what else was just announced (rows
+        after `last`). On a page's own card its alert is the card's: only noted as heard."""
+        try:
+            if self.auto.mode() != "60control":
+                return
+            call = self.store.incident(iid)
+            texts = list(getattr(inc, "page_text", None) or [])
+            starts = list(getattr(inc, "page_starts", None) or []) or [inc.opened] * len(texts)
+            fixed = self.store.one("SELECT at FROM incident_worse_fixed WHERE incident_id = ?", (iid,))
+            for page, text, start in zip(getattr(inc, "pages", None) or [], texts, starts):
+                words = worse_mod.somebody_trapped(text)
+                if not words or self.clock() - start > worse_mod.FRESH_S or (fixed and start <= fixed["at"]) \
+                        or worse_mod.assess(text) or worse_mod.elsewhere(text, call) \
+                        or call["status"] not in worse_mod.OPEN or self.store.notice(iid) \
+                        or worse_mod.said_trapped(self.store, call, str(page)):
+                    continue
+                now = self.clock()
+                with self.store.tx() as db:
+                    if not self.sources._has_feed(iid):
+                        worse_mod.seen(db, iid, {f"{worse_mod.SOMEONE}:{page}": words}, now)
+                        continue
+                    if db.execute("UPDATE incident_worse SET label = label || ', ' || ? WHERE incident_id = ? AND told = 1 "
+                                  "AND rowid > ?", (words, iid, last)).rowcount == 0:
+                        what = self._with_call(iid, words)
+                        step = worse_mod.UPGRADE + str(page)
+                        worse_mod.record(self.store, db, call, {step: f"Update: {what[0].upper()}{what[1:]}"}, now,
+                                         "radio", "Paging", (call["type"], call["subtype"]))
+                        if card is not None:
+                            db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND step = ?",
+                                       (card, iid, step))
+                    worse_mod.seen(db, iid, {worse_mod.SOMEONE: words}, now, src=card)
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the page stands whatever this does
+            self.log(f"CAD: trapped page: {type(e).__name__}")
 
     def _open_rigs(self, iid: int) -> set[int]:
         return {r["unit_id"] for r in self.store.q(

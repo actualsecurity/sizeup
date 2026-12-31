@@ -124,6 +124,13 @@ _HOLDS_PEOPLE = re.compile(r"\b(?:fire|flames|smoke|vehicle|car|truck|auto|bus|v
                            r"roll ?over|overturn\w*|pin job|train|collaps\w*|cave in|machine\w*|conveyor|equipment|water|"
                            r"river|pond|pool|flood\w*|ice|fell|fall|fallen|confined space|trench|hole|shaft|debris)\b")
 _NOT_PEOPLE = re.compile(r"\b(?:animal|bird|cat|dog|deer|raccoon|squirrel|water)s?(?: is| are)? $")
+# somebody trapped, whatever holds them (a lift, a door: no step of its own): said beside the call (somebody_trapped)
+_PERSON = (r"(?:persons?|people|someone|somebody|one|child|children|kid|baby|occupants?|residents?|patients?|man|woman|"
+           r"male|female|party|parties|subjects?|workers?|victims?|members?)")
+_STUCK = (rf"\b{_PERSON}(?: (?:is|are|was|now|still|currently|being))* stuck\b|"
+          r"\bstuck (?:in|inside|on|behind) (?:a |an |the )?(?:elevator|lift|doors?|bathroom|room)\b")
+_SOMEBODY = re.compile(rf"{_TRAPPED.pattern}|{_STUCK}")
+SOMEONE = "someone"                            # incident_worse.step: it has been said on the call (+ ":<page id>": heard)
 _LEVEL = re.compile(r"\b(?P<n>second|2nd|third|3rd|fourth|4th|fifth|5th) alarm\b")
 _LEVELS = {"second": "alarm2", "2nd": "alarm2", "third": "alarm3", "3rd": "alarm3", "fourth": "alarm4",
            "4th": "alarm4", "fifth": "alarm5", "5th": "alarm5"}
@@ -220,6 +227,26 @@ def _said(pattern, t: str, breaks: set[int], unsure=None):
             continue
         return m
     return None
+
+
+def somebody_trapped(text: str) -> str:
+    """"person trapped" ("person trapped, elevator") when a page's words say somebody is trapped, stuck or entrapped
+    and don't deny it; else ""."""
+    t, breaks = _words(text)
+    if _PRACTICE.search(t):
+        return ""
+    m = _said(_SOMEBODY, t, breaks, unsure=_UNKNOWN)
+    if not m or _NOT_PEOPLE.search(t[:m.start()]):
+        return ""
+    return "person trapped, elevator" if re.search(r"\belevator\b|\b(?:in|inside) (?:a |the )?lift\b", t) \
+        else "person trapped"
+
+
+def said_trapped(store, inc: dict, page_id: str) -> bool:
+    """The call has it already: announced, this page heard before, or its type and first alert say so."""
+    return "trapped" in known(store, inc, "radio") or store.one(
+        "SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step IN (?, ?)",
+        (inc["id"], SOMEONE, f"{SOMEONE}:{page_id}")) is not None
 
 
 def elsewhere(text: str, inc: dict) -> bool:
@@ -497,6 +524,14 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
     step = UPGRADE + str(page_id)
     found = newly(store, inc, word_steps(text, inc["type"], inc["subtype"]), inc["type"], "radio")
     head = "Upgrade" if found else head
+    trapped = somebody_trapped(text) if cad.auto.mode() == "60control" else ""
+    if trapped and said_trapped(store, inc, page_id):
+        trapped = ""
+    if trapped and not found:                              # "Update: Person trapped (Alarm · Commercial)", and it sounds
+        full = "full department response"
+        words = cad._with_call(iid, trapped)
+        what = f"{full}, {words}" if full in what else words[0].upper() + words[1:]
+        always = True
     said = f"{head}: {what}" if what else head
     if not always and not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
                                "undone_at IS NULL AND at >= ?", (iid, now - UPGRADE_REPEAT_S)):
@@ -540,6 +575,11 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
         if say_worse and found:
             db.execute("UPDATE incident_worse SET label = ? WHERE incident_id = ? AND at = ? AND told = 1",
                        (f"Upgrade: {label(found)}", iid, now))
+        if trapped:
+            if found and "trapped" not in found:           # worse in another way: that, and this
+                db.execute("UPDATE incident_worse SET label = label || ', ' || ? WHERE incident_id = ? AND at = ? AND "
+                           "told = 1", (trapped, iid, now))
+            seen(db, iid, {SOMEONE: trapped}, now, src=card)
         if note:                                           # "Page says <its address>": shown with the announcement
             db.execute("UPDATE incident_worse SET label = label || '. ' || ? WHERE incident_id = ? AND at = ? AND told = 1",
                        (note, iid, now))
