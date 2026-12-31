@@ -359,7 +359,7 @@ def test_rebuild_never_removes_a_build_in_use():
 
 def test_only_sizeup_itself_gets_the_stop_signal():
     """(#1623) App.stop keeps the radios on while whisper finishes what waits. With KillMode=control-group systemd stopped
-    every rtl_fm at the same moment as sizeup, and that wait was silence on South 2. Python must be the service's main
+    every rtl_fm at the same moment as sizeup: a gap on South 2 before the restart's own. Python must be the service's main
     process for it: start-station execs it."""
     unit = (STATION / "systemd" / "sizeup-station.service").read_text().splitlines()
     assert [x for x in unit if x.startswith("KillMode=")] == ["KillMode=mixed"]
