@@ -17,6 +17,7 @@ them for minutes. This keeps a gzip copy of each in the same bucket, under the s
         aircraft/faa_registry.sqlite   the FAA registry as built (sizeup/aircraft.py)
         roadgraph.json            the road graph for the rigs' routes (sizeup/roadgraph.py)
         basemap/base.pmtiles      the app's base map file (sizeup/basemap.py, #1709)
+        basemap/state.json        its last failed build (not tried again for a day)
 
     restore()   on start, before the providers read their caches (sizeup/app.py): every copy whose file is missing
                 here (a new task's disk) is fetched and unpacked, a few at once, for at most RESTORE_S in all; what
@@ -70,6 +71,7 @@ FILES: tuple[tuple[re.Pattern, float], ...] = (
     (re.compile(r"aircraft/faa_registry\.sqlite"), 0.0),
     (re.compile(r"roadgraph\.json"), 0.0),               # the road graph (sizeup/roadgraph.py, #360): rebuilt monthly
     (re.compile(r"basemap/base\.pmtiles"), 0.0),          # the app's base map (sizeup/basemap.py, #1709): monthly
+    (re.compile(r"basemap/state\.json"), 0.0),             # ... its last failure, so a new task waits too
 )
 DIRS = ("", "gis", "trains", "aircraft", "basemap")    # the folders of the state dir those are in
 SUB = "cache"                       # <prefix>/cache/...

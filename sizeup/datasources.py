@@ -20,7 +20,7 @@ Two kinds of schedule:
              in the CAD's settings (section "datasources", key -> choice; audited, exported, imported like the rest;
              sizeup/cad/settings.py _ds_op). Next due = last fetched + interval + jitter (a few % of the interval,
              at most JITTER_MAX_S, so the county's layers don't all go at once); what is due runs one at a time
-             (never fetched: at once, in registration order). A heavy pull (quiet: the GIS layers, the static GTFS,
+             (never fetched, or `stale`: at once, in registration order). A heavy pull (quiet: the GIS layers, the static GTFS,
              the FAA registry) on a daily or longer interval waits for the quiet hours (QUIET_HOURS, local time) once
              it has data. A failure backs off (BACKOFF_S doubling, never longer than the interval) and shows its
              error; a refresh, manual or scheduled, restarts the schedule from when it ran.
@@ -214,6 +214,8 @@ class DataSources:
             wait = min(BACKOFF_S[1], iv, BACKOFF_S[0] * 2 ** min(st["fails"] - 1, 30))
             # the provider's own word on when to try again, when later (the FAA registry refused us: a day, #542)
             return max(st["tried"] + wait, _num(ps.get("retry_at")) or 0.0)
+        if ps.get("stale"):                       # what we hold is not what is wanted now (another box, say): at once
+            return st["tried"] or self.started
         if at is None:
             return st["tried"] or self.started    # never fetched: at once (one at a time, in registration order)
         due = at + iv + st["spread"] * min(iv * JITTER, JITTER_MAX_S)
@@ -528,10 +530,11 @@ def roadgraph_source(rg) -> Source:
 
 def base_map_source(bm) -> Source:
     """The app's own base map file (sizeup/basemap.py, #1709): cut from OpenFreeMap's weekly planet for one box,
-    monthly in the quiet hours; at once when there is none, or the box or format changed."""
+    monthly in the quiet hours; at once when there is none, or the box, format or county buildings changed."""
     from sizeup import basemap as b
     return Source("base_map", "Base map (the app's)", "Map layers", b.SOURCE, b.LINK, b.CREDIT, bm.row,
-                  refresh=bm.refresh, every="monthly", hold=_hold(bm.status), quiet=True, min_gap_s=HEAVY_GAP_S,
+                  refresh=bm.refresh, force=lambda: bm.refresh(force=True), every="monthly", hold=_hold(bm.status), quiet=True,
+                  min_gap_s=HEAVY_GAP_S,
                   note="The app's own map, kept on the phone")
 
 

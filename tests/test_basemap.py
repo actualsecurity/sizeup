@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import random
 import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -57,13 +59,14 @@ def directory(entries) -> bytes:
     return gzip.compress(bytes(out))
 
 
-def make_source(box=BOX, *, leaf=7, missing=(), names=LAYERS, meta=None, tile_type=1) -> bytes:
+def make_source(box=BOX, *, leaf=7, missing=(), names=LAYERS, meta=None, tile_type=1, extra=None) -> bytes:
     """A planet of just these tiles (and one far away), in leaf directories of `leaf` entries, tiles gzipped."""
     ids = [i for i in bm.box_tiles(box) if i not in missing]
     ids.append(ids[-1] + 5000)
     data, entries = bytearray(), []
     for i in ids:
-        blob = gzip.compress(tile(i, names), mtime=0)
+        plain = tile(i, [n for n in names if extra is None or n != "building"]) + (extra or b"")
+        blob = gzip.compress(plain, mtime=0)
         entries.append((i, 1, len(blob), len(data)))
         data += blob + bytes(64)                                # (not back to back, as in a whole planet)
     leaves, root = bytearray(), []
@@ -313,8 +316,9 @@ def test_the_commands_failure_names_no_box(server, tmp_path, capsys):
 # -- the hub's copy -------------------------------------------------------------------------------------------
 
 def hub_map(server, tmp_path, box=BOX, **kw):
-    def builder(b, out, previous):
-        return make(server, out, box=b, previous=previous)
+    def builder(b, out, previous, outlines=None, version=""):
+        rings = None if outlines is None else bm.read_outlines(outlines)
+        return make(server, out, box=b, previous=previous, outlines=rings, outlines_version=version)
     return bm.BaseMap(tmp_path / "state" / "basemap" / "base.pmtiles", box, builder=builder, **kw)
 
 
@@ -328,9 +332,9 @@ def test_the_hub_makes_it_keeps_it_on_failure_and_knows_a_changed_box(server, tm
     assert not m.refresh()
     assert m.info() == info and m.row()["error"] == "the source answered 500"
     assert m.row()["retry_at"] == 1000.0 + bm.FAILED_S
-    assert [p.name for p in m.path.parent.iterdir()] == ["base.pmtiles"]
+    assert sorted(p.name for p in m.path.parent.iterdir()) == ["base.pmtiles", "state.json"]
     other = hub_map(server, tmp_path, box=(10.0, 50.0, 10.02, 50.02))     # the box changed: due at once ...
-    assert other.row()["at"] is None and other.info() == info              # ... and the old file still served
+    assert other.row()["stale"] and other.info() == info                   # ... and the old file still served
 
 
 def test_not_the_leader_and_not_configured(server, tmp_path):
@@ -363,7 +367,8 @@ def test_the_registry_runs_it_monthly_and_a_restart_fetches_nothing(server, tmp_
 def test_the_copy_kept_in_s3_is_this_file():
     from sizeup import cachesync
     assert cachesync.gap_for("basemap/base.pmtiles") == 0.0 and "basemap" in cachesync.DIRS
-    assert cachesync.gap_for("basemap/base.new") is None
+    assert cachesync.gap_for("basemap/state.json") == 0.0
+    assert cachesync.gap_for("basemap/base.new") is None and cachesync.gap_for("basemap/outlines.tmp") is None
 
 
 # -- the setting ----------------------------------------------------------------------------------------------
@@ -382,3 +387,228 @@ def test_the_box_comes_from_the_file_or_the_environment_and_a_bad_one_costs_only
     monkeypatch.delenv("SIZEUP_MAP_BOX")
     with pytest.raises(ConfigError, match="needs"):
         _mobile_with_env({"mobile": {"features": ["map_base"]}}, "all", False)
+
+
+# -- the review's findings ------------------------------------------------------------------------------------
+
+def test_a_box_of_many_decimals_reads_back(server, tmp_path):
+    box = bm.parse_box("10.01931135,50.0,10.05,50.04")
+    assert box[0] == round(10.01931135, 7)
+    server.data = make_source(box)
+    bm.build_in_child(box, tmp_path / "f", None, timeout=60, source=f"{server.url}/planet/{RUN}/tiles.pmtiles")
+    assert bm.describe(tmp_path / "f")["bounds"] == bm._e7(box)
+
+
+def test_a_huge_number_is_refused_like_the_others():
+    with pytest.raises(ValueError):
+        bm.parse_box([10 ** 400, 50, 11, 51])
+
+
+def test_a_truncated_file_is_not_a_file(server, tmp_path):
+    out = tmp_path / "f"
+    make(server, out)
+    data = out.read_bytes()
+    out.write_bytes(data[:-1])
+    assert bm.describe(out) is None
+    out.write_bytes(data + b"x")
+    assert bm.describe(out) is None
+
+
+def test_the_new_file_is_on_disk_before_it_replaces_the_old(server, tmp_path, monkeypatch):
+    calls = []
+    real_sync, real_replace = bm.os.fsync, bm.os.replace
+    monkeypatch.setattr(bm.os, "fsync", lambda fd: (calls.append("fsync"), real_sync(fd)))
+    monkeypatch.setattr(bm.os, "replace", lambda a, b: (calls.append(Path(b).name), real_replace(a, b)))
+    assert hub_map(server, tmp_path).refresh()
+    assert "fsync" in calls[:calls.index("base.pmtiles")]
+
+
+def test_a_failed_build_is_not_tried_again_at_each_restart(server, tmp_path):
+    from sizeup.datasources import DataSources, base_map_source
+    now = [2_000_000_000.0]
+
+    def restart():
+        ds = DataSources(log=lambda s: None, clock=lambda: now[0], rng=lambda: 0.0)
+        m = hub_map(server, tmp_path, clock=lambda: now[0])
+        ds.register(base_map_source(m))
+        return ds, m
+    server.status = 404
+    restart()[0].tick()
+    assert server.seen
+    server.seen.clear()
+    now[0] += 3600
+    ds, m = restart()
+    ds.tick()
+    ds.tick()
+    assert not server.seen and m.row()["error"] == "the source answered 404"
+    server.status = 0
+    assert m.refresh(force=True)                      # an admin's Refresh now goes at once
+    now[0] += 3600
+    (tmp_path / "state" / "basemap" / "base.pmtiles").unlink()
+    server.seen.clear()
+    restart()[0].tick()
+    assert server.seen                                 # nothing held back after a success
+
+
+# -- buildings ------------------------------------------------------------------------------------------------
+
+EXTENT = 4096
+
+
+def zig(v):
+    return (v << 1) ^ (v >> 31)
+
+
+def ring_commands(rings):
+    out, at = [], (0, 0)
+    for ring in rings:
+        out += [9, zig(ring[0][0] - at[0]), zig(ring[0][1] - at[1]), (len(ring) - 1) << 3 | 2]
+        at = ring[0]
+        for p in ring[1:]:
+            out += [zig(p[0] - at[0]), zig(p[1] - at[1])]
+            at = p
+        out.append(15)
+    return out
+
+
+def square(x, y, size):
+    return [(x, y), (x + size, y), (x + size, y + size), (x, y + size)]
+
+
+def buildings_layer(*polygons):
+    """One feature with an attribute, holding these squares (each a polygon of one ring)."""
+    geometry = b"".join(varint(v) for v in ring_commands(list(polygons)))
+    feature = field(2, bytes([0, 0])) + varint(3 << 3) + varint(3) + field(4, geometry)
+    return field(3, field(1, b"building") + field(2, feature) + field(3, b"render_height") + field(4, b"\x28\x05")
+                 + varint(5 << 3) + varint(EXTENT) + varint(15 << 3) + varint(2))
+
+
+# two houses a tile, far apart: one in the north-west quarter, one in the south-east
+HOUSE_A, HOUSE_B = square(1000, 1000, 100), square(3000, 3000, 100)
+
+
+def with_houses(box=BOX):
+    return make_source(box, extra=buildings_layer(HOUSE_A, HOUSE_B))
+
+
+def lonlat(z, x, y, p):
+    n = 1 << z
+    lon = (x + p[0] / EXTENT) / n * 360 - 180
+    lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + p[1] / EXTENT) / n))))
+    return [lon, lat]
+
+
+def outline_over(z, x, y, ring, east_m=0.0):
+    out = [lonlat(z, x, y, p) for p in ring]
+    return [[a + east_m / (111320 * math.cos(math.radians(b))), b] for a, b in out]
+
+
+def houses(path, z, x, y):
+    """(the building layer's polygons as their first corners, its raw bytes)."""
+    _, get, f = read_back(path)
+    with f:
+        raw = dict(bm.layers_of(get(bm.tile_id(z, x, y)))).get("building")
+    if raw is None:
+        return [], b""
+    body = bm._message(raw)
+    return [polygon[0][0] for polygon in bm.polygons_of(body)[1]], raw
+
+
+def one_tile(z):
+    return z, bm._column(10.03, z), bm._row(50.02, z)
+
+
+def test_buildings_are_kept_where_the_hub_has_no_outline(server, tmp_path):
+    server.data = with_houses()
+    z, x, y = one_tile(14)
+    make(server, tmp_path / "f", outlines=[outline_over(z, x, y, HOUSE_A)])
+    kept, raw = houses(tmp_path / "f", z, x, y)
+    assert kept == [HOUSE_B[0]] and b"render_height" not in raw
+    for other in ((13, *one_tile(13)[1:]),):
+        assert len(houses(tmp_path / "f", *other)[0]) == 2          # nothing of ours over that tile's houses
+    assert houses(tmp_path / "f", *one_tile(12))[0] == []           # only the zooms 13 and 14
+    a, _, f = read_back(tmp_path / "f")
+    with f:
+        assert "building" in [v["id"] for v in a.metadata()["vector_layers"]]
+
+
+@pytest.mark.parametrize("shift_m, kept", [(0, 1), (1.5, 1), (-1.5, 1), (60, 2)])
+def test_a_metre_or_two_apart_is_the_same_house(server, tmp_path, shift_m, kept):
+    server.data = with_houses()
+    z, x, y = one_tile(14)
+    make(server, tmp_path / "f", outlines=[outline_over(z, x, y, HOUSE_A, shift_m)])
+    assert len(houses(tmp_path / "f", z, x, y)[0]) == kept
+
+
+def test_an_outline_inside_or_around_a_house_drops_it(server, tmp_path):
+    server.data = with_houses()
+    z, x, y = one_tile(14)
+    inside, around = square(1040, 1040, 10), square(2500, 2500, 1200)
+    make(server, tmp_path / "f", outlines=[outline_over(z, x, y, inside), outline_over(z, x, y, around)])
+    assert houses(tmp_path / "f", z, x, y)[0] == []
+
+
+def test_without_outlines_given_there_are_no_buildings_and_with_none_held_there_are_all(server, tmp_path):
+    server.data = with_houses()
+    make(server, tmp_path / "f")
+    assert houses(tmp_path / "f", *one_tile(14))[0] == []
+    make(server, tmp_path / "g", outlines=[])
+    assert len(houses(tmp_path / "g", *one_tile(14))[0]) == 2
+
+
+class FakeGis:
+    def __init__(self, county=(), own=(), loaded=True):
+        self.layers, self.configured, self.cache_loaded = {"buildings": None}, True, loaded
+        self.status = {"buildings": {"at": 1.0 if loaded else None, "rev": 1}}
+        self.data = {"buildings": [self.feature(r) for r in county]}
+        self.own = [self.feature(r) for r in own]
+
+    @staticmethod
+    def feature(ring):
+        return {"geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+    def features(self, key):
+        return self.data[key] + self.own
+
+    def change(self, ring):
+        self.data["buildings"] = [self.feature(ring)]
+        self.status["buildings"]["rev"] += 1
+
+
+def test_the_hub_hands_over_the_countys_and_its_own_outlines_in_a_file(server, tmp_path):
+    server.data = with_houses()
+    z, x, y = one_tile(14)
+    gis = FakeGis([outline_over(z, x, y, HOUSE_A)], own=[outline_over(z, x, y, HOUSE_B)])
+    m = bm.BaseMap(tmp_path / "s" / "basemap" / "base.pmtiles", BOX, outlines=bm.Outlines(gis),
+                   builder=lambda *a: bm.build_in_child(*a, source=f"{server.url}/planet/{RUN}/tiles.pmtiles"))
+    assert m.refresh()
+    assert houses(m.path, z, x, y)[0] == []
+    assert [p.name for p in m.path.parent.iterdir() if p.suffix != ".json"] == ["base.pmtiles"]
+
+
+def test_it_waits_for_the_countys_buildings_and_is_made_again_when_they_change(server, tmp_path):
+    from sizeup.datasources import DataSources, base_map_source
+    server.data = with_houses()
+    z, x, y = one_tile(14)
+    now = [2_000_000_000.0]
+    gis = FakeGis(loaded=False)
+    m = hub_map(server, tmp_path, outlines=bm.Outlines(gis), clock=lambda: now[0])
+    ds = DataSources(log=lambda s: None, clock=lambda: now[0], rng=lambda: 0.0)
+    ds.register(base_map_source(m))
+    assert m.row()["on"] is False and ds.tick() == 0 and not m.refresh(force=True) and not server.seen
+    gis.__init__([outline_over(z, x, y, HOUSE_A)])
+    assert ds.tick() == 1 and len(houses(m.path, z, x, y)[0]) == 1
+    now[0] += 3600
+    assert ds.due() == []
+    gis.status["buildings"]["rev"] += 1                       # fetched again, the same buildings
+    assert ds.due() == []
+    gis.change(outline_over(z, x, y, HOUSE_B))
+    assert ds.due() == ["base_map"] and ds.tick() == 1 and houses(m.path, z, x, y)[0] == [HOUSE_A[0]]
+    assert ds.due() == []
+
+
+def test_a_hub_with_no_buildings_layer_keeps_them_all():
+    gis = FakeGis()
+    gis.layers = {}
+    assert bm.Outlines(gis).ready() and bm.Outlines(gis).rings() == []
+    assert not bm.Outlines(FakeGis()).ready()                  # a layer with nothing in it is not loaded

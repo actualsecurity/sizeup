@@ -3,7 +3,8 @@ get:
   summary: The base map file
   description: >
     A PMTiles version 3 file: gzipped Mapbox vector tiles in the OpenMapTiles schema, zoom 0 to 14 (draw higher zooms
-    from 14), without the `building` and `poi` layers. A version's bytes never change. A download that broke is taken
+    from 14), without the `poi` layer; `building` (zoom 13 and 14, no attributes) has only the buildings the hub
+    serves no outline of. A version's bytes never change. A download that broke is taken
     up with Range and If-Range.
   parameters:
     - name: version

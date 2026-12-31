@@ -1659,23 +1659,33 @@ default). A signed-in device, role `read`.
 | `GET /api/v1/map/base/{version}` | the file |
 
 - **The file** is one PMTiles v3 file of gzipped vector tiles in the OpenMapTiles schema, zoom 0 to 14 (higher zooms
-  are drawn from 14), without the `building` and `poi` layers (`housenumber` stays). About 4.5 MB.
+  are drawn from 14), without the `poi` layer (`housenumber` stays).
+- **Buildings.** The app draws the hub's own outlines (the county's and the department's). The file's `building` layer
+  (zoom 13 and 14, plain shapes, no attributes) holds only the OpenStreetMap buildings the hub has **no** outline of, so
+  that streets outside that area aren't bare. Each shape is decided by itself: one that overlaps an outline, lies in one,
+  holds one or comes within 2 m of one is left out (the two sources are a metre or two apart: better one house missing
+  than one drawn twice). A shape cut by a tile's edge is decided part by part. A building the department adds is taken
+  into account at the next build (monthly, or Refresh now), not at once.
 - **The app** asks for the version now and then, fetches a new one when it differs (a broken download goes on with
   `Range` and `If-Range`), checks the `sha256`, and keeps the old file until the new one is whole. A version's bytes
   never change (`private, max-age=31536000, immutable`). At most 2 downloads a device and 8 in all; the next is 503.
 - **Credit**, shown with the map: "© OpenMapTiles © OpenStreetMap contributors". The data is ODbL (OpenStreetMap), the
   schema CC-BY (OpenMapTiles).
-- **The source** is OpenFreeMap's weekly planet PMTiles, read by HTTP ranges: only the box's tiles, one connection,
-  paced, within its [terms](https://openfreemap.org/tos/) for offline downloads (at most 3,000 tiles and 50 MB, a
-  User-Agent of the app's own). Every request names no one.
+- **The source** is the weekly planet PMTiles file OpenFreeMap offers for download. Once a month the hub reads parts
+  of it by HTTP ranges (only the box's tiles), on one paced connection, with a User-Agent that names no one. This is not
+  an "offline download" in the sense of their [terms](https://openfreemap.org/tos/), which a user starts; the hub keeps
+  itself to the numbers of those limits (at most 3,000 tiles and 50 MB) as a courtesy.
 - **The box is private** and is in no file of this repository: `[mobile] map_box = [west, south, east, north]`, on the
   hub `SIZEUP_MAP_BOX` (`west,south,east,north`, an SSM parameter). A bad value leaves only the map unmade. Nothing
   logs it.
 - **When:** Settings > Data sources > "Base map (the app's)": monthly, in the quiet hours (an admin can change the
-  interval, or Refresh now); at once when there is no file, or the box or the file's format changed. Only the leading
-  hub runs it, in a process of its own (niced, CPU, memory and time limited), never on a request. What it wrote is read
-  back and checked (every tile of the box, the layers, the size) before it replaces the file in use; a failure keeps
-  that file, says so in one log line and is tried again no sooner than a day later.
+  interval, or Refresh now); at once when there is no file, or the box, the file's format or the county's buildings
+  changed. It waits until the county's buildings are loaded. Only the leading hub runs it, in a process of its own
+  (niced, CPU, memory and time limited), never on a request. What it wrote is read back and checked (every tile of the
+  box, the layers, the size) before it replaces the file in use; a failure keeps that file, says so in one log line and
+  is tried again no sooner than a day later, across restarts too (Refresh now goes at once).
+- **After a change of box** the old file is served until the new one is made: intended, a map of the old area is better
+  than none.
 - **Restarts:** the file is in the state folder (`basemap/base.pmtiles`) with a copy in S3 (`sizeup/cachesync.py`), so
   a new task fetches nothing.
 - **By hand:** `python -m sizeup.basemap --out base.pmtiles --box W,S,E,N`.

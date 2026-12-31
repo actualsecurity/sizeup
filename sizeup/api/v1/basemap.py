@@ -56,7 +56,7 @@ class MapFiles:
             from sizeup.web.server import byte_range           # the console's own reading of RFC 9110
             part = byte_range(rng, size)
             if part == ():
-                return 416, b"", CTYPE, {**h, "Content-Range": f"bytes */{size}"}
+                return 416, b"", CTYPE, {"Content-Range": f"bytes */{size}", "Cache-Control": "no-store"}
             if part is not None:
                 first, last, status = *part, 206
                 h["Content-Range"] = f"bytes {first}-{last}/{size}"

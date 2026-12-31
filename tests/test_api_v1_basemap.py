@@ -65,7 +65,8 @@ def test_the_file_whole_and_taken_up_again(api, base_map):
     status, rest, headers = fetch(api, version, Range="bytes=100-", **{"If-Range": f'"{version}"'})
     assert status == 206 and rest == data[100:] and headers["Content-Range"] == f"bytes 100-{len(data) - 1}/{len(data)}"
     assert fetch(api, version, Range="bytes=5-9", **{"If-Range": '"old"'})[:2] == (200, data)
-    assert fetch(api, version, Range=f"bytes={len(data)}-")[0] == 416
+    status, _, headers = fetch(api, version, Range=f"bytes={len(data)}-")
+    assert status == 416 and headers["Cache-Control"] == "no-store"
     assert fetch(api, version, **{"If-None-Match": f'"{version}"'})[0] == 304
 
 
