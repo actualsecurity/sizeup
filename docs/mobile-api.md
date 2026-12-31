@@ -3139,7 +3139,8 @@ what location or background refresh it lacks, a pause or resume). Never a positi
 from the phone that reports; at most 20 a request. Kept 7 days, at most 500 a person, in their own table in
 `hub.sqlite`, and deleted when sharing is turned off or the person is deactivated. App admins read them
 (`GET /api/cad/area/checks?person=<id>`), in their activity. It decides nothing: no duty, area or manning reads it. A
-phone that cannot send drops the batch.
+phone that gets no signal, 429 or 503 keeps the batch and sends it at a later wake (never a retry loop); one that gets
+400, 404 or 409 drops it.
 
 **Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival and the firehouse kept beside a duty by hand
 that says none (10.6), is only in the area's overwritten object
