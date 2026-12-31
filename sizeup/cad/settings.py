@@ -141,7 +141,7 @@ from sizeup import aircraft as aircraft_mod
 from sizeup import channels as channels_mod
 from sizeup import radionames, tz
 from sizeup.cad import alarms as alarms_mod
-from sizeup.cad import commonplaces, dispatcher, driverlists, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist
+from sizeup.cad import commonplaces, dispatcher, driverlists, eta, feedtypes, mapview, profiles, radiofolders, radioviews, reminders, rigs, runcards, tonelist, trips
 from sizeup.cad import lists as lists_mod
 from sizeup.cad.kept import Kept
 from sizeup.cad import notif as notif_mod
@@ -211,6 +211,9 @@ RIG_SECTION = rigs.SECTION
 SLOW_PAGE_S = 1.0        # a settings answer slower than this names its slowest parts in the log
 WARM_AFTER_S = 30.0      # ... and it is built once this long after a start (Editor.warm)
 PAGE_SECTION[RIG_SECTION] = "users"
+# Rig routes and crew lists (#1643, sizeup/cad/trips.py): Settings > Users too.
+TRIP_SECTION = trips.SECTION
+PAGE_SECTION[TRIP_SECTION] = "users"
 # What flashes when a call or a unit is left too long (sizeup/cad/reminders.py): Settings > Dispatch, audited as Dispatch.
 REM_SECTION = reminders.SECTION
 PAGE_SECTION[REM_SECTION] = "dispatch"
@@ -947,6 +950,7 @@ class Editor:
             self._users_part(out)
             out["tiers"] = self.tiers()
             out[RIG_SECTION] = self.rig_page()
+            out[TRIP_SECTION] = self.trip_page()
             lap("users")
             return done(out)
         out["lists"] = {}
@@ -1011,6 +1015,7 @@ class Editor:
         out["hub_errors"] = self.errors_page(ov)
         out["dongle_swap"] = self.swap_page(ov)
         out[RIG_SECTION] = self.rig_page(ov, live)
+        out[TRIP_SECTION] = self.trip_page()
         out["map_display"] = self.mapd_page(ov)
         out["premise_visibility"] = self.premise_page(ov)
         out["radio_emergencies"] = self.em_page(ov)
@@ -1780,6 +1785,28 @@ class Editor:
             self.cad.log(f"rig tie: {type(e).__name__}")
         return done({"ok": True})
 
+    def trip_page(self) -> dict:
+        return {"on": self.cad.trips.enabled(), "keep_days": self.cad.trips.keep_days()}
+
+    def _trip_op(self, action: str, body: dict, op: str) -> dict:
+        """set {key: on | keep_days, value} | reset {key}: keep rig routes and crew lists, and routes how long. Admins."""
+        key, v = body.get("key"), body.get("value")
+        if key not in ("on", "keep_days") or action not in ("set", "reset"):
+            raise CadError("action: set or reset; key: on or keep_days")
+        default = False if key == "on" else trips.KEEP_DAYS
+        if action == "reset":
+            v = default
+        elif key == "on" and not isinstance(v, bool):
+            raise CadError("on: true or false")
+        elif key == "keep_days" and (not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= trips.MAX_DAYS):
+            raise CadError(f"keep_days: 1 to {trips.MAX_DAYS}")
+        was = self.section(TRIP_SECTION).get(key, default)
+        if v == was:
+            return {"ok": True, TRIP_SECTION: self.trip_page()}
+        out = self._commit([(TRIP_SECTION, key, REMOVE if v == default else v)], op,
+                           [("users", f"{TRIP_SECTION}/{key}", was, v)])
+        return {**out, TRIP_SECTION: self.trip_page()}
+
     def _rem_op(self, action: str, body: dict, op: str) -> dict:
         """set {key, value} | reset {key} | reset_section: admins (Settings > Dispatch > Reminders)."""
         cur = self.section(REM_SECTION)
@@ -1991,7 +2018,7 @@ class Editor:
               "import": self._import_op, "channels": self._channels_op, "stt": self._stt_op,
               channels_mod.SQUELCH_SECTION: self._squelch_op,
               "places": self._places_op, COMMON_SECTION: self._common_op, ADDR_SECTION: self._addresses_op, TONES_SECTION: self._tones_op, WALL_SECTION: self._wall_op, DS_SECTION: self._ds_op,
-              NOTIFY_SECTION: self._notify_op, ATC_SECTION: self._atc_op, AREA_SECTION: self._area_op, HYD_SECTION: self._hyd_op, SWAP_SECTION: self._swap_op, REM_SECTION: self._rem_op, RIG_SECTION: self._rig_op, ERR_SECTION: self._errors_op, MAPD_SECTION: self._mapd_op, PREMISE_SECTION: self._premise_op, EM_SECTION: self._em_op, FM_MAIN_SECTION: self._fm_main_op, SIGNAL_SECTION: self._signal_op, FOLDERS_SECTION: self._folders_op, VIEWS_SECTION: self._views_op, SVC_SECTION: self._services_op, RET_SECTION: self._retention_op,
+              NOTIFY_SECTION: self._notify_op, ATC_SECTION: self._atc_op, AREA_SECTION: self._area_op, HYD_SECTION: self._hyd_op, SWAP_SECTION: self._swap_op, REM_SECTION: self._rem_op, RIG_SECTION: self._rig_op, TRIP_SECTION: self._trip_op, ERR_SECTION: self._errors_op, MAPD_SECTION: self._mapd_op, PREMISE_SECTION: self._premise_op, EM_SECTION: self._em_op, FM_MAIN_SECTION: self._fm_main_op, SIGNAL_SECTION: self._signal_op, FOLDERS_SECTION: self._folders_op, VIEWS_SECTION: self._views_op, SVC_SECTION: self._services_op, RET_SECTION: self._retention_op,
               TRS_SECTION: lambda a, b, o: self._retention_op(a, b, o, TRS_SECTION), MUTE_SECTION: self._mutes_op, LOGS_SECTION: self._logs_op, DEPT_SECTION: self._dept_op, FT_SECTION: self._feed_types_op,
               NOTIF_SECTION: lambda a, b, o: self.cad.notif.settings_op(a, b, o), "alarms": lambda a, b, o: self.cad.alarms.settings_op(a, b, o),
               "intel": lambda a, b, o: self.cad.intel_admin.settings_op(a, b, o),

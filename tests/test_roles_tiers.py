@@ -97,6 +97,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/hint/3/accept", {}, "dispatch"),
     ("/api/cad/oos-notice/3/service", {}, "dispatch"),
     ("/api/cad/notice/3/acknowledge", {}, "active"),
+    ("/api/cad/incident/3/crew", {}, "active"),          # a name off a crew list: may_see() then, else 404
     ("/api/cad/intel/3/dismiss", {}, "dispatch"),
     ("/api/cad/intel/3/feedback", {}, "active"),
     ("/api/cad/intel/3/notes", {}, "active"),

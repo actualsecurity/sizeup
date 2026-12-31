@@ -1271,6 +1271,11 @@ class App:
                 self._clean()
             except Exception as e:  # cleanup must never take the display down
                 log(f"storage cleanup error: {type(e).__name__}: {e}")
+            try:
+                if self.cad is not None:
+                    self.cad.trips.prune()          # rig routes past their days (#1643)
+            except Exception as e:  # noqa: BLE001
+                log(f"rig trips: {type(e).__name__}")
 
     @staticmethod
     def _page_doc(page: Page) -> dict:

@@ -524,6 +524,11 @@ def v10_layout(old: list, boards, rows: dict) -> list[dict]:
     return new
 
 
+def trips_schema() -> tuple[str, ...]:
+    from sizeup.cad.trips import SCHEMA as TRIPS                   # (it imports this module)
+    return TRIPS
+
+
 def ownbuildings_schema() -> tuple[str, ...]:
     from sizeup.cad.ownbuildings import SCHEMA as OWN_BUILDINGS     # (it imports this module)
     return OWN_BUILDINGS
@@ -695,6 +700,8 @@ class Store:
                 self.db.execute(stmt)
         self.db.execute(prefs_mod.SCHEMA)                 # each person's own console choices (prefs.py, #823)
         self.db.execute(reminders_mod.SCHEMA)             # a reminder's OK, shared (reminders.py)
+        for stmt in trips_schema():                       # rig routes and crew lists (trips.py, #1643)
+            self.db.execute(stmt)
         for stmt in ownbuildings_schema():                # the department's own buildings (ownbuildings.py, #1181)
             self.db.execute(stmt)
         if self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unit_history'").fetchone():

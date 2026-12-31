@@ -542,6 +542,7 @@ from sizeup.cad.ownbuildings import Assign as BuildingAssign, Conflict as Buildi
 from sizeup.cad.activity import CSV_MAX_ROWS, KINDS, MAX_ROWS
 from sizeup.cad.preplan import Conflict as NoteConflict
 from sizeup.cad.service import Cad
+from sizeup.cad.trips import may_see
 from sizeup import rbac
 from sizeup.cad.settings import AliasNeedsConfirm, LastAdmin, PlaceNameTaken, TierRefused
 from sizeup.cad.store import TZ, CadError
@@ -595,6 +596,9 @@ DVR_CLIP = re.compile(r"/api/cad/cameras/([A-Za-z0-9_.:-]{1,64})/dvr/clip")    #
 ATTACHMENT = re.compile(r"/api/cad/attachments/([0-9a-f]{16})(?:/(index\.m3u8|(\d{1,6})\.ts|audio\.wav|download|delete))?")
 STT_CORRECTION = re.compile(r"/api/cad/stt/correction/([A-Za-z0-9_.:-]{1,120})")     # a hand-corrected transcript
 INCIDENT_AUDIO_DELETE = re.compile(r"/api/cad/incident/(\d{1,9})/audio/delete")
+# Rig routes and crew lists (trips.py): officers and admins (may_see); to anyone else there is no such route.
+TRIPS = re.compile(r"/api/cad/incident/(\d{1,9})/(trips|trips/route|crew\.csv)")
+CREW = re.compile(r"/api/cad/incident/(\d{1,9})/crew")
 INCIDENT_ATTACHMENTS = re.compile(r"/api/cad/incident/(\d{1,9})/(attachments|attachments/audit|export\.zip)")
 DS_READERS = ("platform_admin", "app_admin", "dispatcher")      # who may see Settings > Data sources (#186)
 # The GETs only an admin may read (with a verified sign-in, like WRITES): path -> why, in the 403. The rest of the
@@ -651,6 +655,7 @@ WRITES = (
     (re.compile(r"/api/cad/intel/notes/\d{1,9}/alias"), "app"),             # ... its heard words a common place's alias
     (re.compile(r"/api/cad/intel/notes/\d{1,9}"), "active"),                 # ... its edit: the author or an app admin (notes.py)
     (NOTICE_ACK, "active"),                                                 # a notice seen, one's own: anyone signed in
+    (CREW, "active"),                                                       # a name off a crew list: may_see() decides, else 404
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
@@ -973,6 +978,8 @@ DOES = (
     (INTEL_NOTES, _intel_note),
     (INTEL_NOTE, _intel_note),
     (re.compile(r"/api/cad/incident"), _created),
+    (CREW, lambda m, b, o, c: (f"{'Confirmed a name on' if b.get('action') == 'confirm' else 'Took a name off'} a crew "
+                               f"list of {_number(c, m.group(1))}", _number(c, m.group(1)))),
     (INCIDENT_CHANNEL, lambda m, b, o, c: (f"{'Removed' if b.get('remove') else 'Added'} channel TG {_clip(b.get('talkgroup'), 12)} "
                                            f"on {_number(c, int(m.group(1))) or 'event ' + m.group(1)}",
                                            _number(c, int(m.group(1))))),
@@ -1264,6 +1271,23 @@ class CadApi:
         else:
             out = own.one(int(what))
         return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
+
+    def _trips_get(self, iid: int, what: str, q: dict, who) -> tuple:
+        """GET /api/cad/incident/<id>/trips, /trips/route?unit=, /crew.csv: officers and admins; anyone else gets what
+        an unknown path gets, whether or not anything is kept."""
+        if not may_see(self.cad, who.email if who is not None else ""):
+            return 404, b"not found\n", "text/plain"
+        nostore = {"Cache-Control": "no-store"}
+        if what == "crew.csv":
+            data, name = self.cad.trips.csv(iid)
+            self.cad.activity.record(who.email, "search", "GET /api/cad/incident/crew.csv", "CSV: a call's crew list")
+            return 200, data, "text/csv; charset=utf-8", {"Content-Disposition": f'attachment; filename="{name}"',
+                                                          **nostore}
+        if what == "trips":
+            out = self.cad.trips.read(iid)
+        else:
+            out = self.cad.trips.path(iid, (q.get("unit") or [""])[0][:24])
+        return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, nostore
 
     def _preplan(self, path: str, query: str, who) -> tuple:
         """GET /api/cad/preplan(?bbox= | incident= | where= | all), /preplan/where (the editor's: dispatchers and admins)
@@ -1746,6 +1770,8 @@ class CadApi:
                     out["responders"] = True
                     if who is not None and who.email and (me := self.cad.settings.known_person(who.email)):
                         out["person"] = str(me["id"])                   # to find oneself in the state's notice_acks
+                if may_see(self.cad, who.email if who is not None else ""):
+                    out["crew_records"] = True       # the call's rig routes and crew lists (trips.py)
                 return _json(200, out)
             if path in ("/api/cad/activity", "/api/cad/export/activity.csv"):
                 return self._activity(parse_qs(query), who, csv=path.endswith(".csv"))
@@ -1864,6 +1890,8 @@ class CadApi:
                     return _json(200, out)
             if (m := INCIDENT_ATTACHMENTS.fullmatch(path)) or (m := ATTACHMENT.fullmatch(path)):
                 return self._attachments_get(path, m, parse_qs(query), who)
+            if m := TRIPS.fullmatch(path):
+                return self._trips_get(int(m.group(1)), m.group(2), parse_qs(query), who)
             if m := EXPORT.fullmatch(path):
                 data = self.cad.export(m.group(1))
                 return (200, data, "text/csv; charset=utf-8") if data is not None else (404, b"no such export\n", "text/plain")
@@ -1921,7 +1949,14 @@ class CadApi:
                     return self._devices(who, body)      # its own role check, its own activity (#558)
             elif DOCS.fullmatch(path):
                 body["_may"] = "dispatcher"            # all-in-one: an editor of site documents, never an admin (#459)
-            if path == "/api/cad/profile" and c.profiles:
+            if m := CREW.fullmatch(path):
+                if not may_see(c, who.email if signed else ""):
+                    return 404, b"not found\n", "text/plain"
+                act = {"remove": c.trips.take_off, "confirm": c.trips.confirm}.get(str(body.get("action")))
+                if act is None:
+                    raise CadError("action: confirm or remove")
+                out = act(int(m.group(1)), body.get("id"), body["operator"])
+            elif path == "/api/cad/profile" and c.profiles:
                 if not signed:                     # whose it would be is the sign-in's, never the body's
                     return _json(403, {"error": "Sign in"})
                 out = c.settings.set_my_company(who.email, body)

@@ -13,7 +13,8 @@ a fix, for the firehouse and for when a unit shares are used here, not copied).
     people()                       who is on the way or at a firehouse, for the map
     elsewhere(email, unit_id)      does this tied person's answer name another rig
 
-Places are IN MEMORY only, the newest of each phone, and are never logged. hub.sqlite (the responders' tables) keeps the
+Places here are IN MEMORY only, the newest of each phone, and are never logged (a rig's route: cad/trips.py).
+hub.sqlite (the responders' tables) keeps the
 yes or no, "not in the rig", and a mark of a phone seen at a firehouse or in a rig: ids and times, never a place.
 Reads write nothing; a standby's writes raise (Responders' fence).
 
@@ -773,6 +774,7 @@ class Follow:
                         ("UPDATE responder_rig_sharing SET sharing = 'off', acted_at = ? WHERE person = ?", (now, person)),
                         ("DELETE FROM responder_follow WHERE person = ?", (person,)))
             self._own_drop(lambda who: who[0] == person)
+            self.cad.trips.withdraw(person)
             if self._own_unit(person) is None:     # (a tied person's no is about their own car, never the rig)
                 self._drop(lambda who: who[0] == person)
             self._cars_changed()
@@ -1587,6 +1589,7 @@ class Follow:
                                        (json.dumps(m), person, device_id)))
                 self._write(*writes)
                 if kept := getattr(self.cad, "manning", None): kept.not_in(person, st.unit["name"])  # noqa: E701
+                self.cad.trips.not_in(person, st.unit["name"])
                 self._drop(lambda who: who[0] == person)
                 self.not_in_step(person, st.unit["id"], st.incident)   # (first: then what it stood on can come off)
                 if self.following:
@@ -1760,6 +1763,7 @@ class Follow:
 
     def turn(self) -> None:
         """Now and then: places and marks whose share has ended go, whether or not anyone looks."""
+        self.cad.trips.turn(self)                      # first: what it keeps is written before a mark goes
         if self._retry and self.cad.may_write():
             for found, since in list(self._retry.items()):
                 if self.cad.clock() - since > RETRY_S:

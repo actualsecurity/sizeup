@@ -71,6 +71,7 @@ from sizeup.cad.scope import Scope
 from sizeup.cad import radios as radios_mod
 from sizeup.cad.radios import OTHER_P25, Registry, RadioError, is_pcfd
 from sizeup.cad.rigs import Rigs
+from sizeup.cad.trips import Trips
 from sizeup.cad import settings as settings_mod
 from sizeup.cad import lists as lists_mod
 from sizeup.cad.dispatcher import AudioUnavailable
@@ -432,6 +433,7 @@ class Cad:
         # The maps (sizeup/cad/mapview.py): live unit positions {code: {lat, lon, at, heading?, speed?, source?}}.
         # The single input (#358): sizeup/cad/rigs.py, a rig's signed-in device (#1285) and any other source.
         self.rigs = Rigs(self)
+        self.trips = Trips(self)                             # their routes and crew lists (#1643, #1669)
         self.positions: Callable[[], dict[str, dict]] = self.rigs.positions
         # The probable path of each responding rig (#360, sizeup/cad/routes.py): the app sets it when the road graph
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
