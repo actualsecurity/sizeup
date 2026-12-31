@@ -36,8 +36,9 @@ from sizeup.cad import eta, mapview, rigradio
 from sizeup.cad import rigs as rig
 from sizeup.cad.store import CadError, app_only, assumed
 from sizeup.fence import FencedWrite
-from sizeup.responders import RESPONDING_S
 
+
+MOVES_KEPT_S = 2 * 3600.0          # a moved rig's answers are looked after as long as "responding" lasts (#1689)
 
 class Stand(NamedTuple):
     """One sharing phone, as things are now."""
@@ -1525,7 +1526,7 @@ class Follow:
         for m in self.cad.store.q("SELECT * FROM rig_moves ORDER BY at, unit"):
             unit, was, to = m["unit"], m["was"], m["into_id"]
             try:
-                if now - m["at"] > RESPONDING_S or not (self._open(was) and self._open(to)):
+                if now - m["at"] > MOVES_KEPT_S or not (self._open(was) and self._open(to)):
                     with self.cad.store.tx() as db:
                         db.execute("DELETE FROM rig_moves WHERE unit = ? AND was = ? AND at = ?", (unit, was, m["at"]))
                     continue
