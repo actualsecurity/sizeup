@@ -2101,6 +2101,12 @@ class Follow:
             return {}
         return {unit: {k: v for k, v in pos.items() if k != "accuracy"} for unit, (_, pos) in self._choose().items()}
 
+    def crew_only(self, unit: str, pos: dict) -> bool:
+        """Is this place of the unit's a crew member's phone (#1678)? It draws the rig; it says nothing about its
+        status."""
+        got = self._choose().get(unit) if self._here else None
+        return bool(got) and got[1]["at"] == pos["at"] and not self._drives(got[0][0], unit)
+
     def people(self) -> list[dict]:
         """Who is on the way (with where, away from every firehouse of ours) or at one (never where)."""
         if not (self._here or self._own_here or self._behind_here) or not self.cad.may_write():     # (no place held: nothing read; a console's map asks often)

@@ -65,11 +65,11 @@ class Lane(c.Live):
         real = h._events
         delay = float(os.environ.get("SIZEUP_CONTRACTS_EVENTS_DELAY_S") or 0.0)
 
-        def events(raw, p=None):
+        def events(raw, *who):
             if delay:
                 time.sleep(delay)
             try:
-                code, body, ctype = real(raw, p)
+                code, body, ctype = real(raw, *who)
             except ValueError as e:                  # (Hub.handle answers it 400: kept here as that)
                 self.events_seen.append((raw, 400, str(e).encode()))
                 raise

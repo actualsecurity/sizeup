@@ -11,6 +11,7 @@ from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.cad import rigs as rig
+from sizeup.cad.talking import Riding
 from tests.test_api_v1_rigs import fits
 from tests.test_chief_cars import a_call
 from tests.test_rig_follow import CY, DEE, FAR_AWAY, PD, All, empty, place, tied
@@ -1034,3 +1035,23 @@ def test_with_a_driver_in_the_rig_only_the_drivers_phone_sets_the_status(hub, mo
     hub.f.not_in_step(hub.dee, uid(hub.cad, "E60"), inc["id"])          # crew's phone doesn't hold what Dee takes back
     if mode == "60control":
         assert not responding(hub)
+
+
+@pytest.mark.parametrize("who", ["crew", "a driver"])
+def test_a_crew_phones_place_confirms_no_status_from_the_radio(hub, who):
+    """A rig's place at the scene confirms "on scene" heard on the radio (#1614): a driver's phone's, never crew's."""
+    hub.yes(hub.cy, "phone-cy")
+    if who == "crew":
+        crew(hub)
+    inc = empty(hub)
+    county(hub, inc, "E60")
+    pick(hub, inc, "E60", hub.cy, "phone-cy")
+    for north in (20, 20):
+        hub.near_call(hub.cy, "phone-cy", north)
+    key_up(hub)
+    for north in (400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    assert "E60" in hub.cad.positions()
+    reach = hub.cad.auto.talking._reach(Riding("E60", inc["id"], hub.clock.t, hub.clock.t, None),
+                                        {"unit_id": uid(hub.cad, "E60")})
+    assert (reach.live_m is None) is (who == "crew")
