@@ -22,10 +22,15 @@ PAGE = ("Port Chester Fire Department, full response, 47 Dummerford Avenue, Exam
         "Time out 1431.")
 
 
+@pytest.fixture(autouse=True)
+def asking(monkeypatch):
+    """PCFD dispatching: in 60 Control dispatching a page at a county call's place is that call's (#1665). Not part of
+    `site`, which other files' tests use."""
+    monkeypatch.setattr(automode, "DEFAULT", "pcfd")
+
+
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    # PCFD dispatching: in 60 Control dispatching a page at a county call's place is that call's (#1665)
-    monkeypatch.setattr(automode, "DEFAULT", "pcfd")
     old, unindexed = src.STREETS, src._UNINDEXED
     src.set_streets(MAP)
     s = Site(tmp_path, monkeypatch)
