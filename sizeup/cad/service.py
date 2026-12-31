@@ -3438,7 +3438,7 @@ class Cad:
                                    (iid, PAGING))["t"]
             ours = self.auto._ours()
             named = {u["id"] for n in inc.units if (u := ours.get(unit_key(n)))}
-            if first and start - first <= SAME_CALL_S and not (says or kind or other or worse
+            if first and start - first <= SAME_CALL_S and not (says or kind or worse
                                                                or named - self._open_rigs(iid) or full and not self._said_full(iid)):
                 worse_mod.upgrade_seen(self.store, page, iid)     # nothing the first alert didn't say
                 return
@@ -3515,8 +3515,8 @@ class Cad:
 
     def _page_news(self, iid: int, inc, f: dict, before: set[int], full: bool, began: float) -> None:
         """A page an older rule put on a county call that brings news (a rig of ours the call didn't have, the full
-        department, another address, another kind of call): it sounds "Update" (#1665). A worse kind sounds by itself
-        (_page_worse). before,
+        department, another address): it sounds "Update" (#1665), naming another kind of call beside the call's. A worse
+        kind sounds by itself (_page_worse). before,
         full: the call's rigs, and whether a page had said full department. began: when this ran (what sounded since is
         this page's)."""
         try:
@@ -3535,20 +3535,15 @@ class Cad:
                 with self.store.tx() as db:
                     self.store._event(db, iid, "tones", f"Page says {says}", "Paging", at=self.clock())
                 says = ""
-            other = self._other_kind(iid, inc, f)
-            what = self._with_call(iid, other) if other else self._page_type(iid, f)
-            if other and self.store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND told = 1 AND "
-                                        "undone_at IS NULL AND instr(label, ?) > 0", (iid, f"Update: {what}")):
-                other = ""                                 # said already
             if not says:
-                ours = self.auto._ours()
-                named = {u["id"] for n in inc.units if (u := ours.get(unit_key(n)))}
+                ours = {u["id"] for u in self.auto._ours().values()}
                 said = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
-                news = other or named - before or not full and (
-                    self._open_rigs(iid) - before & {u["id"] for u in ours.values()} or said)
+                news = not full and (self._open_rigs(iid) - before & ours or said)
                 if not news or self.store.one(
                         "SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND told = 1 AND at >= ?", (iid, began)):
                     return
+            other = self._other_kind(iid, inc, f)          # (no news by itself: it words the alert there is)
+            what = self._with_call(iid, other) if other else self._page_type(iid, f)
             worse_mod.upgraded(self, iid, page, text, what, None, head="Update", always=True,
                                note=f"Page says {says}" if says else "")
         except FencedWrite:

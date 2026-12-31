@@ -865,8 +865,8 @@ PLAZA = "12 SAMPLE RD PORT_CHESTER : @SAMPLE PLAZA"
     ("a fire alarm", "Engine 62", None),                                            # nothing the first alert didn't say
     ("a fire alarm", "Engine 63", f"Update: {CALL}"),                               # a rig that isn't on the call
     ("a structure fire", "Engine 62", "Structure fire"),                            # worse
-    ("a brush fire", "Engine 62", f"Update: Brush fire ({CALL})"),                  # another kind
-    ("an elevator emergency", "Engine 62", f"Update: Elevator ({CALL})"),
+    ("a brush fire", "Engine 63", f"Update: Brush fire ({CALL})"),                  # ... and of another kind
+    ("an elevator emergency", "Engine 63", f"Update: Elevator ({CALL})"),
 ])
 def test_a_page_soon_after_the_call_sounds_for_news(tmp_path, gaz, where, said, ago, what, units, title):  # noqa: F811
     rig = Call(gaz, "60control")
