@@ -83,6 +83,8 @@ def my_rig(reads, principal) -> dict | None:
             more["incident_id"] = call
         if on and phone == principal.device and chosen[0].tied_asks(code):
             more["ask"] = True
+    if chosen and chosen[0].tied_waits(chosen[1], principal.device, code):
+        more["waits"] = "radio"
     if own:
         more = {**more, **own, "incident_id": more.get("incident_id", own["incident_id"])}
     if chosen and chosen[0].sharing_is_own_car(chosen[1], principal.device):
