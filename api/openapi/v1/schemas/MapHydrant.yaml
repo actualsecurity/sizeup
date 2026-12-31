@@ -1,0 +1,12 @@
+type: object
+description: A hydrant, with the fields one near a call has (Hydrant) apart from those that are of the call.
+required: [id, number, status, tested_class, assumed_class, flow_gpm, lat, lon]
+properties:
+  id: {type: string}
+  number: {type: string}
+  status: {type: string, description: "in_service | oos | restricted | dry | unknown; tolerate others."}
+  tested_class: {type: [string, "null"]}
+  assumed_class: {type: [string, "null"]}
+  flow_gpm: {type: [integer, "null"]}
+  lat: {type: number}
+  lon: {type: number}

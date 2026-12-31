@@ -1,0 +1,16 @@
+type: object
+required: [version, firehouses]
+properties:
+  version: {type: string, pattern: "^[0-9a-f]{16}$"}
+  firehouses:
+    type: array
+    items:
+      type: object
+      required: [id, name, short, address, lat, lon]
+      properties:
+        id: {type: string, description: "As the duty list's site id."}
+        name: {type: string}
+        short: {type: string}
+        address: {type: string}
+        lat: {type: number}
+        lon: {type: number}

@@ -172,6 +172,16 @@ class Around:
                 out.append(dict(r, kind="closure"))
         return out
 
+    def local_source(self) -> str:
+        """The source that covers local streets: "none" is a fact only with it read."""
+        return LOCAL_SOURCE
+
+    def in_force(self, now: float) -> tuple[dict, list[dict]]:
+        """(the road sources read lately, the items of theirs in effect now), for the app's map with no call (#1709):
+        the same pick as a call's."""
+        fresh = self._fresh(now)
+        return fresh, self._records(fresh, now) if fresh else []
+
     def _roads(self, inc: dict, lat: float, lon: float, county: bool | None, now: float) -> dict | None:
         fresh = self._fresh(now)
         if not fresh:

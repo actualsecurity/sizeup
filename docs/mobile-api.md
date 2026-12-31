@@ -1647,6 +1647,33 @@ other value is 404, and the app can use `lat` and `lon`.
 - **On a call:** the size-up's documents (#1256) gain optional `lat`, `lon`, `heading` and `note`.
 - **Not here:** aligning a floor plan to the building (the website), replacing a file, offline drafts on the hub.
 
+### 5.5 What is on the map with no call (#1709)
+
+Behind `map_objects` (off by default; it needs `reads`). Signed-in app users only. `sizeup/cad/mapobjects.py` reads,
+`sizeup/api/v1/mapobjects.py` shapes. Field names are a call's, so a thing reads the same on a call and on the map.
+
+| Endpoint | What | Fresh |
+|---|---|---|
+| `GET /api/v1/map/roads` | road items in effect now and notices up now, each with its shape, point, or only its name | ETag, 30 s |
+| `GET /api/v1/map/hydrants` | every hydrant: a call's hydrant fields without the lay and distance; `date` and `credit` | ETag, 60 s |
+| `GET /api/v1/map/firehouses` | the firehouses | ETag, 1 h |
+| `GET /api/v1/map/sites` | buildings with site information: id, outline id, point; nothing of what is there. Needs `site_info` | ETag, 60 s |
+
+- **Not the change log** for closures and notices: road items come from outside feeds, which log nothing, and both end
+  by the clock. The answer is small and an unchanged one is a 304.
+- **Road items** are picked as a call's `around.roads` picks them: dated items in effect now from sources read lately,
+  and road incidents that close a road. Projects and village notices whose dates are only in their words are left out.
+  Shoulder work, which a call leaves out, is here. Only `closure: full` may be shown as a closed road.
+- **Not known is not "none":** `closures` is null with no source read lately, and `local_checked` says whether the
+  source for local streets was. No phone's request makes the hub fetch: the road project feeds are read while a console
+  map or a call asks, so outside those they can go unread.
+- **Rights:** as on a call. Notices are every signed-in person's. A building is listed only for what the person may
+  read there: address note categories and pre-plan kinds kept to some roles, and admin-only documents, do not count.
+- **Sites** are opened with `GET /api/v1/site?lat=&lon=`. A note with no map point is not marked.
+- **Limits:** 200 road items (full closures first) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
+  buildings. Hydrants are built and serialized once for each change.
+- **The county's hydrant data does not cover every town:** no hydrant on the map is not proof there is none.
+
 ---
 
 ## 6. Location from phones
@@ -2298,7 +2325,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

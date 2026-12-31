@@ -1,0 +1,66 @@
+get:
+  operationId: getMapHydrants
+  summary: Every hydrant
+  description: >
+    Whole, to keep on the phone. Feature `map_objects`.
+  parameters:
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The answer.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=60
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/MapHydrants.yaml
+          example:
+            $ref: ../examples/MapHydrants.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=60
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "No hydrant data here, or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "The county's layer is not loaded yet, or a deploy handover, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

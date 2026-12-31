@@ -1,0 +1,19 @@
+type: object
+description: A notice that is up now. Its words are those a call is told it with (PlaceNotice).
+required: [incident_id, what, kind, title, from_at, until_at, open_ended, address, on_map, lat, lon]
+properties:
+  incident_id: {type: string, description: "The notice: GET /api/v1/incidents/{incident_id}."}
+  what: {type: string, description: "Road closure."}
+  kind: {type: string, description: "The department's code of the kind; empty when none. Tolerate any value."}
+  title: {type: string, description: "Road closure until 18:00, Example Ave."}
+  from_at: {type: number}
+  until_at: {type: [number, "null"], description: "Null with open_ended true."}
+  open_ended: {type: boolean}
+  place: {type: string, description: "For a notice about a street: where on it. Left out when not known."}
+  address: {type: string, description: "The notice's own address or street, as on its card."}
+  on_map:
+    type: string
+    enum: [point, none]
+    description: "none: no confirmed place, so list it by `address` and draw nothing."
+  lat: {type: [number, "null"]}
+  lon: {type: [number, "null"]}

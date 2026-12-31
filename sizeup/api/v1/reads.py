@@ -120,6 +120,8 @@ class Reads:
         self._places = _Cached(self._build_places, PLACES_AGE_S, self.clock)
         self.prealerts = prealerts.Prealerts(cad, self.clock, self.log)          # pre-alerts (#1461)
         self._prealert_rows = _Cached(lambda: self.prealerts.build()[0], prealerts.LIST_AGE_S, self.clock)
+        # what is on the map with no call (#1709, sizeup/cad/mapobjects.py)
+        self.map = getattr(cad, "mapobjects", None)
         self._radio: dict[int, tuple] = {}    # call -> (its radio_key, its rows' hash, {id with no audio: first seen so})
 
     def responders(self):

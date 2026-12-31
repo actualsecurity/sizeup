@@ -1,0 +1,32 @@
+type: object
+description: A road closure or road work in effect now. The fields of an `around.roads` item on a call say the same here.
+required: [id, kind, closure, text, road, cross_from, cross_to, from, until, updated, source, on_map, geometry, lat, lon]
+properties:
+  id: {type: string}
+  kind: {type: string, description: "roadwork | closure | detour | event; tolerate others."}
+  closure:
+    type: string
+    description: >
+      full | lanes | shoulder | ramp | alternating | detour, or empty when the source does not say; tolerate others.
+      Only `full` may be shown as a closed road.
+  text: {type: string, description: "The console's line, as on a call."}
+  road: {type: string, description: "As the source names it; may be empty."}
+  cross_from: {type: string, description: "Between cross_from and cross_to; empty when not said."}
+  cross_to: {type: string}
+  from: {type: [number, "null"], description: "Unix seconds: the start of the span in effect; null when not said."}
+  until: {type: [number, "null"], description: "Unix seconds; null when the source gives no end."}
+  updated: {type: [number, "null"]}
+  source: {type: string}
+  on_map:
+    type: string
+    enum: [shape, point, none]
+    description: "none: there is no place for it, so name `road` in a list and draw nothing."
+  geometry:
+    type: [object, "null"]
+    description: "GeoJSON, [lon, lat]: Point, LineString, MultiLineString, Polygon or MultiPolygon; a long one is thinned."
+    required: [type, coordinates]
+    properties:
+      type: {type: string}
+      coordinates: {type: array}
+  lat: {type: [number, "null"], description: "A point on it; null with on_map none."}
+  lon: {type: [number, "null"]}

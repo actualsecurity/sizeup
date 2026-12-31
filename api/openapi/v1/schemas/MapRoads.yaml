@@ -1,0 +1,18 @@
+type: object
+required: [closures, checked_at, local_checked, notices, truncated, failed, rev, server_time]
+properties:
+  closures:
+    type: [array, "null"]
+    description: >
+      Full closures first. Null: not known (no road source read lately, or `failed`), never "none".
+    items: {$ref: ./MapClosure.yaml}
+  checked_at: {type: [number, "null"], description: "The oldest read among the road sources, to a quarter hour."}
+  local_checked: {type: boolean, description: "False: the source for local streets was not read, so no item is no proof."}
+  notices:
+    type: [array, "null"]
+    description: Null only when they could not be read.
+    items: {$ref: ./MapNotice.yaml}
+  truncated: {type: array, items: {type: string}, description: "closures | notices: there were more than are sent."}
+  failed: {type: array, items: {type: string}}
+  rev: {$ref: ./Rev.yaml}
+  server_time: {type: number}

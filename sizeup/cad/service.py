@@ -46,6 +46,7 @@ from sizeup.cad.around import Around
 from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
+from sizeup.cad.mapobjects import MapObjects
 from sizeup.cad.notices import Notices
 from sizeup.cad.routenotices import RouteNotices
 from sizeup.cad.testnotice import TestNotices
@@ -564,6 +565,7 @@ class Cad:
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)
         self.notices = Notices(self)                  # ... and one that stays up until its time (notices.py)
+        self.mapobjects = MapObjects(self)             # the app's map with no call open (#1709, mapobjects.py)
         self.route_notices = RouteNotices(self)       # a road closed on a rig's way to a call (routenotices.py)
         self.tests = TestNotices(self)                # a page that is only a test: a quiet notice (testnotice.py)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit

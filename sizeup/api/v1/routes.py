@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import API_VERSION, changes, incoming, layers, profiles, push, reads, responding, rigs, site, stream
+from . import API_VERSION, changes, incoming, layers, mapobjects, profiles, push, reads, responding, rigs, site, stream
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
 MIN_APP = {"ios": "0.0.0", "android": "0.0.0"}
@@ -124,6 +124,11 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/prealerts/{id}", reads.prealert, "device", "reads", "read"),      # (#1461) who sees which: there
     Route("GET", "/api/v1/layers", layers.get_layers, "device", "reads", "read"),       # map layers (#565)
     Route("GET", "/api/v1/layers/{key}", layers.get_layer, "device", "reads", "read"),
+    # what is on the map with no call open (#1709, mapobjects.py)
+    Route("GET", "/api/v1/map/roads", mapobjects.get_roads, "device", "map_objects", "read"),
+    Route("GET", "/api/v1/map/hydrants", mapobjects.get_hydrants, "device", "map_objects", "read"),
+    Route("GET", "/api/v1/map/firehouses", mapobjects.get_firehouses, "device", "map_objects", "read"),
+    Route("GET", "/api/v1/map/sites", mapobjects.get_sites, "device", "map_objects", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
     # radio recordings (#564): the "media" flag, off until proven
     Route("GET", "/api/v1/channels", reads.channels, "device", "media", "read"),
