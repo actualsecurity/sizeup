@@ -361,7 +361,8 @@ CREATE TABLE IF NOT EXISTS page_joins (       -- a page that joined a county cal
   page TEXT NOT NULL,                   -- {said, text, units}
   rigs TEXT NOT NULL DEFAULT '[]',      -- the units it brought onto the call
   known INTEGER NOT NULL,               -- the newest event's id then: only a later one can be the page's own
-  split_into INTEGER                    -- the county's own event for it, once it showed one
+  split_into INTEGER,                   -- the county's own event for it, once it showed one
+  moved TEXT NOT NULL DEFAULT ''        -- the split's rigs whose answers are still to move (Cad.finish_splits)
 );
 CREATE TABLE IF NOT EXISTS page_merges (      -- a page's own card and the feed's incident it may be (pagematch.py)
   card_id INTEGER NOT NULL,             -- the page's card
