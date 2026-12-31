@@ -109,6 +109,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/intel/notes/3/alias", {}, "app"),
     ("/api/cad/alarm/3/ack", {}, "dispatch"),
     ("/api/cad/alarm/3/clear", {}, "dispatch"),
+    ("/api/cad/possible-mayday/3/dismiss", {}, "dispatch"),
     ("/api/cad/reminders/ack", {}, "dispatch"),
     ("/api/cad/radio-id", {}, "dispatch"),
     ("/api/cad/premise", {}, "dispatch"),

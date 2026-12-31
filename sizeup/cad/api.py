@@ -46,6 +46,8 @@ GET  /api/cad/places?q=287 eb mm 10&near=lat,lon&iid=&limit=
 GET  /api/cad/places/map                  the maps' Common places layer: the department's located place names as
                                           GeoJSON, one point per spot (a site at its primary, all its addresses);
                                           ETag (304), the state's places_rev moves with them; read only: viewers too
+GET  /api/cad/area/checks?person=<id>     only with `area` on: that person's phone's automatic duty checks (#1680), newest
+                                          first; admins only (ADMIN_READS), in their activity
 GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
                                           {duty: [{name, callsign, place, since, until}], area: [{name, callsign}],
                                           calls: {<id>: {counts, items: [{name, callsign, status, to, eta_at, at,
@@ -323,6 +325,7 @@ GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarm
                                           recent, drill, all: {open, notices} (every unacknowledged one), settings: {keywords, channels, other, drill, defaults, edited, push}, history}
 POST /api/cad/alarm/<id>/ack              {operator?}  an emergency alarm (or notice) seen: who and when, in the linked
                                           event's chronology too; dispatchers and admins (viewers see it, can't)
+POST /api/cad/possible-mayday/<id>/dismiss   a "possible mayday, not confirmed" line put away (state alarms.possible)
 POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not just seen): its button's window ends
                                           (the talkgroup and radio no longer kept with Record off); acknowledges it
                                           too; in the chronology; dispatchers and admins
@@ -593,6 +596,7 @@ INCIDENT_INTEL = re.compile(r"/api/cad/incident/(\d{1,9})/intel")               
 ALARM_ACK = re.compile(r"/api/cad/alarm/(\d{1,9})/ack")
 NOTICE_ACK = re.compile(r"/api/cad/notice/(\d{1,9})/acknowledge")        # a notice seen: one's own (#1349)
 ALARM_CLEAR = re.compile(r"/api/cad/alarm/(\d{1,9})/clear")
+POSSIBLE_DISMISS = re.compile(r"/api/cad/possible-mayday/(\d{1,9})/dismiss")   # its line put away (#1664)
 REMINDER_ACK = re.compile(r"/api/cad/reminders/ack")                             # a reminder OK'd (reminders.py)
 DISPATCH_MODE = re.compile(r"/api/cad/dispatch-mode")
 DATASOURCE = re.compile(r"/api/cad/datasources/([A-Za-z0-9_.:%-]{1,200})/refresh")
@@ -627,6 +631,7 @@ ADMIN_READS = {
     "/api/cad/intel": "the radio pre-alert rules are in Settings > Platform > Alerts > Intel",   # #411: rule phrases
     "/api/cad/intel/export.csv": "the intel export is for admins",           # notes, names, transcripts at once
     "/api/cad/intel/export.jsonl": "the intel export is for admins",
+    "/api/cad/area/checks": "a phone's automatic duty checks are for admins (Settings > Users)",     # #1680
 }
 
 # Who may POST what (enforced only with a verified sign-in, see above): "read" = anyone signed in (a POST that changes
@@ -660,6 +665,7 @@ WRITES = (
     (NOTICE_ACK, "active"),                                                 # a notice seen, one's own: anyone signed in
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
+    (POSSIBLE_DISMISS, "dispatch"),                                         # a "possible mayday" line put away
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
     (re.compile(r"/api/cad/radio-id"), "dispatch"),                          # who a new FG1 radio is (#163)
     (BUILDINGS, "app"),                                                     # the department's own buildings (#1181)
@@ -1007,6 +1013,7 @@ DOES = (
     (NOTICE_ACK, lambda m, b, o, c: (f"Acknowledged notice {_number(c, m.group(1))}", _number(c, m.group(1)))),
     (ALARM_ACK, lambda m, b, o, c: (f"Acknowledged the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
                                     f"on {o.get('channel', '')}".rstrip(), o.get("incident_number") or "")),
+    (POSSIBLE_DISMISS, lambda m, b, o, c: ("Dismissed a possible mayday, not confirmed", "")),
     (REMINDER_ACK, lambda m, b, o, c: None if o.get("already") else (f"Reminder OK: {_clip(o.get('text'), 60)}",
                                                                       o.get("incident_number") or "")),
     (ALARM_CLEAR, lambda m, b, o, c: (f"All clear on the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
@@ -1529,6 +1536,19 @@ class CadApi:
         body = json.dumps(out, separators=(",", ":"), sort_keys=True).encode()
         return 200, body, JSON, {"ETag": f'"{hashlib.sha256(body).hexdigest()[:16]}"', "Cache-Control": "private, no-cache"}
 
+    def _area_checks(self, service, query: str, who) -> tuple:
+        """GET /api/cad/area/checks?person=<id>: that person's phone's automatic duty checks, newest first (ADMIN_READS
+        has checked who asks); in the reader's activity."""
+        person = (parse_qs(query).get("person") or [""])[0]
+        if not re.fullmatch(r"\d{1,12}", person, re.ASCII):
+            return _json(400, {"error": "person: an id"})
+        checks = service.checks.of(person)
+        if who is not None and who.email:
+            self.cad.activity.record(who.email, "search", "GET /api/cad/area/checks",
+                                     f"Automatic duty checks of person {person}: {len(checks)}")
+        body = json.dumps({"person": person, "checks": checks}, separators=(",", ":")).encode()
+        return 200, body, JSON, {"Cache-Control": "no-store"}
+
     def _notify(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/notify: Settings > Platform > Alerts > Pushes, admins only (ADMIN_READS: a topic's name is its
         only secret)."""
@@ -1756,6 +1776,8 @@ class CadApi:
                 return self._notify(who)
             if path == "/api/cad/responders" and getattr(getattr(self.cad, "responders", None), "consoled", False):
                 return self._responders(self.cad.responders, query, who)
+            if path == "/api/cad/area/checks" and getattr(getattr(self.cad, "responders", None), "shows_area", bool)():
+                return self._area_checks(self.cad.responders, query, who)
             if path == "/api/cad/rigs/people" and getattr(self.cad, "follow", None) is not None:
                 return self._rig_people(self.cad.follow, who)
             if path == "/api/cad/whoami":
@@ -2128,6 +2150,8 @@ class CadApi:
             return (ia.dismiss if m.group(2) == "dismiss" else ia.feedback)(int(m.group(1)), body)
         if m := ALARM_ACK.fullmatch(path):
             return c.alarm_ack(int(m.group(1)), body)
+        if m := POSSIBLE_DISMISS.fullmatch(path):
+            return c.possible_dismiss(int(m.group(1)), body)
         if m := ALARM_CLEAR.fullmatch(path):
             return c.alarm_clear(int(m.group(1)), body)
         if REMINDER_ACK.fullmatch(path):

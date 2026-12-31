@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Callable
 
+from sizeup.areachecks import AreaChecks
 from sizeup.responders import RESPONDING_S, Inactive, Invalid, NoSuchCall, ResponderError, Responders  # noqa: F401
 
 from .errors import error
@@ -24,6 +25,7 @@ SWEEP_EVERY_S = 3600.0           # history older than a year goes
 RECONCILE_EVERY_S = 10.0         # automatic duty: how soon an arrival's 5 minutes are seen
 RECONCILE_MIN_S = 3.0            # ... and no oftener than this, however often calls change
 MAX_BODY = 1024
+CHECKS_BODY = 4096               # a batch of area checks (areachecks.BATCH of them)
 CONSOLE_FRESH_S = 5.0            # the console's answer is made again this long after, though nothing changed (expiry)
 CONSOLE_CALLS = 200              # open calls looked at, newest first
 IID = re.compile(r"[0-9]{1,12}")
@@ -38,6 +40,7 @@ class ResponderService:
         self._swept = None
         self._reconciled = None          # (when, the CAD rev)
         self.consoled = True             # False: a hub with `area` alone, whose console shows nothing of this
+        self.checks = AreaChecks(responders)     # what phones say their automatic duty checks found (#1680)
         self.cars = None                 # chiefcars.ChiefCars, with `chief_cars`
         self.manning = None              # manning.Manning, with `manning`
         self.shows_area: Callable[[], bool] = lambda: False      # the `area` flag, with its store
@@ -170,6 +173,7 @@ class ResponderService:
         if self._swept is None or now - self._swept >= SWEEP_EVERY_S:
             self._swept = now
             self.responders.sweep()
+            self.checks.sweep()
 
     def _reconcile(self) -> None:
         now, rev = self.clock(), self.cad.store.rev
@@ -218,10 +222,10 @@ def _incident(ctx) -> int:
     return int(ctx.params["id"])
 
 
-def _body(ctx):
-    raw = ctx.read(MAX_BODY) if ctx.read is not None else None
+def _body(ctx, most: int = MAX_BODY):
+    raw = ctx.read(most) if ctx.read is not None else None
     if raw is None:                                  # no length, or over the cap
-        raise Invalid(f"a body of at most {MAX_BODY} bytes, with its Content-Length")
+        raise Invalid(f"a body of at most {most} bytes, with its Content-Length")
     try:
         return json.loads(raw)
     except (ValueError, RecursionError):
@@ -285,6 +289,11 @@ def get_area(ctx, service, person, device):
 @_handler
 def put_area_sharing(ctx, service, person, device):
     out = service.responders.set_sharing(person, device, _body(ctx))
+    if out["current"]["sharing"] == "off":
+        try:
+            service.checks.forget(person)        # turned off for good: its checks go too
+        except Exception as e:  # noqa: BLE001 - never costs the answer: the sweep takes them
+            service.log(f"responders: area checks: {type(e).__name__}")
     return 200, {**out, "server_time": time.time()}
 
 
@@ -292,3 +301,9 @@ def put_area_sharing(ctx, service, person, device):
 def put_area(ctx, service, person, device):
     out = service.responders.report_area(person, device, _body(ctx))
     return 200, {**out, "server_time": time.time()}
+
+
+@_handler
+def put_area_checks(ctx, service, person, device):
+    stored = service.checks.add(person, device, _body(ctx, CHECKS_BODY))
+    return 200, {"stored": stored, "server_time": time.time()}
