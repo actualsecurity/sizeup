@@ -359,7 +359,7 @@ window.Radio = (() => {
       if (!first && !(now - i.worse.at > FEED_FRESH_S)) fresh.push(i);
     }
     if (!fresh.length) return [];
-    for (const i of fresh.slice(0, FEED_MAX_SPOKEN)) UI.toast(i.worse.label.startsWith("Upgrade") ? i.worse.label : `Now: ${i.worse.label}`, "alert", i.address || "", TOAST_MS);
+    for (const i of fresh.slice(0, FEED_MAX_SPOKEN)) UI.toast(/^Up(grade|date)\b/.test(i.worse.label) ? i.worse.label : `Now: ${i.worse.label}`, "alert", i.address || "", TOAST_MS);
     if (st.alerts.feedTone) feedTone(() => { if (st.alerts.feedSpeak) feedSpeak(fresh); });
     return fresh;
   }

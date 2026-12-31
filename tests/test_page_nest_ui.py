@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from sizeup.cad import automode
 from sizeup.cad import sources as src
 from sizeup.dispatch import parse
 from sizeup.incidents import IncidentStore
@@ -19,6 +20,13 @@ from tests.test_settings_no_redraw import CLIP, Site
 MAP = {"port chester": ["Sampleford Ave", "Modelton St"]}
 PAGE = ("Port Chester Fire Department, full response, 47 Dummerford Avenue, Example Bistro, commercial alarm. "
         "Time out 1431.")
+
+
+@pytest.fixture(autouse=True)
+def asking(monkeypatch):
+    """PCFD dispatching: in 60 Control dispatching a page at a county call's place is that call's (#1665). Not part of
+    `site`, which other files' tests use."""
+    monkeypatch.setattr(automode, "DEFAULT", "pcfd")
 
 
 @pytest.fixture

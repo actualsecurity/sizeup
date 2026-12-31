@@ -55,6 +55,26 @@ class ResponderService:
             raise Inactive("this account is not active")
         return str(row["id"])
 
+    def named_rigs(self, iid: int, before: float) -> set[int]:
+        """The units named by what each person last said themselves on this call before `before` (a page's split:
+        those stay)."""
+        last = {}
+        for person, text in self.responders._rows(
+                "SELECT person, body FROM responder_changes WHERE applied = 1 AND thing = ? AND acted_at < ? "
+                "ORDER BY acted_at, id", (f"call:{iid}", before)):
+            body = json.loads(text)
+            if not body.get("by_hub"):
+                last[person] = body
+        return {int(u) for b in last.values() if b.get("status") in ("responding", "arrived")
+                and (u := str((b.get("rig") or {}).get("id") or "")).isdigit()}
+
+    def rigs_moved(self, was: int, to: int, units: list[int]) -> None:
+        """Rigs that left one call for another with a page's split (#1665). The answers do what they do when a person
+        moves a rig: the phones in it follow (follow.py), nothing else (#1689 takes the other answers along)."""
+        follow = getattr(self.cad, "follow", None)
+        if follow is not None:
+            follow.follow_rigs()
+
     def console(self, asked: int | None = None) -> dict:
         """GET /api/cad/responders (sizeup/cad/api.py): the answers to the open calls (and `asked`, a closed one being
         looked at) and who is on duty, names (with profiles on, their company, rank and quals: #1342) and no person or

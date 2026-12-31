@@ -128,6 +128,8 @@ def test_the_scenario_with_the_number_lost_was_a_second_card_and_now_joins_on_th
 def test_a_digit_more_on_an_exactly_right_street_is_another_house(tmp_path):
     """"4120" for 412 on the street as typed: another house (the "misheard" rule's review), never joined or offered."""
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="HAZARD/GAS")
     rig.at(90)
     p = rig.page("p1", PAGE.replace("412412", "4120").replace(", Sample Fitness", ""))["id"]
@@ -178,6 +180,8 @@ def test_two_open_county_calls_in_the_window_never_auto_join(tmp_path, monkeypat
     """(The feed's type another than the page's, as in the scenario: the strict street-only rule never joins it.)"""
     lost_number(monkeypatch)
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     places(rig)
     a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="INVEST/GAS-ODOR")
     b = feed_event(rig, "A2", "9 MODEL ST", ("PCFD",), typ="ALARM/RESD", dt=30)
@@ -192,6 +196,8 @@ def test_two_open_county_calls_in_the_window_never_auto_join(tmp_path, monkeypat
 def test_another_kind_of_call_on_the_street_is_only_offered(tmp_path, monkeypatch):
     lost_number(monkeypatch)
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     a = feed_event(rig, "A1", "412 SAMPLE POST RD", ("PCFD",), typ="BLS")
     rig.at(60)
     p = rig.page("p1", PAGE.replace(", Sample Fitness", ""))["id"]
@@ -260,6 +266,8 @@ def test_a_closed_county_event_is_never_scored(tmp_path, monkeypatch):
 def test_other_units_on_each_side_are_offered_never_joined(tmp_path, monkeypatch):
     lost_number(monkeypatch)
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     places(rig)
     a = feed_event(rig, "A1", FEED_AT, ("E62",), typ="INVEST/GAS-ODOR")
     rig.at(60)
@@ -287,7 +295,7 @@ def units_on(rig, iid) -> set:
     return {a["name"] for a in rig.cad.full(iid)["assignments"] if not a["cleared_at"]}
 
 
-@pytest.mark.parametrize("mode", ["60control", "pcfd"])
+@pytest.mark.parametrize("mode", ["pcfd"])                  # (60 Control: close by, the call's: #1665)
 @pytest.mark.parametrize("heard", ["418", "413"])
 def test_the_house_next_door_is_another_call_in_both_modes(tmp_path, mode, heard):
     """418 or 413 for 412, on the street as typed, the business named: next door. Separate, no offer, and the page's
@@ -308,6 +316,8 @@ def test_a_fire_at_418_never_joins_the_alarm_the_feed_shows_at_412(tmp_path, sta
     """The review's chain: the county's event for the fire at 418 isn't listed yet (late, or the feed backing off);
     the only open county call is an alarm at 412 on the same street. Never joined, no units on the wrong call."""
     rig = AutoRig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     places(rig)
     a = feed_event(rig, "A1", "412 SAMPLE POST RD", ("E62",), typ="ALARM/COMM")
     if stale:
@@ -376,6 +386,8 @@ def test_a_weak_offer_changes_nothing_but_the_button(tmp_path, monkeypatch, case
             monkeypatch.setattr(Sources, "page_feed", lambda self, *a, **k: None)
             monkeypatch.setattr(Sources, "_nest_safe", lambda self, *a, **k: (None, 0))  # (nesting: tests/test_page_nest.py)
         rig = AutoRig(tmp_path / sub)
+        # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+        rig.cad.auto.set_mode("pcfd", "test")
         places(rig)
         feed_event(rig, "A1", FEED_AT, ("E60",), typ="INVEST/GAS-ODOR")
         if case in ("two calls", "repeat"):                                     # (a second open call: weak)
@@ -525,6 +537,8 @@ def test_names_of_towns_departments_or_the_street_are_no_place(tmp_path, monkeyp
     """Every page says "Port Chester Fire Department" and the street: a place named so is never the place itself."""
     lost_number(monkeypatch)
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     rig.cad.local_places = lambda: [{"key": "cp:1", "address": "412 SAMPLE POST RD", "muni": "port chester", **place}]
     a = feed_event(rig, "A1", "412 SAMPLE POST RD", ("PCFD",), typ="INVEST/GAS-ODOR")
     rig.at(60)
@@ -729,6 +743,8 @@ def test_the_cross_street_cache_is_bounded(tmp_path, monkeypatch):
 def merge_rig(tmp_path, monkeypatch, cls=Rig):
     lost_number(monkeypatch)
     rig = cls(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665)
+    rig.cad.auto.set_mode("pcfd", "test")
     places(rig)
     a = feed_event(rig, "A1", FEED_AT, ("PCFD",), typ="INVEST/GAS-ODOR")
     b = feed_event(rig, "A2", "9 MODEL ST", ("PCFD",), typ="ALARM/RESD", dt=30)

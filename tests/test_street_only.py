@@ -163,6 +163,7 @@ def test_more_than_five_minutes_apart_is_not_the_street_rule(tmp_path):
 
 def test_other_units_on_both_sides_are_noted_not_joined(tmp_path):
     rig = Rig(tmp_path)
+    rig.cad.auto.set_mode("pcfd", "test")        # 60 Control joins these by place (#1665)
     a = feed_event(rig, units=("E62",), typ="EMS")
     rig.at(30)
     p = rig.page("p1", PAGE_ST)["id"]                                           # E60, L31 vs E62, another type
@@ -344,6 +345,7 @@ def test_another_type_on_the_street_never_joins_the_feed_first(tmp_path):
     """A car fire paged 90 s after a CO alarm on the same street (no units listed): two calls, noted, and E61 is never
     dispatched to the alarm."""
     rig = AutoRig(tmp_path)
+    rig.cad.auto.set_mode("pcfd", "test")        # 60 Control joins these by place (#1665)
     a = feed_event(rig, units=(), typ="ALARM/RESD")
     rig.at(90)
     p = rig.page("p1", CAR_FIRE)["id"]
@@ -453,6 +455,7 @@ def test_a_real_1717_is_guarded_by_type_and_window(tmp_path):
     """Both 17 and 1717 exist on the street: another type, or over 5 min apart, is a note, never a join; an open
     incident at 1717 as written takes the page, never the half."""
     rig = Rig(tmp_path)
+    rig.cad.auto.set_mode("pcfd", "test")        # 60 Control joins these by place (#1665)
     a = feed_event(rig, location="17 EXAMPLE LN", units=("E60",), typ="MVA")
     rig.at(30)
     p = rig.page("p1", DOUBLED)["id"]
@@ -501,6 +504,7 @@ def page_at(where: str) -> str:
 @pytest.mark.parametrize("feed,heard", [("11 EXAMPLE AVE", "1 Example Avenue"), ("1010 EXAMPLE AVE", "10 Example Avenue")])
 def test_a_feeds_typed_number_is_never_halved(tmp_path, feed, heard):
     rig = Rig(tmp_path)
+    rig.cad.auto.set_mode("pcfd", "test")        # 60 Control joins these by place (#1665)
     a = feed_event(rig, location=feed, units=("E60",), typ="ALARM/RESD")
     rig.at(30)
     assert rig.page("p1", page_at(heard))["id"] != a

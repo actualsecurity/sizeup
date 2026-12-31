@@ -16,6 +16,7 @@ import random
 
 import pytest
 
+from sizeup.cad import automode
 from sizeup.cad import pagenest
 from sizeup.cad import sources as src
 from sizeup.cad.api import CadApi, needs
@@ -42,6 +43,13 @@ def streets():
     src.set_streets(MAP)
     yield src.set_streets
     src.STREETS, src._UNINDEXED = old, unindexed
+
+
+@pytest.fixture(autouse=True)
+def asking(monkeypatch):
+    """PCFD dispatching: a page not proven to be a county call asks. In 60 Control dispatching a page at its place is
+    that call's (#1665, tests/test_page_later.py)."""
+    monkeypatch.setattr(automode, "DEFAULT", "pcfd")
 
 
 def scene(tmp_path, where: str, tail: str = "commercial alarm", feed=FEED_AT, typ="ALARM/COMM", dt=70, units=("PCFD",)):

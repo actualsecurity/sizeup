@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS incident_worse (
     "CREATE TABLE IF NOT EXISTS incident_worse_pages (page_id TEXT PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS page_upgrades (page_id TEXT PRIMARY KEY, incident_id INTEGER NOT NULL, at REAL NOT NULL, "
     "own INTEGER NOT NULL DEFAULT 0)",
+    # the call as it was before a page's upgrade retyped it, written ahead of that: a refused announcement is read
+    # again and must not take the page's own retype for the county's
+    "CREATE TABLE IF NOT EXISTS page_flips (page_id TEXT PRIMARY KEY, at REAL NOT NULL, card_id INTEGER, "
+    "before TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS incident_worse_fixed (incident_id INTEGER PRIMARY KEY, at REAL NOT NULL)",
     "CREATE TABLE IF NOT EXISTS incident_worse_follow (card_id INTEGER PRIMARY KEY, into_id INTEGER NOT NULL, "
     "before TEXT NOT NULL, after TEXT NOT NULL)",
@@ -120,6 +124,23 @@ _HOLDS_PEOPLE = re.compile(r"\b(?:fire|flames|smoke|vehicle|car|truck|auto|bus|v
                            r"roll ?over|overturn\w*|pin job|train|collaps\w*|cave in|machine\w*|conveyor|equipment|water|"
                            r"river|pond|pool|flood\w*|ice|fell|fall|fallen|confined space|trench|hole|shaft|debris)\b")
 _NOT_PEOPLE = re.compile(r"\b(?:animal|bird|cat|dog|deer|raccoon|squirrel|water)s?(?: is| are)? $")
+# somebody trapped, whatever holds them (a lift, a door: no step of its own): said beside the call (somebody_trapped)
+_PERSON = (r"(?:persons?|people|someone|somebody|one|child|children|kid|baby|occupants?|residents?|patients?|man|woman|"
+           r"male|female|party|parties|subjects?|workers?|victims?|members?|passengers?|drivers?)")
+_STUCK = (rf"\b{_PERSON}(?: (?:is|are|was|now|still|currently|being))* stuck\b|"
+          r"\bstuck (?:in|inside|on|behind) (?:a |an |the )?(?:elevator|lift|doors?|bathroom|room)\b")
+_SOMEBODY = re.compile(rf"{_TRAPPED.pattern}|{_STUCK}")
+# Its own denial, nothing to do with the steps' negation: these whole phrases, within one clause, are cut before looking.
+# Anything else counts.
+_NOBODY = re.compile(
+    rf"\b(?:no one|nobody|no {_PERSON})(?: (?:is|are|was|were|appears to be))? (?:trapped|entrapped|stuck)\b|"
+    r"\bno (?:injuries or )?entrapment\b|"
+    r"\bextrication (?:(?:is|was) )?not (?:required|needed)\b(?P<last>)|"          # (at the end of its clause)
+    rf"\b{_PERSON} (?:has|have) been extricated\b|"
+    r"\bsmoke (?:is )?trapped in (?:the )?(?:attic|ceiling|walls?|void)\b")
+SOMEONE = "someone"                            # incident_worse.step: it has been said on the call (+ ":<page id>": heard)
+# incident_worse.step (+ ":<monitor incident>"): that page announced something worse or somebody trapped here
+PAGE_SAID = "page_said"
 _LEVEL = re.compile(r"\b(?P<n>second|2nd|third|3rd|fourth|4th|fifth|5th) alarm\b")
 _LEVELS = {"second": "alarm2", "2nd": "alarm2", "third": "alarm3", "3rd": "alarm3", "fourth": "alarm4",
            "4th": "alarm4", "fifth": "alarm5", "5th": "alarm5"}
@@ -216,6 +237,38 @@ def _said(pattern, t: str, breaks: set[int], unsure=None):
             continue
         return m
     return None
+
+
+def somebody_trapped(text: str) -> str:
+    """"person trapped" ("person trapped, elevator") when a page's words say somebody is trapped, stuck or entrapped;
+    else "". Only the whole phrases of _NOBODY deny it: in doubt ("unknown if anyone is trapped") it counts."""
+    t, breaks = _words(text)
+    if _PRACTICE.search(t):
+        return ""
+
+    def cut(m) -> str:
+        within = not any(m.start() < b < m.end() for b in breaks)
+        ends = m["last"] is None or m.end() in breaks or m.end() == len(t)
+        return "#" * len(m[0]) if within and ends else m[0]           # (its length kept: the clause ends stay put)
+
+    t = _NOBODY.sub(cut, t)
+    if not any(not _NOT_PEOPLE.search(t[:m.start()]) for m in _SOMEBODY.finditer(t)):
+        return ""
+    return "person trapped, elevator" if re.search(r"\belevator\b|\b(?:in|inside) (?:a |the )?lift\b", t) \
+        else "person trapped"
+
+
+def page_said(db, iid: int, monitor: str, at: float) -> None:
+    """This page said more on the call (something worse, somebody trapped, the full department), announced at `at`: it
+    is never split off to another event, unless that announcement is undone."""
+    seen(db, iid, {f"{PAGE_SAID}:{monitor}": ""}, at)
+
+
+def said_trapped(store, inc: dict, page_id: str) -> bool:
+    """The call has it already: announced, this page heard before, or its type and first alert say so."""
+    return "trapped" in known(store, inc, "radio") or store.one(
+        "SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step IN (?, ?)",
+        (inc["id"], SOMEONE, f"{SOMEONE}:{page_id}")) is not None
 
 
 def elsewhere(text: str, inc: dict) -> bool:
@@ -435,7 +488,10 @@ def record(store, db, inc: dict, new: dict, at: float, by: str, operator: str, a
                    "(?, ?, ?, ?, 1, ?, ?)", (iid, step, at, said, int(phone), at if phone else None))
     text = f"Now: {said}"
     if any(k.startswith(UPGRADE) for k in fresh):
-        text = f"Upgraded {_hm(at)}: {said.removeprefix('Upgrade: ')}"
+        word, _, rest = said.partition(": ")
+        if not rest:
+            word, _, rest = said.partition(", ")
+        text = f"{'Updated' if word == 'Update' else 'Upgraded'} {_hm(at)}" + (f": {rest}" if rest else "")
     store._event(db, iid, "auto" if by else "edit", text, operator, at=at)
     eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     if by and db.execute("SELECT 1 FROM sqlite_master WHERE name = 'auto_steps'").fetchone():
@@ -473,10 +529,12 @@ def upgrade_cards(store, ids: list[int]) -> set[int]:
         (json.dumps(list(ids)),))}
 
 
-def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None = None) -> None:
+def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None = None, head: str = "Upgrade",
+             always: bool = False, note: str = "", say_worse: bool = False, monitor: str = "") -> None:
     """A page says the open call grew ("upgrade of your last alarm"): it sounds again, saying so (the console, the
     phones: as a call that got worse), once per page. what: "full department response", the rigs named, or "". card:
-    the page's own card being put on the call (its Undo takes the announcement back)."""
+    the page's own card being put on the call (its Undo takes the announcement back). say_worse: what makes it worse
+    is the title ("Upgrade: Structure fire")."""
     store = cad.store
     if upgrade_read(store, page_id):
         return
@@ -486,9 +544,17 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
         upgrade_seen(store, page_id, iid)
         return
     step = UPGRADE + str(page_id)
-    said = f"Upgrade: {what}" if what else "Upgrade"
     found = newly(store, inc, word_steps(text, inc["type"], inc["subtype"]), inc["type"], "radio")
-    if not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
+    head = "Upgrade" if found else head
+    trapped = somebody_trapped(text) if cad.auto.mode() == "60control" else ""
+    first = bool(trapped) and not said_trapped(store, inc, page_id)
+    if trapped and not found:                              # "Update: Person trapped (Alarm · Commercial)", and it sounds
+        full = "full department response"
+        words = cad._with_call(iid, trapped)
+        what = f"{full}, {words}" if full in what else words[0].upper() + words[1:]
+        always = always or first
+    said = f"{head}: {what}" if what else head
+    if not always and not found and store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND step LIKE 'upgrade:%' AND "
                                "undone_at IS NULL AND at >= ?", (iid, now - UPGRADE_REPEAT_S)):
         upgrade_seen(store, page_id, iid)                  # the page sent out again, nothing worse in it
         return
@@ -497,17 +563,26 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
         to = follow(inc["type"], inc["subtype"], found)
         if to:
             fields = {"type": to[0], "subtype": to[1], "type_note": ""}
-        if not inc["emergency"]:
+        if not inc["emergency"] and head == "Upgrade":     # an "Update" alone makes nothing an emergency
             fields["emergency"] = 1
-    just = store.one("SELECT 1 AS x FROM incident_upgrades WHERE incident_id = ? AND at >= ?",
-                     (iid, now - SAME_MOMENT_S)) is not None      # the county's change sounded a moment ago
+    flip = store.one("SELECT at, card_id, before FROM page_flips WHERE page_id = ?", (str(page_id),))
+    if flip:                                               # read again: this page retyped it already
+        card, before = card or flip["card_id"], json.loads(flip["before"])
+    else:
+        before = [inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]
+        if fields:
+            with store.tx() as db:
+                db.execute("INSERT INTO page_flips (page_id, at, card_id, before) VALUES (?, ?, ?, ?)",
+                           (str(page_id), now, card, json.dumps(before)))
+    # the county's change sounded a moment ago (never this page's own retype)
+    just = store.one("SELECT 1 AS x FROM incident_upgrades WHERE incident_id = ? AND at >= ? AND at < ?",
+                     (iid, now - SAME_MOMENT_S, flip["at"] if flip else now + 1)) is not None
     after = store.update_incident(iid, fields, "Paging", log=False, announce=False) if fields else inc
     with store.tx() as db:
-        if card is not None and fields:
+        if card is not None and (fields or flip):
             db.execute("INSERT OR REPLACE INTO incident_worse_follow (card_id, into_id, before, after) VALUES (?, ?, ?, ?)",
-                       (card, iid, json.dumps([inc["type"], inc["subtype"], inc["emergency"], inc["type_note"]]),
-                        json.dumps([after["type"], after["subtype"]])))
-        if just and not found:                             # one alert: the one standing says upgrade too
+                       (card, iid, json.dumps(before), json.dumps([after["type"], after["subtype"]])))
+        if just and not found and not always:                             # one alert: the one standing says upgrade too
             seen(db, iid, {**found, step: said}, now, src=card)
             db.execute("UPDATE incident_worse SET label = label || ', upgrade' WHERE incident_id = ? AND told = 1 AND "
                        "undone_at IS NULL AND phone_at >= ?", (iid, now - SAME_MOMENT_S))
@@ -518,6 +593,20 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
             if card is not None:
                 db.execute("UPDATE incident_worse SET src = ? WHERE incident_id = ? AND at = ? AND told = 1",
                            (card, iid, now))
+        if say_worse and found:
+            db.execute("UPDATE incident_worse SET label = ? WHERE incident_id = ? AND at = ? AND told = 1",
+                       (f"Upgrade: {label(found)}", iid, now))
+        if trapped:
+            if found and "trapped" not in found:           # worse in another way: that, and this
+                db.execute("UPDATE incident_worse SET label = label || ', ' || ? WHERE incident_id = ? AND at = ? AND "
+                           "told = 1", (trapped, iid, now))
+            seen(db, iid, {SOMEONE: trapped}, now, src=card)
+        if monitor and (found or trapped or "full department" in what):
+            page_said(db, iid, monitor, now)
+        if note:                                           # "Page says <its address>": shown with the announcement
+            db.execute("UPDATE incident_worse SET label = label || '. ' || ? WHERE incident_id = ? AND at = ? AND told = 1",
+                       (note, iid, now))
+            store._event(db, iid, "tones", note, "Paging", at=now)
         _mark(db, page_id, iid, now)                       # with the announcement: a refused write leaves it owed
 
 
@@ -575,8 +664,8 @@ def undo(cad, inc: dict, step: dict, operator: str) -> None:
             store.update_incident(iid, back, operator, announce=False)
             cad.sources.mark_manual(iid, ["type"], operator)
     with store.tx() as db:
-        db.execute("UPDATE incident_worse SET undone_at = ? WHERE incident_id = ? AND at = ? AND told = 1",
-                   (store.clock(), iid, at))
+        db.execute("UPDATE incident_worse SET undone_at = ? WHERE incident_id = ? AND at = ? AND (told = 1 OR step "
+                   "LIKE ?)", (store.clock(), iid, at, f"{PAGE_SAID}:%"))
 
 
 def on_page(cad, iid: int, incident, f: dict, card: int | None = None) -> None:
@@ -600,7 +689,12 @@ def on_page(cad, iid: int, incident, f: dict, card: int | None = None) -> None:
                 if found.get(step) != "Working fire":
                     found[step] = said
     said = f.get("subtype") or "" if f.get("type") == "STRU" else ""
-    apply(cad, inc, found, "radio", "Paging", said=said)
+    new = apply(cad, inc, found, "radio", "Paging", said=said)
+    if new:                                                # announced: the page said more here
+        row = store.one("SELECT at FROM incident_worse WHERE incident_id = ? AND step = ? AND told = 1", (iid, new[0]))
+        if row:
+            with store.tx() as db:
+                page_said(db, iid, str(incident.id), row["at"])
     if card is not None:
         _from_card(store, inc, card, found)
 
@@ -622,16 +716,16 @@ def _from_card(store, before: dict, card: int, found: dict) -> None:
                                                                    before["type_note"]]), now))
 
 
-def apply(cad, inc: dict, found: dict, by: str, operator: str, said: str = "") -> None:
+def apply(cad, inc: dict, found: dict, by: str, operator: str, said: str = "") -> list[str]:
     """The steps found, written on the call: announced when they make it worse, its type following unless a person
-    set it (then only the announcement)."""
+    set it (then only the announcement). -> the steps announced."""
     store = cad.store
     iid = inc["id"]
     if store.one("SELECT 1 AS x FROM page_merges WHERE card_id = ? AND nested = 1", (iid,)):
-        return                     # (a card shown inside another call: not surely its own words)
+        return []                  # (a card shown inside another call: not surely its own words)
     new = newly(store, inc, found, inc["type"], by)
     if not new:
-        return
+        return []
     fields: dict = {}
     if not _hand_typed(store, cad.sources, inc):
         to = follow(inc["type"], inc["subtype"], new, said)
@@ -640,6 +734,7 @@ def apply(cad, inc: dict, found: dict, by: str, operator: str, said: str = "") -
         if not inc["emergency"]:
             fields["emergency"] = 1
     store.update_incident(iid, fields, operator, log=False, worse=new, by=by)
+    return list(new)
 
 
 def follow_card(cad, inc: dict, card: dict, lines) -> None:
