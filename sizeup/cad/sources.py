@@ -207,6 +207,10 @@ In 60 Control dispatching (#1665, sizeup/cad/laterpage.py) a page none of the st
 of an open county call, is that call's whatever its type and age (and close by, under terms): page_call. The call
 sounds again, "Update"/"Upgrade". Should the county then show its own event for that page (own_event), the page and
 the rigs it brought move there (split_join) and it sounds as a new call. The record is page_joins.
+
+Every page is also rated against the open calls (#1707, laterpage.rate; either dispatch mode), before any join and again,
+while its card waits, when the county reports: page_ratings, shown on its card and on the call it is on, with what
+became of it (rule, person, split, undone, alone). Nothing reads a rating to join or alert.
 """
 
 from __future__ import annotations
@@ -289,6 +293,7 @@ BACKFILL_BATCH = 50                    # ... then this many rows at a time (back
 BACKFILL_PAUSE_S = 0.5                 # ... with this pause between batches: the console's requests come first
 BACKFILL_RETRY_S = 30.0                # ... and, not the leader (FencedWrite): looked at again this often
 PANEL_MAX = 50
+RATING_SETTLES_S = 48 * 3600.0         # a page's rating's outcome is looked at again this long (#1707)
 CROSS_CACHE = 256                      # the map's block cross streets kept for this many incidents (pagematch)
 MANUAL_FIELDS = ("type", "location", "pin")
 
@@ -379,6 +384,21 @@ CREATE TABLE IF NOT EXISTS page_merges (      -- a page's own card and the feed'
   separate_by TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (card_id, into_id)
 );
+CREATE TABLE IF NOT EXISTS page_ratings (     -- how likely a page is each open call's (#1707, laterpage.rate): kept KEEP_EVENTS_S
+  ref TEXT NOT NULL,                    -- the page's report (source_reports, source 'paging')
+  call_id INTEGER NOT NULL,
+  card_id INTEGER,                      -- the page's own card; NULL: it made none
+  level TEXT NOT NULL,                  -- very likely | likely | possible
+  score INTEGER NOT NULL,
+  reasons TEXT NOT NULL,                -- [words]
+  unsure INTEGER NOT NULL,              -- laterpage.unsure, of this page's whole rating
+  at REAL NOT NULL,
+  current INTEGER NOT NULL DEFAULT 1,   -- 0: a later rating of the page no longer lists this call
+  outcome TEXT NOT NULL DEFAULT '',     -- rule | person (joined) | split | undone | alone; '': still waiting
+  outcome_call INTEGER,                 -- the call it was joined to, split to or taken out of
+  PRIMARY KEY (ref, call_id)
+);
+CREATE INDEX IF NOT EXISTS page_ratings_at ON page_ratings(at);
 CREATE TABLE IF NOT EXISTS page_full (        -- a page's card that has been a full card: never nested again (pagenest.py)
   card_id INTEGER PRIMARY KEY,
   at REAL NOT NULL,
@@ -2900,6 +2920,7 @@ class Sources:
                 return iid
             finally:
                 self.settle_nested(recheck=True)
+                self._rate_waiting()
 
     def _on_event(self, d: dict) -> int | None:
         """A "source_event" from the station: applied as a change, attached, created, or (closed or old) recorded only.
@@ -3845,6 +3866,131 @@ class Sources:
             merge_offer={"into": into, "why": ["upgrade: closed"]}))
         self.created_by_page(ref, make(), [])
 
+    # -- how likely a page belongs to which open call (laterpage.rate, #1707): shown and stored, never acted on -----------
+
+    def _rate(self, ref: str, at: float, location: str, data: dict, card: int | None = None,
+              calls: list | None = None) -> None:
+        """This page against the open calls, kept in page_ratings. It never stops or changes the page."""
+        from sizeup.cad import laterpage
+        try:
+            said, choice = self.upgrade_choice(at, location, data, exclude=card)
+            last = (choice.join or choice.ask) if said == "upgrade" and choice is not None else None
+            theirs = bool(data.get("other_town")) or str((data.get("f") or {}).get("type_note") or "").startswith("mutual aid")
+            got = laterpage.rate(self.later_page(at, location, data),
+                                 self._rated_calls(card) if calls is None else [c for c in calls if c.id != card],
+                                 theirs, last)
+            self._keep_rating(ref, card, got, laterpage.unsure(got))
+        except FencedWrite:
+            raise
+        except Exception as e:  # noqa: BLE001 - the page goes on without a rating
+            self.log(f"incident sources: page not rated: {type(e).__name__}")
+
+    def _rated_calls(self, card: int | None = None) -> list:
+        """The open calls a page may be rated against: never a notice, nor a page's card still waiting."""
+        waiting = {r["id"] for r in self.store.q("SELECT id FROM incidents WHERE status = 'queued' AND source = ?",
+                                                 (PAGE_SOURCE,)) if not self._has_feed(r["id"])}
+        return [c for c in self.open_calls() if c.id != card and c.id not in waiting]
+
+    def _keep_rating(self, ref: str, card: int | None, got: list, unsure: bool) -> None:
+        had = {r["call_id"]: r for r in self.store.q("SELECT * FROM page_ratings WHERE ref = ?", (ref,))}
+        rows = {r.id: (r.level, r.score, json.dumps(r.reasons), int(unsure)) for r in got}
+        now_ = {k: (r["level"], r["score"], r["reasons"], r["unsure"]) for k, r in had.items() if r["current"]}
+        if rows == now_:
+            return
+        now = self.clock()
+        with self.store.tx() as db:
+            db.execute("UPDATE page_ratings SET current = 0 WHERE ref = ?", (ref,))
+            for call, row in rows.items():
+                db.execute("INSERT INTO page_ratings (ref, call_id, card_id, level, score, reasons, unsure, at) VALUES "
+                           "(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(ref, call_id) DO UPDATE SET level = excluded.level, "
+                           "score = excluded.score, reasons = excluded.reasons, unsure = excluded.unsure, at = excluded.at, "
+                           "current = 1, card_id = COALESCE(excluded.card_id, card_id)", (ref, call, card, *row, now))
+        best = f"best event {got[0].id} {got[0].level}" if got else "no call now"
+        self.log(f"incident sources: page {ref} rated: {len(got)} calls, {best}, unsure {'yes' if unsure else 'no'}")
+
+    def _rate_waiting(self) -> None:
+        """A county report was applied: the pages' cards still waiting are rated against the calls as they are now."""
+        try:
+            rows = self.store.q("SELECT c.id, r.ref, r.first_seen, r.data FROM incidents c JOIN source_reports r ON "
+                                "r.incident_id = c.id AND r.source = ? WHERE c.status = 'queued' AND c.source = ?",
+                                (PAGING, PAGE_SOURCE))
+            rows = [r for r in rows if not self._has_feed(r["id"])]
+            if not rows:
+                return
+            calls = self._rated_calls()
+        except Exception as e:  # noqa: BLE001 - the county's event is kept whatever this does
+            self.log(f"incident sources: pages not rated: {type(e).__name__}")
+            return
+        for r in rows:
+            d = json.loads(r["data"] or "{}")
+            self._rate(r["ref"], r["first_seen"], d.get("location") or "", d, card=r["id"], calls=calls)
+
+    def _outcome(self, ref: str, card: int | None) -> tuple[str, int | None]:
+        """What became of a rated page, from what the joins themselves keep."""
+        merges = self.store.q("SELECT * FROM page_merges WHERE card_id = ?", (card,)) if card else []
+        merged = next((m for m in merges if m["merged_at"] is not None), None)
+        if merged is None and (m := next((m for m in merges if m["undone_at"] is not None), None)):
+            return "undone", m["into_id"]
+        if card and (j := self.store.one("SELECT split_into FROM page_joins WHERE card_id = ?", (card,))) and j["split_into"]:
+            return "split", j["split_into"]
+        if merged is not None:
+            return "rule" if merged["merged_by"] == UPGRADE_BY else "person", merged["into_id"]
+        rep = self._report(PAGING, ref)
+        on = rep["incident_id"] if rep else None
+        if on and on != card:
+            return "rule", on
+        if m := next((m for m in merges if m["separate_at"] is not None), None):
+            return "split", m["into_id"]
+        if card and self.store.incident(card)["status"] != "queued":
+            return "alone", None
+        return "", None
+
+    def _settle_ratings(self, now: float) -> None:
+        try:
+            if self.store.q("SELECT 1 FROM page_ratings WHERE at < ? LIMIT 1", (now - KEEP_EVENTS_S,)):
+                with self.store.tx() as db:
+                    db.execute("DELETE FROM page_ratings WHERE at < ?", (now - KEEP_EVENTS_S,))
+            seen = set()
+            for r in self.store.q("SELECT ref, card_id, outcome, outcome_call FROM page_ratings WHERE at > ?",
+                                  (now - RATING_SETTLES_S,)):
+                if r["ref"] in seen:
+                    continue
+                seen.add(r["ref"])
+                got = self._outcome(r["ref"], r["card_id"])
+                if got != (r["outcome"], r["outcome_call"]):
+                    with self.store.tx() as db:
+                        db.execute("UPDATE page_ratings SET outcome = ?, outcome_call = ? WHERE ref = ?", (*got, r["ref"]))
+        except Exception as e:  # noqa: BLE001 - a record only: the ticker goes on
+            self.log(f"incident sources: page ratings: {type(e).__name__}")
+
+    def _rating_state(self, incs: list[dict]) -> None:
+        """For the screens (decorate): rating [{into, ref, level, reasons, merge}] on a page's own open card, and
+        page_ratings [{at, level, reasons, card}] on an open call for each page now on it."""
+        by = {i["id"]: i for i in incs if i.get("status") in OPEN}
+        if not by:
+            return
+        done = self._done_cards()
+        ids = list(by)
+        for k in range(0, len(ids), 500):
+            part = ids[k:k + 500]
+            marks = ",".join("?" * len(part))
+            for r in self.store.q(f"SELECT * FROM page_ratings WHERE current = 1 AND card_id IN ({marks}) "
+                                  "ORDER BY score DESC", part):
+                card, t = by[r["card_id"]], by.get(r["call_id"])
+                rep = self._report(PAGING, r["ref"])
+                if t is None or r["call_id"] in done or card.get("source") != PAGE_SOURCE or not rep \
+                        or rep["incident_id"] != card["id"]:
+                    continue
+                card.setdefault("rating", []).append(
+                    {"into": t["id"], "ref": _ref(t), "level": r["level"], "reasons": json.loads(r["reasons"]),
+                     "merge": card["status"] == "queued" and self._has_feed(t["id"])})
+            for r in self.store.q(f"SELECT p.*, s.first_seen FROM page_ratings p JOIN source_reports s ON s.source = ? "
+                                  f"AND s.ref = p.ref AND s.incident_id = p.call_id WHERE p.current = 1 AND "
+                                  f"p.call_id IN ({marks}) ORDER BY s.first_seen", (PAGING, *part)):
+                by[r["call_id"]].setdefault("page_ratings", []).append(
+                    {"at": _hm(r["first_seen"])[:5], "level": r["level"], "reasons": json.loads(r["reasons"]),
+                     "card": r["card_id"]})
+
     # -- a page at the place of a county call (sizeup/cad/laterpage.py, #1665) ----------------------------------------------
 
     def _open_call(self, r: dict):
@@ -4023,6 +4169,7 @@ class Sources:
                 return "attached", known                     # incident gone: a restart, a failover, an hour later)
             typ = page_kind(data)[0]
             location = rec["location"] = self._reading(at, location, units, typ, data)
+            self._rate(ref, at, location, rec)                # (#1707: before any join puts its rigs on a call)
             said, choice = self.upgrade_choice(at, location, rec)
             if said and choice.join is not None:
                 self._put(PAGING, ref, PAGING_RANK, PAGING_LABEL, at, rec)
@@ -4236,6 +4383,7 @@ class Sources:
         """The page made its own incident: on its report, and noted "possibly the same" as each near one (page())."""
         with self.store.tx() as db:
             db.execute("UPDATE source_reports SET incident_id = ? WHERE source = ? AND ref = ?", (iid, PAGING, ref))
+            db.execute("UPDATE page_ratings SET card_id = ? WHERE ref = ?", (iid, ref))
         for other in ([similar] if isinstance(similar, dict) else similar or []):
             self._possibly(iid, other)
         rep = self._report(PAGING, ref)
@@ -4269,6 +4417,7 @@ class Sources:
                 return "own", None
             typ = page_kind(data)[0]
             location = rec["location"] = self._reading(at, location, units, typ, data, exclude=iid)
+            self._rate(ref, at, location, rec, card=iid)
             said, choice = self.upgrade_choice(at, location, rec, exclude=iid)
             full = self.store.one("SELECT why FROM page_full WHERE card_id = ?", (iid,))
             # a card an earlier, plain page made (the monitor took both for one call) is that call: it moves only onto
@@ -4398,6 +4547,7 @@ class Sources:
                 if p["status"] != "queued" or rep is None or self._touched_page(p["id"], p["source_ref"]):
                     continue
                 rec = dict(json.loads(rep["data"] or "{}"), at=rep["first_seen"])
+                self._rate(rep["ref"], rep["first_seen"], rec.get("location") or "", rec, card=p["id"])
                 with self.store.tx() as db:
                     db.execute("UPDATE source_reports SET incident_id = ? WHERE source = ? AND incident_id = ?",
                                (iid, PAGING, p["id"]))
@@ -6055,6 +6205,7 @@ class Sources:
         with self._lock:
             self._note_acting(now)                       # a flip settling with time (hysteresis) is logged too
             self.settle_nested()
+            self._settle_ratings(now)
             if not self.store.q("SELECT 1 FROM incoming WHERE status = 'open' AND until < ? LIMIT 1", (now,)):
                 return 0
             with self.store.tx() as db:
@@ -6391,6 +6542,7 @@ class Sources:
                             both[str(g)].append(str(n))
                 inc["feed"]["run_numbers"] = {g: (v[0] if len(v) == 1 else v) for g, v in both.items() if v}
         self.merge_state(incs)                               # a page card's "Merge into #N" and its undo
+        self._rating_state(incs)
         return incs
 
     # -- pre-alerts: possible incoming ------------------------------------------------------------------------------------

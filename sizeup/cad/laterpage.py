@@ -9,7 +9,9 @@ page moves there (own_event). Pure functions: what joins, and what moves. sizeup
                 "near": the same street a few numbers away, or a cross street of the call; only the same family of
                 call, and when the page names rigs already on it or nothing else of ours is open
     says        the page's address when its number or street is not the call's: the call and its alert show it
-    own_event   the county's later event of the page's kind at its place, dispatched around the page"""
+    own_event   the county's later event of the page's kind at its place, dispatched around the page
+    rate        (#1707) how likely the page belongs to each open call, best first, in either dispatch mode: shown and
+                stored, never acted on. unsure: whether that answer is a doubtful one"""
 
 from __future__ import annotations
 
@@ -20,6 +22,17 @@ from dataclasses import dataclass
 AROUND_S = 10 * 60.0        # a county event dispatched this close to a page, either side, may be the page's own
 STREET_ONLY_S = 60 * 60.0   # a street with no number: only a call begun this recently
 FEW_NUMBERS = 10            # house numbers this far apart on one street are close by
+
+# rate(): what speaks for a call. Nothing has proved these yet: the stored ratings are there to check them (#1707)
+SAME_ADDRESS, NAMED_PLACE, DIGIT_OFF = 60, 45, 40
+RIGS_ON_IT, UPGRADE_SAID, SAME_KIND = 25, 40, 20
+CLOSE_BY, CROSS_STREET, STREET_NO_NUMBER, FAR_ON_STREET = 25, 25, 25, 10
+JUST_DISPATCHED, THIS_HOUR = 10, 5      # within AROUND_S, within STREET_ONLY_S: never enough to list a call
+OTHER_KIND = 15                         # taken off
+VERY, LIKELY, POSSIBLE = 70, 45, 20     # the least score of each level; under POSSIBLE: not listed
+AT_MOST = 3
+# unsure(): the two best closer than this. Above what the time alone adds, below what any evidence of its own does
+CLOSE_SCORES = 15
 
 # the page says it is another call ("transmit a second alarm" is the same one growing), or is no call to join
 _SEPARATE = re.compile(r"\b(?:(?:a )?(?:second|2nd|another|new|separate|different) (?:call|incident|run|job)\b|"
@@ -185,6 +198,15 @@ def _street_only(page: Page, call: Open) -> bool:
                and _in_town(page, a) for a in call.addresses if a)
 
 
+def _on_cross(mine: tuple, call: Open) -> bool:
+    """The street is one of the call's cross streets."""
+    for cross in re.split(r"\s+and\s+|\s*[/&]\s*", str(call.crosses or "").lower()):
+        k = _key(f"1 {cross.strip()}") if cross.strip() else None
+        if k and k[0] == "addr" and _one_street(mine, k):
+            return True
+    return False
+
+
 def near_place(page: Page, call: Open) -> bool:
     """A few numbers away on the same street, or on a cross street of the call."""
     mine = _key(page.said)
@@ -197,11 +219,7 @@ def near_place(page: Page, call: Open) -> bool:
         apart = _numbers_apart(mine[1], k[1])
         if apart is not None and apart <= FEW_NUMBERS and _one_street(mine, k):
             return True
-    for cross in re.split(r"\s+and\s+|\s*[/&]\s*", str(call.crosses or "").lower()):
-        k = _key(f"1 {cross.strip()}") if cross.strip() else None
-        if k and k[0] == "addr" and _one_street(mine, k):
-            return True
-    return False
+    return _on_cross(mine, call)
 
 
 def never_joins(text: str) -> bool:
@@ -241,3 +259,109 @@ def own_event(page: Page, joined: Open, event: Open) -> bool:
             and abs(page.at - event.dispatched) <= AROUND_S
             and abs(page.at - event.dispatched) < abs(page.at - joined.dispatched)
             and not never_joins(page.text) and same_place(page, event))
+
+
+# -- how likely (#1707) ----------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Rating:
+    id: int
+    level: str                  # "very likely" | "likely" | "possible"
+    score: int                  # stored, never shown
+    reasons: tuple[str, ...]    # in words, the place first
+
+
+def level(score: int) -> str:
+    return "very likely" if score >= VERY else "likely" if score >= LIKELY else "possible" if score >= POSSIBLE else ""
+
+
+def _place(page: Page, addresses: Sequence[str], call: Open) -> tuple[int, str, bool]:
+    """(score, words, one digit off) of the best tie between the page's place and the call's; (0, "", False): none."""
+    from sizeup.cad import pagematch
+    from sizeup.cad.sources import halved
+    from sizeup.cad.upgrade import fit
+    mine, best = _key(page.said), (0, "", False)
+    half = (_key(halved(page.said) or "") or ("", ""))[1] if mine else ""
+    for address in addresses:
+        theirs = _key(address)
+        if mine and theirs and mine[0] == theirs[0] == "addr":
+            if not _one_street(mine, theirs):
+                continue
+            apart = _numbers_apart(mine[1], theirs[1])
+            number = pagematch.number_fit(mine[1], theirs[1], half)
+            if not mine[1] or not theirs[1]:
+                got = (STREET_NO_NUMBER, "same street", False)
+            elif number in ("exact", "doubled", "range"):
+                got = (SAME_ADDRESS, "same address", False)
+            elif number in ("misread", "near"):
+                got = (DIGIT_OFF, "one digit off", True)
+            elif apart is not None and apart <= FEW_NUMBERS:
+                got = (CLOSE_BY, f"{apart} numbers away", False)
+            else:
+                got = (FAR_ON_STREET, "same street", False)
+        elif page.said and fit(page.said, address) == "same":            # an intersection, a mile marker
+            got = (SAME_ADDRESS, "same address", False)
+        else:
+            continue
+        best = max(best, got, key=lambda x: x[0])
+    if best[0] < NAMED_PLACE and _named(page, call):
+        best = (NAMED_PLACE, "same named place", False)
+    if not best[0] and mine and mine[0] == "addr" and _on_cross(mine, call):
+        best = (CROSS_STREET, "cross street", False)
+    return best
+
+
+def _ago(page: Page, call: Open) -> tuple[int, str]:
+    gap = page.at - call.dispatched
+    if abs(gap) > STREET_ONLY_S:
+        return 0, ""
+    mins = int(abs(gap) / 60 + 0.5)
+    words = f"dispatched {mins} min {'before' if gap > 0 else 'after'}" if mins else "dispatched the same minute"
+    return JUST_DISPATCHED if abs(gap) <= AROUND_S else THIS_HOUR, words
+
+
+def _rate_one(page: Page, call: Open, theirs: bool, last: int | None) -> Rating | None:
+    from sizeup.cad.upgrade import usable
+    addresses = [a for a in call.addresses if a and _in_town(page, a)]
+    if call.addresses and not addresses:                            # another town
+        return None
+    place, where, off = _place(page, addresses, call)
+    rigs = sorted(page.units & call.units)
+    upgraded = call.id == last
+    kin = bool(page.family & call.family)
+    differ = bool(page.family and call.family) and not kin
+    # the page states a place, the call has one, and nothing ties them
+    elsewhere = not place and usable(page.said) and any(map(usable, addresses))
+    other = elsewhere or other_number(page, call)
+    if differ and other and not (off or rigs or upgraded):          # another kind of call at another number
+        return None
+    if not (place or rigs or upgraded or kin and not elsewhere):    # nothing speaks for it
+        return None
+    when, ago = _ago(page, call)
+    score = place + when + RIGS_ON_IT * bool(rigs) + UPGRADE_SAID * upgraded + SAME_KIND * kin - OTHER_KIND * differ
+    reasons = [where, f"{rigs[0]} is on it" if len(rigs) == 1 else f"{', '.join(rigs)} on it" if rigs else "",
+               "same kind of call" if kin else "", "says upgrade of the last alarm" if upgraded else "", ago,
+               "another kind of call" if differ else ""]
+    against = [w for w, so in (("another address", elsewhere),
+                               ("says another call", bool(_SEPARATE.search(page.text or ""))),
+                               ("another town's or department's page", theirs)) if so]
+    if against:                                                     # never more than "possible"
+        score = min(score, LIKELY - 1)
+    named = level(score)
+    return Rating(call.id, named, score, tuple(x for x in (*reasons, *against) if x)) if named else None
+
+
+def rate(page: Page, calls: Sequence[Open], theirs: bool = False, last: int | None = None) -> list[Rating]:
+    """The open calls the page is at all plausibly part of, best first, at most AT_MOST. calls: no notices. theirs:
+    another town's or department's page. last: the call the upgrade rules say "your last alarm" is (upgrade.which_call).
+    Read by no join: page_call alone joins."""
+    then = {c.id: abs(page.at - c.dispatched) for c in calls}
+    got = [r for c in calls if c.dispatched <= page.at + AROUND_S and (r := _rate_one(page, c, theirs, last))]
+    return sorted(got, key=lambda r: (-r.score, then[r.id], r.id))[:AT_MOST]
+
+
+def unsure(ratings: Sequence[Rating]) -> bool:
+    """Some call is plausible, and none is "very likely" or the two best are close together."""
+    return bool(ratings) and (ratings[0].level != "very likely"
+                              or len(ratings) > 1 and ratings[0].score - ratings[1].score < CLOSE_SCORES)
