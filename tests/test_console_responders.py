@@ -15,6 +15,7 @@ from sizeup.api.v1.wire import make_responders
 from tests.test_access import hub, jwks, jwt, keys  # noqa: F401 - fixtures
 from tests.test_cad import uid
 from tests.test_cloud import hub_cfg
+from tests.test_reminders_ui import shot
 from tests.test_roles import CASEY, DEE, JORDAN, VAL, people
 from tests.test_settings import post
 
@@ -214,7 +215,7 @@ def browser(request):
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright (pip install playwright)")
     with sync_api.sync_playwright() as pw:
         try:
-            b = getattr(pw, request.param).launch()
+            b = getattr(pw, request.param).launch(**({"args": ["--disable-audio-output"]} if request.param == "chromium" else {}))
         except Exception as e:  # noqa: BLE001
             pytest.skip(f"no {request.param} for Playwright: {str(e).splitlines()[0]}")
         yield b
@@ -400,5 +401,38 @@ def test_no_feature_no_panel_and_nothing_asked(browser, keys, hub, tmp_path):  #
     pg.wait_for_selector("#d-card:visible")
     pg.wait_for_timeout(1500)
     assert not any(map(pg.is_visible, ("#d-resp", "#coming", "#duty"))) and pg.asked == []
+    assert pg.errors == []
+    pg.context.close()
+
+
+@pytest.mark.parametrize("width", [1600, 390])
+def test_crew_and_a_rig_with_no_driver(browser, site, width):
+    """`crew` (#1678) put into the hub's answer here."""
+    a = site.call()
+    rig = str(uid(site.cad, "E60"))
+    site.answer(a, place="st1", rig=rig)
+    site.answer(a, "Jordan", place="st1", rig=rig)
+    crew = {"Val", "Jordan"}
+
+    def answer(route):
+        out = site.read(JORDAN)
+        for x in out["calls"][str(a)]["items"]:
+            x.pop("crew", None)
+            if x["name"] in crew:
+                x["crew"] = True
+        route.fulfill(json=out)
+    pg = open_page(browser, site, width=width, height=900)
+    pg.route(lambda url: MAP in url, answer)
+    pg.click(f"#q-pending li[data-key='{a}']")
+    box = "#coming-list" if width > 1100 else "#d-resp-list"
+    pg.wait_for_selector(f"{box} .resp-crew")
+    assert pg.locator(f"{box} .resp-crew").all_inner_texts() == ["crew", "crew"]
+    assert pg.locator(f"{box} .resp-nodriver").all_inner_texts() == ["no driver yet"] * 2
+    shot(pg, f"crew-no-driver-{width}", box)
+    crew.discard("Val")
+    site.answer(a, place="st1", rig=rig, eta_s=60)                 # (something new: asked again)
+    pg.wait_for_function(f"document.querySelectorAll('{box} .resp-crew').length === 1")
+    assert pg.locator(f"{box} .resp-nodriver").count() == 0
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert pg.errors == []
     pg.context.close()

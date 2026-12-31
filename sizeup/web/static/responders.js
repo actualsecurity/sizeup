@@ -37,16 +37,25 @@ const Responding = (() => {
   }
 
   // ---- the incident's card ----
-  function row(x) {
+  function row(x, unDriven) {
     const li = el("li", "resp-row" + (x.status === "not_coming" ? " no" : ""));
     const who = el("span", "resp-who");
     who.append(...Who.spaced(Who.nodes(x, { tag: "b" })));       // (rank and quals only where the hub sends them)
+    if (x.crew) {                                                // (#1678)
+      const crew = el("span", "resp-crew dim", "crew");
+      crew.title = "Not the rig's driver, as far as is known";
+      who.append(" ", crew);
+    }
     if (Who.hover(x).length) who.title = [Who.text(x), ...Who.hover(x)].join("\n");
     const st = el("span", `chip resp-st ${x.status}`, statusText(x));
     st.title = `Answered ${fmtTime(x.at)}`;
     li.append(who, st);
     const what = [x.station, x.rig].filter(Boolean).join(" · ");
-    if (what) li.append(el("span", "resp-what", what));
+    if (what) {
+      const at = el("span", "resp-what", what);
+      if (x.status !== "not_coming" && unDriven.has(x.rig)) at.append(" · ", el("span", "resp-nodriver", "no driver yet"));
+      li.append(at);
+    }
     if (x.status === "responding" && x.eta_at) li.append(el("span", "resp-eta dim", `ETA ${fmtTime(x.eta_at)}`));
     return li;
   }
@@ -67,7 +76,9 @@ const Responding = (() => {
   }
   function fill(list, c) {                   // those coming first
     const order = (x) => (x.status === "not_coming" ? 1 : 0);
-    list.replaceChildren(...(c ? [...c.items].sort((a, b) => order(a) - order(b)).map(row) : [el("li", "empty", "None")]));
+    const unDriven = PeopleRules.noDriver(c ? c.items : []);
+    list.replaceChildren(...(c ? [...c.items].sort((a, b) => order(a) - order(b)).map((x) => row(x, unDriven))
+      : [el("li", "empty", "None")]));
     return list;
   }
 

@@ -714,6 +714,8 @@
   .resp-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-0) var(--s-2); min-block-size: var(--ctl-sm); }
   .resp-who { min-inline-size: 9rem; overflow-wrap: anywhere; }
   .resp-what { min-inline-size: 0; overflow-wrap: anywhere; }
+  .resp-crew { font-weight: 400; }
+  .resp-nodriver { color: var(--warn); }
   .resp-eta { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
   .resp-row.no .resp-who, .resp-row.no .resp-st { color: var(--dim); }
   .resp-stale { color: var(--warn); border-color: var(--warn); }
