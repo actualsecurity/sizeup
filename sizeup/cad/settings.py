@@ -5111,15 +5111,13 @@ class Editor:
             self._tones(d["tones"])
         if "channels" in d:
             self._channels(d["channels"])
-        if set(d) - {"tones", "channels", "voice", "speed", "weather_speak", "full_department", "test_pages", *eta.KEYS}:
-            raise CadError("overrides.dispatch: tones, channels, voice, speed, weather_speak, full_department, "
-                           f"test_pages and {', '.join(eta.KEYS)} only")
-        if "full_department" in d and not isinstance(d["full_department"], bool):
-            raise CadError("overrides.dispatch.full_department: true or false")
-        if "test_pages" in d and not isinstance(d["test_pages"], bool):
-            raise CadError("overrides.dispatch.test_pages: true or false")
-        if "weather_speak" in d and not isinstance(d["weather_speak"], bool):
-            raise CadError("overrides.dispatch.weather_speak: true or false")
+        switches = ("full_department", "test_pages", "radio_responding", "radio_onscene", "weather_speak")
+        if set(d) - {"tones", "channels", "voice", "speed", *switches, *eta.KEYS}:
+            raise CadError(f"overrides.dispatch: tones, channels, voice, speed, {', '.join(switches)} and "
+                           f"{', '.join(eta.KEYS)} only")
+        for k in switches:
+            if k in d and not isinstance(d[k], bool):
+                raise CadError(f"overrides.dispatch.{k}: true or false")
         for k, v in (ov.get(channels_mod.SECTION) or {}).items():
             try:
                 channels_mod.clean(k, v)
