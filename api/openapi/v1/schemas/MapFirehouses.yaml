@@ -8,9 +8,13 @@ properties:
       type: object
       required: [id, name, short, address, lat, lon]
       properties:
-        id: {type: string, description: "As the duty list's site id."}
+        id: {type: string, description: "As DutyPlace's id."}
         name: {type: string}
         short: {type: string}
         address: {type: string}
         lat: {type: number}
         lon: {type: number}
+        units:
+          type: array
+          description: "Ids of the units whose home it is; left out when none."
+          items: {type: string}

@@ -8,22 +8,25 @@ which log nothing, and both end by the clock."""
 from __future__ import annotations
 
 import json
+import math
 
-from sizeup.roadprojects import representative
+from sizeup.gis import simplify_line
 
 from . import paging
 from .errors import error
+from .reads import OPEN
 from .rev import rev_of
 from .serialize import hydrant_facts, scrub, sid
 
 ROADS_CACHE = "private, max-age=30"
-HYDRANTS_CACHE = "private, max-age=60"        # one out of service shows within a minute
+HYDRANTS_CACHE = "private, no-cache"          # asked again each time (a 304): never a good one that is out
 FIREHOUSES_CACHE = "private, max-age=3600"
 SITES_CACHE = "private, max-age=60"
 CLOSURES_MAX, NOTICES_MAX = 200, 100
 VERTICES_MAX = 500                            # a road item's shape; a longer one is thinned
 HYDRANTS_MAX, FIREHOUSES_MAX, SITES_MAX = 10000, 100, 2000
 CHECKED_STEP_S = 900.0                        # a last-read time is rounded down to this, so the answer's rev holds
+SIMPLIFY_M = 3.0                              # a shape is simplified to this many metres
 
 
 def _thin(line: list, keep: int) -> list:
@@ -34,44 +37,91 @@ def _thin(line: list, keep: int) -> list:
     return [line[round(i * step)] for i in range(keep)]
 
 
+def _line(line: list, share: int, ring: bool = False) -> list:
+    """Simplified, six decimals, at most `share` points."""
+    out = simplify_line([[float(c[0]), float(c[1])] for c in line], SIMPLIFY_M, ring)
+    return [[round(x, 6), round(y, 6)] for x, y in _thin(out, share)]
+
+
 def _shape(g: dict | None) -> dict | None:
-    """The record's GeoJSON with at most VERTICES_MAX points in all (each line or ring gets its share, 4 at least)."""
+    """The record's GeoJSON simplified, with at most VERTICES_MAX points in all (each line or ring gets its share)."""
     if not g or not g.get("coordinates"):
         return None
     t, c = g.get("type"), g["coordinates"]
     if t == "Point":
-        return {"type": t, "coordinates": list(c[:2])}
-    parts = [c] if t == "LineString" else c if t in ("MultiLineString", "Polygon") else \
-        [ring for poly in c for ring in poly] if t == "MultiPolygon" else None
-    if parts is None:
+        return {"type": t, "coordinates": [round(float(c[0]), 6), round(float(c[1]), 6)]}
+    if t not in ("LineString", "MultiLineString", "Polygon", "MultiPolygon"):
         return None
-    share = max(4, VERTICES_MAX // max(1, len(parts)))
+    parts = 1 if t == "LineString" else len(c) if t != "MultiPolygon" else sum(len(poly) for poly in c)
+    share = max(4, VERTICES_MAX // max(1, parts))
+    most = VERTICES_MAX // 4                                    # parts at most
     if t == "LineString":
-        return {"type": t, "coordinates": _thin(c, share)}
-    if t == "MultiPolygon":
-        return {"type": t, "coordinates": [[_thin(r, share) for r in poly] for poly in c[:VERTICES_MAX // 4]]}
-    return {"type": t, "coordinates": [_thin(r, share) for r in c[:VERTICES_MAX // 4]]}
+        out = _line(c, share)
+    elif t == "MultiLineString":
+        out = [_line(x, share) for x in c[:most]]
+    elif t == "Polygon":
+        out = [_line(x, share, True) for x in c[:most]]
+    else:
+        out = [[_line(x, share, True) for x in poly] for poly in c[:most]]
+    return {"type": t, "coordinates": out}
+
+
+def _sign(g: dict) -> tuple[float, float]:
+    """(lat, lon) where the sign goes: on the line itself, half-way along it (the longest line or ring)."""
+    t, c = g["type"], g["coordinates"]
+    if t == "Point":
+        return c[1], c[0]
+    lines = [c] if t == "LineString" else c if t != "MultiPolygon" else [r for poly in c for r in poly]
+
+    def lengths(line):
+        return [math.hypot((b[0] - a[0]) * math.cos(math.radians(a[1])), b[1] - a[1]) for a, b in zip(line, line[1:])]
+    line = max(lines, key=lambda x: sum(lengths(x)))
+    steps = lengths(line)
+    left = sum(steps) / 2
+    for (a, b), d in zip(zip(line, line[1:]), steps):
+        if d >= left and d > 0:
+            f = left / d
+            return round(a[1] + (b[1] - a[1]) * f, 6), round(a[0] + (b[0] - a[0]) * f, 6)
+        left -= d
+    return line[0][1], line[0][0]
+
+
+_SHAPES: dict[str, tuple] = {}                  # a record's id -> (its geometry object, the shape, the sign's point)
+
+
+def _drawn(rid: str, g: dict | None) -> tuple:
+    """(shape, sign) of a record's geometry, worked out once for each copy of it: not again on every phone's ask."""
+    had = _SHAPES.get(rid)
+    if had is None or had[0] is not g:
+        shape = _shape(g)
+        had = (g, shape, _sign(shape) if shape is not None else None)
+        if len(_SHAPES) >= 4 * CLOSURES_MAX:
+            _SHAPES.clear()
+        _SHAPES[rid] = had
+    return had[1], had[2]
 
 
 def _closure(r: dict, win: list, text: str) -> dict:
-    shape = _shape(r.get("geometry"))
-    at = None
-    if shape is not None:
-        at = representative(shape)
+    shape, at = _drawn(str(r["id"]), r.get("geometry"))
     return {"id": str(r["id"]), "kind": r.get("kind") or "", "closure": r.get("closure") or "", "text": text,
-            "road": r.get("road") or "", "cross_from": r.get("cross_from") or "", "cross_to": r.get("cross_to") or "",
+            "road": r.get("road") or "",
+            **{k: r[k] for k in ("cross_from", "cross_to") if r.get(k)},
             "from": win[0], "until": win[1], "updated": r.get("updated"), "source": r.get("source") or "",
             "on_map": "none" if shape is None else "point" if shape["type"] == "Point" else "shape",
             "geometry": shape, "lat": at[0] if at else None, "lon": at[1] if at else None}
 
 
 def _notice(n: dict) -> dict:
-    placed = n["lat"] is not None and n["lon"] is not None and not n.get("doubted")
+    placed = n["lat"] is not None and n["lon"] is not None and n.get("spot") is True
     return {"incident_id": sid(n["incident_id"]), "what": n["what"], "kind": n["code"], "title": n["title"],
-            "from_at": n["from_at"], "until_at": n["until_at"], "open_ended": n["open_ended"],
+            "from": n["from_at"], "until": n["until_at"], "open_ended": n["open_ended"],
             **({"place": n["place"]} if n.get("place") else {}), "address": scrub(n["address"]),
             "on_map": "point" if placed else "none",
             "lat": n["lat"] if placed else None, "lon": n["lon"] if placed else None}
+
+
+def _step(at: float | None) -> float | None:
+    return None if at is None else at // CHECKED_STEP_S * CHECKED_STEP_S
 
 
 def _part(ctx, name: str, read, failed: list[str]):
@@ -103,27 +153,33 @@ def get_roads(ctx) -> tuple:
     r, refused = _ready(ctx)
     if refused:
         return refused
-    now, failed = r.clock(), []
+    now, failed, cut = r.clock(), [], []
     got = _part(ctx, "closures", lambda: r.map.closures(now), failed)
-    closures, checked, local = None, None, False
-    cut = []
+    closures, sources, checked, local, not_dated = None, [], None, False, None
     if got is not None:
+        sources = [{"id": i, "name": name, "checked_at": _step(at), "current": current}
+                   for i, name, at, current in got["sources"]]
+    if got is not None and got["records"] is not None:
         # full closures first, so a cut never loses one
         items = sorted((_closure(*x) for x in got["records"]), key=lambda c: (c["closure"] != "full", c["id"]))
         if len(items) > CLOSURES_MAX:
             cut.append("closures")
-        closures = items[:CLOSURES_MAX]
-        local = got["local_checked"]
-        checked = min(got["read"].values()) // CHECKED_STEP_S * CHECKED_STEP_S
-    said = _part(ctx, "notices", r.map.notices, failed)
+        closures, local, not_dated = items[:CLOSURES_MAX], got["local_checked"], got["not_dated"]
+        checked = min((s["checked_at"] for s in sources if s["current"] and s["checked_at"]), default=None)
+
+    def said() -> list:
+        # a notice is a call of the snapshot too: only those this person's snapshot and lists hold, by their own build
+        theirs = {i["id"] for _, i in r.incidents_all() if i["status"] in OPEN}
+        return [n for n in r.map.notices() if sid(n["incident_id"]) in theirs
+                and (n["until_at"] is None or n["until_at"] > now)]
+    up = _part(ctx, "notices", said, failed)
     notices = None
-    if said is not None:
-        said = [n for n in said if n["until_at"] is None or n["until_at"] > now]
-        if len(said) > NOTICES_MAX:
+    if up is not None:
+        if len(up) > NOTICES_MAX:
             cut.append("notices")
-        notices = [_notice(n) for n in said[:NOTICES_MAX]]
-    obj = {"closures": closures, "checked_at": checked, "local_checked": local,
-           "notices": notices, "truncated": cut, "failed": failed}
+        notices = [_notice(n) for n in up[:NOTICES_MAX]]
+    obj = {"closures": closures, "checked_at": checked, "local_checked": local, "not_dated": not_dated,
+           "sources": sources, "notices": notices, "truncated": cut, "failed": failed}
     rev = rev_of(obj)
     return _answer(ctx.headers, {**obj, "rev": rev, "server_time": now}, rev, ROADS_CACHE)
 
@@ -158,8 +214,11 @@ def get_firehouses(ctx) -> tuple:
     r, refused = _ready(ctx)
     if refused:
         return refused
+    homes = r.map.homes()
     rows = [{"id": str(f.get("id") or f["name"]), "name": f["name"], "short": f.get("short") or "",
-             "address": f.get("address") or "", "lat": f["ll"][1], "lon": f["ll"][0]} for f in r.map.firehouses()]
+             "address": f.get("address") or "", "lat": f["ll"][1], "lon": f["ll"][0],
+             **({"units": [sid(u) for u in homes[f["name"]]]} if f["name"] in homes else {})}
+            for f in r.map.firehouses()]
     rows = rows[:FIREHOUSES_MAX]
     version = rev_of(rows)
     return _answer(ctx.headers, {"version": version, "firehouses": rows}, version, FIREHOUSES_CACHE)

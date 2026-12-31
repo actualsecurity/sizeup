@@ -1,6 +1,7 @@
 type: object
 description: A hydrant, with the fields one near a call has (Hydrant) apart from those that are of the call.
 required: [id, number, status, tested_class, assumed_class, flow_gpm, lat, lon]
+# every name here is Hydrant's
 properties:
   id: {type: string}
   number: {type: string}

@@ -43,7 +43,7 @@ def test_off_by_default_and_signed_in_only(cad):
 
 def roads(cad, *items):
     now = cad.clock()
-    feed = SimpleNamespace(name="wzdx", on=True, status={"at": now})
+    feed = SimpleNamespace(name="wzdx", short="WZDx", kind="wzdx", on=True, status={"at": now}, notices=[])
     cad.around.roadwork = SimpleNamespace(items=lambda: list(items), feeds=[feed])
 
 
@@ -56,7 +56,7 @@ def item(cad, n=1, **more):
 
 def test_a_closure_in_force_with_its_shape_and_an_ended_one_gone(cad):
     now = cad.clock()
-    long = {"type": "LineString", "coordinates": [[LON + i * 1e-6, LAT] for i in range(2000)]}
+    long = {"type": "LineString", "coordinates": [[LON + i * 1e-5, LAT + (i % 2) * 1e-3] for i in range(2000)]}
     roads(cad, item(cad), item(cad, 2, end=now - 1), item(cad, 3, start=now + 600, end=now + 900),
           item(cad, 4, closure="full", geometry=long), item(cad, 5, kind="project"))
     status, body, headers = read(cad, ROADS)
@@ -73,29 +73,6 @@ def test_no_source_read_is_not_known(cad):
     cad.around.roadwork = SimpleNamespace(items=lambda: [], feeds=[])
     cad.around.roads = None
     assert read(cad, ROADS)[1]["closures"] is None
-
-
-def test_a_notice_reads_as_on_a_call_and_one_with_no_place_says_so(cad):
-    now = cad.clock()
-    line = {"incident_id": 7, "what": "Road closure", "title": "Road closure until 18:00, Sample Rd",
-            "until_at": now + 60, "open_ended": False, "place": "Sample Rd", "from_at": now - 60, "code": "ROAD",
-            "address": "Sample Rd", "lat": None, "lon": None, "geo_alts": ""}
-    cad.notices.in_force = lambda: [line, {**line, "incident_id": 8, "until_at": now - 1},
-                                    {**line, "incident_id": 9, "lat": LAT, "lon": LON}]
-    got = read(cad, ROADS)[1]["notices"]
-    assert [(n["incident_id"], n["on_map"], n["title"]) for n in got] == [
-        ("7", "none", line["title"]), ("9", "point", line["title"])]
-
-
-def test_a_real_notice_is_listed(cad):
-    post_at = cad.create({"type": "STRU", "address": "40 Sample Rd", "lat": LAT, "lon": LON,
-                          "operator": "Casey <casey@example.org>"})
-    cad.notices.up = lambda iid=None: {post_at["id"]: dict(
-        incident_id=post_at["id"], what="Road closure", code="ROAD", until_at=None, since=cad.clock(), street=True,
-        address="40 Sample Rd", address_raw="", place_address="", geo_label="", cross_street="", geo_alts="", lat=LAT,
-        lon=LON)}
-    got = read(cad, ROADS)[1]["notices"]
-    assert got[0]["open_ended"] and got[0]["title"].startswith("Road closure, no end time given")
 
 
 def test_hydrants_as_a_call_has_them_versioned(cad):

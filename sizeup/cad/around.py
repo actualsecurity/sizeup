@@ -176,6 +176,27 @@ class Around:
         """The source that covers local streets: "none" is a fact only with it read."""
         return LOCAL_SOURCE
 
+    def road_sources(self, fresh: dict) -> list[tuple[str, str, float | None, bool]]:
+        """(id, name, when last read or None, is it counted) of each source road closures come from: not the capital
+        programs, which have no closures."""
+        out = []
+        for name, short in (("511ny", "511NY"), ("thruway", "Thruway")):
+            p = self.roads.provider(name) if self.roads is not None else None
+            if p is not None and p.feed_on("events"):
+                out.append((name, short, p.status["events"]["at"], name in fresh))
+        for f in (self.roadwork.feeds if self.roadwork is not None else ()):
+            if f.on and f.kind in ("wzdx", "rss"):
+                out.append((f.name, f.short, f.status["at"], f.name in fresh))
+        return out
+
+    def not_dated(self, fresh: dict) -> int:
+        """How many road items of those sources are left out because their dates are not known as data (a village
+        notice's are only in its words): whether they are in effect can't be said."""
+        if self.roadwork is None:
+            return 0
+        held = list(self.roadwork.items()) + [n for f in self.roadwork.feeds for n in getattr(f, "notices", ())]
+        return sum(1 for r in held if rp.feed_of(r) in fresh and r.get("kind") != "project" and not rp.dated(r))
+
     def in_force(self, now: float) -> tuple[dict, list[dict]]:
         """(the road sources read lately, the items of theirs in effect now), for the app's map with no call (#1709):
         the same pick as a call's."""

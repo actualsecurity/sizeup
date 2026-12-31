@@ -4,8 +4,6 @@ closures:
     closure: lanes
     text: "Lane closure: Example Ave until 3:00 PM (WZDx)"
     road: Example Ave
-    cross_from: ""
-    cross_to: ""
     from: 1799990000
     until: 1800003600
     updated: null
@@ -16,13 +14,16 @@ closures:
     lon: 20.001
 checked_at: 1799999100
 local_checked: true
+not_dated: 1
+sources:
+  - {id: wzdx, name: 511NY, checked_at: 1799999100, current: true}
 notices:
   - incident_id: "12"
     what: Road closure
     kind: ROAD
     title: "Road closure until 18:00, Sample Rd"
-    from_at: 1799990000
-    until_at: 1800010000
+    from: 1799990000
+    until: 1800010000
     open_ended: false
     place: Sample Rd
     address: Sample Rd

@@ -1655,21 +1655,28 @@ Behind `map_objects` (off by default; it needs `reads`). Signed-in app users onl
 | Endpoint | What | Fresh |
 |---|---|---|
 | `GET /api/v1/map/roads` | road items in effect now and notices up now, each with its shape, point, or only its name | ETag, 30 s |
-| `GET /api/v1/map/hydrants` | every hydrant: a call's hydrant fields without the lay and distance; `date` and `credit` | ETag, 60 s |
+| `GET /api/v1/map/hydrants` | every hydrant: a call's hydrant fields without the lay and distance; `date` and `credit` | ETag, asked each time |
 | `GET /api/v1/map/firehouses` | the firehouses | ETag, 1 h |
 | `GET /api/v1/map/sites` | buildings with site information: id, outline id, point; nothing of what is there. Needs `site_info` | ETag, 60 s |
 
 - **Not the change log** for closures and notices: road items come from outside feeds, which log nothing, and both end
   by the clock. The answer is small and an unchanged one is a 304.
 - **Road items** are picked as a call's `around.roads` picks them: dated items in effect now from sources read lately,
-  and road incidents that close a road. Projects and village notices whose dates are only in their words are left out.
-  Shoulder work, which a call leaves out, is here. Only `closure: full` may be shown as a closed road.
-- **Not known is not "none":** `closures` is null with no source read lately, and `local_checked` says whether the
-  source for local streets was. No phone's request makes the hub fetch: the road project feeds are read while a console
-  map or a call asks, so outside those they can go unread.
+  and road incidents that close a road; shoulder work and projects are left out. Items whose dates are only in their
+  words (village notices) are not listed: `not_dated` counts them. Only `closure: full` is a closed road.
+- **Shapes** are simplified to about 3 m, six decimals, 500 points at most; `lat`/`lon` is on the line, for its sign.
+- **Not known is not "none":** `sources` says when each was last read (null: not yet), `closures` is null with none
+  read lately, and `local_checked` says whether the source for local streets was.
+- **Reading the feeds:** with `map_objects` (and `reads`) on, the leading hub reads the road project and closure feeds
+  on their own intervals with no console map and no call open. No phone's request makes it fetch. Off: as before, read
+  only while a console map or a call asks.
+- **Notices** are the incidents of the snapshot: `incident_id` is the incident's id, and only those the person's lists
+  hold are sent. `on_map: none` where there is no confirmed spot, a street or block alone included.
 - **Rights:** as on a call. Notices are every signed-in person's. A building is listed only for what the person may
   read there: address note categories and pre-plan kinds kept to some roles, and admin-only documents, do not count.
-- **Sites** are opened with `GET /api/v1/site?lat=&lon=`. A note with no map point is not marked.
+- **Sites** are opened with `GET /api/v1/site?lat=&lon=`: the point is inside the building's outline where one is
+  found (`building`, else null). A note with no map point is not marked.
+- **Firehouses:** `id` is the duty place's; `units` are those whose home it is.
 - **Limits:** 200 road items (full closures first) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
   buildings. Hydrants are built and serialized once for each change.
 - **The county's hydrant data does not cover every town:** no hydrant on the map is not proof there is none.

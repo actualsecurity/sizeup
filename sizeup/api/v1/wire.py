@@ -70,6 +70,17 @@ def make_auth(cfg, app, access, switches, log=print, env: Mapping[str, str] | No
     return svc
 
 
+def keep_roads_read(cfg, app, switches, fence=None, log=print) -> None:
+    """With the `map_objects` feature the road project and closure feeds are read on their own intervals with no console
+    map and no call open (#1709): a phone's map asks for nothing to be fetched. Only the hub that holds the lease."""
+    roadwork = getattr(app, "roadwork", None)
+    if getattr(cfg, "cloud_role", "") != "hub" or roadwork is None or not (
+            switches.allows("map_objects") and switches.allows("reads")):
+        return
+    roadwork.always = lambda: switches.allows("map_objects") and (fence is None or fence.ok())
+    log("roadwork: read on schedule for the app's map, whether or not anyone is looking")
+
+
 def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderService | None:
     """Responder status and duty (#567) and "in the area" (#1223, #1275): None unless this is the hub with `responders`
     or `area` on. Its thread stops with the app; building it writes nothing."""

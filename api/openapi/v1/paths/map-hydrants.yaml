@@ -2,7 +2,7 @@ get:
   operationId: getMapHydrants
   summary: Every hydrant
   description: >
-    Whole, to keep on the phone. Feature `map_objects`.
+    Whole, to keep on the phone, and cheap to ask often: send If-None-Match and an unchanged one is a 304. Feature `map_objects`.
   parameters:
     - $ref: ../parameters/IfNoneMatch.yaml
   responses:
@@ -13,7 +13,7 @@ get:
           $ref: ../headers/ETag.yaml
         Cache-Control:
           schema: {type: string}
-          example: private, max-age=60
+          example: private, no-cache
       content:
         application/json:
           schema:
@@ -27,7 +27,7 @@ get:
           $ref: ../headers/ETag.yaml
         Cache-Control:
           schema: {type: string}
-          example: private, max-age=60
+          example: private, no-cache
     "401":
       description: "No signed-in device (unauthorized)."
       content:

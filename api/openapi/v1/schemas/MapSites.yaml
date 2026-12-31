@@ -10,11 +10,12 @@ properties:
       type: object
       required: [id, building, lat, lon]
       properties:
-        id: {type: string, description: "Opaque, the same for the same building."}
+        id: {type: string, description: "Opaque: only to tell entries apart."}
         building:
           type: [string, "null"]
-          description: The hub's id of the building's outline; null when it cannot be said which outline.
-        lat: {type: number}
+          description: >
+            The hub's id of the building's outline (buildings/<id>); null when no outline is found.
+        lat: {type: number, description: "Inside the outline, where one is found: what is opened there is this building."}
         lon: {type: number}
   truncated: {type: boolean}
   rev: {$ref: ./Rev.yaml}

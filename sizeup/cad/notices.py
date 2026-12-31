@@ -438,7 +438,9 @@ class Notices:
             if place:
                 info = dict(info, title=f"{info['title']}, {place}", place=place)
             out.append({"incident_id": n, **info, "from_at": r["since"], "code": r["code"] or "",
-                        "address": r["address"] or "", "lat": r["lat"], "lon": r["lon"], "geo_alts": r["geo_alts"]})
+                        "address": r["address"] or "", "lat": r["lat"], "lon": r["lon"],
+                        # a point is the notice's place only when it is confirmed and the words name a spot
+                        "spot": not (streetnotices.doubted(r["geo_alts"]) or streetnotices.whole_street(r))})
         return out
 
     def at_address(self, where: str) -> list[dict]:

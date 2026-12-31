@@ -12,9 +12,12 @@ from datetime import datetime, timezone
 
 from sizeup import gis as gis_mod
 from sizeup import roadprojects as rp
-from sizeup.cad import atbuilding, streetnotices
+from sizeup.gis import contains
+from sizeup.cad import atbuilding
 from sizeup.cad.hydrants import LAYER as HYDRANTS
 from sizeup.cad.lookup import in_area
+from sizeup.cad.preplan import LAYER as BUILDINGS
+from sizeup.cad.preplan import samples
 
 
 class MapObjects:
@@ -26,27 +29,30 @@ class MapObjects:
 
     # -- the roads --------------------------------------------------------------------------------------------------
 
-    def closures(self, now: float) -> dict | None:
-        """{records, sources, local_checked, checked_at} of the road items in effect now, as a call's `around.roads`
-        picks them (around.py in_force); None when no road source has been read lately (not known, never "none")."""
+    def closures(self, now: float) -> dict:
+        """{records, sources, not_dated, local_checked} of the road items in effect now, as a call's `around.roads`
+        picks them (around.py in_force; shoulder work left out, as there). records is None when no road source has been
+        read lately (not known, never "none")."""
         around = self._cad.around
         fresh, records = around.in_force(now)
+        sources = around.road_sources(fresh)
         if not fresh:
-            return None
+            return {"records": None, "sources": sources, "not_dated": None, "local_checked": False}
         out = []
         for r in records:
             g = r.get("geometry")
-            if g and not any(in_area(y, x) for line in rp._lines(g) for x, y in line):
+            if r.get("closure") == "shoulder" or g and not any(in_area(y, x) for line in rp._lines(g) for x, y in line):
                 continue
             win = rp.in_effect(r, now, now) or [r.get("start"), r.get("end")]
             if win[1] is not None and win[1] <= now:
                 continue
             out.append((r, win, rp.note_line(r, win, now)))
-        return {"records": out, "read": fresh, "local_checked": around.local_source() in fresh}
+        return {"records": out, "sources": sources, "not_dated": around.not_dated(fresh),
+                "local_checked": around.local_source() in fresh}
 
     def notices(self) -> list[dict]:
         """The notices up now (notices.py): the line a call on its street or building is told, and where it is."""
-        return [dict(n, doubted=streetnotices.doubted(n["geo_alts"])) for n in self._cad.notices.in_force()]
+        return self._cad.notices.in_force()
 
     # -- water and firehouses ----------------------------------------------------------------------------------------
 
@@ -74,6 +80,14 @@ class MapObjects:
     def firehouses(self) -> list[dict]:
         return list(self._cad.firehouses or ())
 
+    def homes(self) -> dict[str, list[int]]:
+        """{firehouse name: the ids of the units whose home it is} (Settings > Units' station)."""
+        out: dict[str, list[int]] = {}
+        for u in self._cad.store.units():
+            if u.get("station"):
+                out.setdefault(u["station"], []).append(u["id"])
+        return {name: sorted(ids) for name, ids in out.items()}
+
     # -- site information --------------------------------------------------------------------------------------------
 
     def _site_rows(self) -> list[dict]:
@@ -97,20 +111,52 @@ class MapObjects:
                              "preplan_points WHERE active = 1"):
             rows.append(dict(r, of="point", rank=2 if r["link"] == "inside" else 3))
         for r in rows:
-            r["ref"] = self._ref(r)
+            r["ref"] = self._place(r)
         with self._lock:
             self._sites = (built, rows)
         return rows
 
-    def _ref(self, r: dict) -> str | None:
+    def _footprints(self, lat: float, lon: float, m: float = 100.0) -> dict[str, dict]:
+        """{ref: geometry} of the outlines within about m metres (the county's, and ours over them)."""
+        gis = self._cad.gis
+        if gis is None or BUILDINGS not in getattr(gis, "layers", {}):
+            return {}
+        dlat, dlon = m / 110_574.0, m / 80_000.0
+        return {f"{BUILDINGS}/{f['id']}": f["geometry"]
+                for f in gis.features_in(BUILDINGS, (lon - dlon, lat - dlat, lon + dlon, lat + dlat))
+                if f.get("id") is not None and f.get("geometry")}
+
+    def _outline(self, r: dict) -> tuple[str | None, dict | None]:
+        """(ref, geometry) of the outline this row belongs to; (None, None) when it can't be said."""
         cad = self._cad
+        lat, lon = r["lat"], r["lon"]
+        if r["building_ref"] and (ref := cad.own_buildings.ref_of(r)):
+            return ref, self._footprints(lat, lon).get(ref) if lat is not None else None
+        found = atbuilding.outlines(cad, r["bldg_key"], lat, lon, atbuilding.pin_alone(r["label"]))
+        if found:
+            return next(iter(found.items()))
+        if lat is None or not r["bldg_key"][:1].isdigit():
+            return None, None
+        # no address point for its number: the nearby outline that is keyed as this address (its parcel)
+        for ref, g in self._footprints(lat, lon).items():
+            key = cad.preplan._parcel_key({"ref": ref, "geometry": g})
+            if key is not None and cad.own_buildings.same(r["bldg_key"], key.bldg_key):
+                return ref, g
+        return None, None
+
+    def _place(self, r: dict) -> str | None:
+        """The row's outline; and moves its point into that outline when it stands outside, so that what is opened at
+        the point is this building and not the one next door."""
         try:
-            if r["building_ref"] and (ref := cad.own_buildings.ref_of(r)):
-                return ref
-            found = atbuilding.outlines(cad, r["bldg_key"], r["lat"], r["lon"], atbuilding.pin_alone(r["label"]))
-            return next(iter(found), None)
+            ref, g = self._outline(r)
+            if g and r["lat"] is not None and not contains(g, r["lat"], r["lon"]):
+                inside = samples(g)
+                if inside:
+                    cy, cx = (sum(p[i] for p in inside) / len(inside) for i in (0, 1))
+                    r["lat"], r["lon"] = min(inside, key=lambda p: (p[0] - cy) ** 2 + (p[1] - cx) ** 2)
+            return ref
         except Exception as e:  # noqa: BLE001 - which outline is extra: the site is still listed
-            atbuilding._fault(cad, e)
+            atbuilding._fault(self._cad, e)
             return None
 
     def sites(self, may: str, now: float) -> list[dict]:
@@ -134,12 +180,13 @@ class MapObjects:
             if ref is None and not r["bldg_key"] and r["lat"] is None:
                 continue
             key = ref or r["bldg_key"] or f"@{r['lat']:.4f},{r['lon']:.4f}"
-            groups.setdefault(key, []).append(dict(r, ref=ref))
+            groups.setdefault(key, []).append(dict(r, ref=ref, own=r["ref"]))
         out = []
         for key, rows in groups.items():
             placed = [r for r in rows if r["lat"] is not None and r["lon"] is not None]
             if not placed:                                  # nowhere to mark it
                 continue
-            at = min(placed, key=lambda r: (r["rank"], r["lat"], r["lon"]))
+            # a row whose own outline is known comes first: its point is inside it
+            at = min(placed, key=lambda r: (r["own"] is None, r["rank"], r["lat"], r["lon"]))
             out.append({"key": key, "building": at["ref"], "lat": at["lat"], "lon": at["lon"]})
         return out

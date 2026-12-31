@@ -1,7 +1,7 @@
 type: object
 required: [version, date, credit, hydrants]
 properties:
-  version: {type: string, pattern: "^[0-9a-f]{16}$", description: "Of the hydrants alone."}
+  version: {type: string, pattern: "^[0-9a-f]{16}$", description: "Of the hydrants alone: it changes with any of them, a status too."}
   date: {type: [string, "null"], format: date, description: "The day the hub read the county's layer; null without it."}
   credit: {type: string, description: The line to show with them.}
   hydrants:
