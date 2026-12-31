@@ -6,6 +6,7 @@ import pytest
 from tests.test_auto_release import ma_call, status, steps, wait
 from tests.test_chief_cars import CAR, RIG, Hub
 from tests.test_full_department import R
+from tests.test_rig_follow import keyed
 
 pytestmark = pytest.mark.hand_dispatch_gate
 
@@ -399,25 +400,22 @@ def tap(hub, inc, unit):
         hub.house()
 
 
-def with_rig(hub, inc, unit):
-    """"Responding with the rig", their phone at the firehouse."""
-    hub.r.scene = hub.f.following = True
-    hub.answer(inc, unit=unit)
-    hub.at(5)
-    hub.turn()
-
-
 def by_answer(rig, hub, inc, unit):
     hub.answer(inc, status="not_coming")
 
 
 def by_apps_move(rig, hub, inc, unit):
-    """The same person goes "with the rig" to another call, which moves it, then takes that answer back."""
+    """The same person goes "with the rig" to another call, which moves it, then takes that answer back. (The rig
+    needs its radio too, #1656, and only one that nothing but the app says is on the first call is moved.)"""
+    hub.r.scene = hub.f.following = True
     rig.clock.t += 60
     rig.feed.put("B2", type="ALARM/COMM", location="88 Invented Avenue", units=("L31",), times={"dispatched": rig.clock.t})
     rig.poll()
     second = {"id": rig.iid("B2")}
     hub.answer(second, unit=unit)
+    if unit != CAR:
+        keyed(hub, unit)
+        hub.at(5)
     hub.turn()
     assert hub.on(second, unit) and hub.on(inc, unit) is None
     hub.answer(second, status="not_coming")
@@ -479,7 +477,7 @@ TABLE = [
                          ids=lambda x: getattr(x, "__name__", str(x)))
 def test_what_brings_it_back(tmp_path, off, unit, brings, back):
     rig, hub, inc = start(tmp_path)
-    (with_rig if off is by_apps_move else tap)(hub, inc, unit)        # (only a rig taken "with the rig" is moved)
+    tap(hub, inc, unit)
     assert hub.on(inc, unit)
     off(rig, hub, inc, unit)
     assert hub.on(inc, unit) is None
