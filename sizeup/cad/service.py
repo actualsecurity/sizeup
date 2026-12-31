@@ -3455,8 +3455,11 @@ class Cad:
         return " · ".join(dict.fromkeys(names))
 
     def _said_full(self, iid: int) -> bool:
-        """A page on the call has said "full department" outright (a page naming no rigs is not one saying it)."""
-        return any(scope_mod.said_full(e["text"]) for e in self.store.q(
+        """The county dispatched the full department, or a page on the call has said it outright (a page naming no rigs
+        is not one saying it)."""
+        r = self.store.one("SELECT * FROM dispatch_scope WHERE incident_id = ?", (iid,))
+        county = self.scope._feed_of(r) if r is not None else None
+        return bool(county) and county[0] == scope_mod.FULL or any(scope_mod.said_full(e["text"]) for e in self.store.q(
             "SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,)))
 
     def _page_news(self, iid: int, inc, f: dict, before: set[int], full: bool, began: float) -> None:
