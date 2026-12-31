@@ -1168,7 +1168,8 @@ class Responders:
     def _rig_since(self, scope: Scope, held: dict[str, str]) -> dict[str, float]:
         """person -> when they first named the rig they have now (held: person -> rig id), on any card of the call,
         with no other answer of theirs in between. Read off the stored answers, so that one the hub wrote (taken along,
-        arrived) and cards merged since keep their turn."""
+        arrived) and cards merged since keep their turn. An answer may carry the time itself, `rig_at` (epoch seconds):
+        one moved to a call split off (#1686)."""
         marks, who = ",".join("?" * len(scope.since)), ",".join("?" * len(held))
         since, over = {}, set()
         for person, thing, acted, received, body in self._rows(
@@ -1176,8 +1177,9 @@ class Responders:
                 f"IN ({marks}) AND person IN ({who}) ORDER BY acted_at DESC, id DESC", (*scope.since, *held)):
             if person in over or received < scope.since[thing] or acted > scope.cuts.get(thing, math.inf):
                 continue
-            if str((json.loads(body).get("rig") or {}).get("id")) == held[person]:
-                since[person] = acted
+            stored = json.loads(body)
+            if str((stored.get("rig") or {}).get("id")) == held[person]:
+                since[person] = stored.get("rig_at", acted)
             elif person in since:
                 over.add(person)
         return since
