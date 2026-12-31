@@ -11,7 +11,7 @@ from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.switches import Switches
 from sizeup.cad import rigs as rig
 from tests.test_api_v1_rigs import fits
-from tests.test_rig_follow import AVA, BEN, CY, DEE, P1, PB, PC, PD, All, empty, other
+from tests.test_rig_follow import AVA, BEN, CY, DEE, P1, PB, PC, PD, All, empty, other, keyed
 from tests.test_rig_location import person, post, status_of, uid
 from tests.test_rig_responding import county, key_up
 
@@ -51,6 +51,8 @@ class Everything(All):
         self.clock.t += 1
         body = {"status": status, "seq": self.seq, "age_s": 0, **({"to": to} if status != "not_coming" else {}),
                 **({"rig": str(uid(self.cad, rig))} if rig else {})}
+        if rig and to == "scene" and status == "responding":
+            keyed(self, rig)                                # "with the rig" counts with its radio (#1656)
         out = self.go(phone, "PUT", f"/api/v1/me/incidents/{inc['id']}/response", body)
         fits("ResponseResult", out)
         self.turn()
@@ -419,7 +421,8 @@ def test_f_changed_back(hub, to):
         hub.fix(P1, 1000)
     assert hub.on(inc, E60)
     hub.say(inc, P1, to="scene")
-    assert hub.on(inc, E60) is None and hub.on(inc) and hub.place(E60) is None
+    # (with the rig and its radio it is confirmed, #1656: a changed answer takes nothing off; the place goes either way)
+    assert (hub.on(inc, E60) is None) == (to == "station") and hub.on(inc) and hub.place(E60) is None
     got = hub.fix(P1, 2000)
     assert got["unit_id"] == str(uid(hub.cad, CAR)) and got["kept"]
     assert hub.place(CAR) == 2000 and hub.place(E60) is None
@@ -579,3 +582,21 @@ def test_a_later_to_the_scene_elsewhere_does_not_put_the_rig_where_their_car_is(
     key_up(hub)                                             # somebody else takes the rig to the first
     hub.leave(PD)
     assert hub.place(E60) is None
+
+
+def test_not_in_the_rig_from_a_tied_phone_makes_their_answer_crews(hub):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = 'E60' WHERE email = ?", (DEE,))
+    inc, _ = dee_going(hub, rig=E60)
+
+    def crew():
+        got = hub.go(PD, "GET", f"/api/v1/incidents/{inc['id']}/responders")
+        return next(x for x in got["items"] if x["person"]["id"] == hub.dee).get("crew")
+
+    assert crew() is None
+    before = hub.r.version()
+    hub.go(PD, "PUT", "/api/v1/me/rig/phone", {"in_rig": False})
+    assert crew() is True and hub.r.version() > before
+    before = hub.r.version()
+    hub.go(PD, "PUT", "/api/v1/me/rig/phone", {"in_rig": True})
+    assert crew() is None and hub.r.version() > before

@@ -1,7 +1,13 @@
 {
   "x-version": 1,
-  "description": "Every route the hub serves under /api/station/. tests/test_contracts_routes.py reads the hub's dispatchers and fails when one of their routes has no row here, or a row here is not served (fail closed). `credential`: the kinds of bearer token the code takes on the route today: sz1 (a station's own token), status (the read-only status token), sw1 (a worker's token). `role`: who may reach the route once roles exist (docs/nodes.md 3), per kind of token: `always`, `never`, or the roles of which the node needs one. `request` / `response`: the schema in contracts/schemas/ for the JSON body sent and for the 200 answer, null where there is no JSON body or no schema yet.",
+  "description": "Every route the hub serves under /api/station/. tests/test_contracts_routes.py reads the hub's dispatchers and fails when one of their routes has no row here, or a row here is not served (fail closed). `credential`: the kinds of bearer token the code takes on the route today: sz1 (a station's own token), status (the read-only status token), sw1 (a worker's token), tp1 (Tapout's key: the ring detector, which is no node and has no role). `role`: who may reach the route once roles exist (docs/nodes.md 3), per kind of token: `always`, `never`, or the roles of which the node needs one. `request` / `response`: the schema in contracts/schemas/ for the JSON body sent and for the 200 answer, null where there is no JSON body or no schema yet.",
   "routes": [
+    {"method": "GET", "path": "/api/station/tapout/hello", "credential": ["tp1"],
+     "role": {"sz1": "never", "sw1": "never"}, "request": null, "response": null,
+     "note": "Tapout's own key only (docs/mobile-api.md 4.2): no node's token opens it."},
+    {"method": "POST", "path": "/api/station/tapout/events", "credential": ["tp1"],
+     "role": {"sz1": "never", "sw1": "never"}, "request": null, "response": null,
+     "note": "One event from the ring detector (docs/mobile-api.md 4.2). Never counted as a station."},
     {"method": "GET", "path": "/api/station/hello", "credential": ["sz1"],
      "role": {"sz1": "always", "sw1": "never"}, "request": null, "response": "station-hello-answer"},
     {"method": "POST", "path": "/api/station/state", "credential": ["sz1"],

@@ -123,9 +123,11 @@ from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
+from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
 from sizeup.cloud.secondread import SAID, SecondReading
 from sizeup.cloud import sttworkers as sttworkers_mod
+from sizeup.cloud.tapout import API as TAPOUT_API, TapoutApi, TapoutKeys
 from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, WorkerRegistry
 from sizeup.incidents import Traffic
 from sizeup.radio.page import page_from_dict
@@ -149,6 +151,9 @@ MAX_METRICS_JSON = 4 * 1024 * 1024    # ... and unpacked
 MAX_STT_BODY = 12 * 1024 * 1024       # STT inputs, gzipped (the station sends ~256 KB of FLAC a post; one may be 8 MB)
 MAX_STT_JSON = 16 * 1024 * 1024       # ... and unpacked (base64)
 STT_WAIT_MAX_S = 30.0                 # read_stt_audio's wait_s at most this
+CURSOR_KEY = "station_cursor:"         # hub.sqlite: + a station's id: its outbox's cursor, [epoch, seq] (Hub._load_cursor)
+CURSOR_OF = "station_cursor_of"        # ... whose cursor the keys of the builds before it hold (station_epoch / _seq)
+UPDATE_KEY = "station_update:"         # ... + a station's id: its updater's last word (StationState.update)
 KEPT_KEY = "talkgroups"                # hub.sqlite: the last talkgroup rows the station sent (#1248)
 KEPT_NOT = ("count", "last", "dropped")   # ... without what changes with every transmission
 TALKERS_KEPT_S, TALKERS_KEPT = 120.0, 300    # who has talked, for the phones' listens (RemoteLive.heard)
@@ -220,7 +225,8 @@ def _hhmm(t: float | None) -> str:
 
 
 class Jobs:
-    """Hub -> station work, handed out on the station's long poll, once each. A job nobody picked
+    """Hub -> one station's work (each StationState has its own: a job is only ever handed to the station it is for, and
+    its result only taken from that one), handed out on the station's long poll, once each. A job nobody picked
     up before it expires is dropped (a station back after an hour doesn't replay old clicks)."""
 
     def __init__(self):
@@ -372,18 +378,26 @@ class RemoteLive:
         return out
 
 
+def _of_primary(name: str) -> property:
+    """The primary's own (StationState), as the Hub's: what its many readers mean by "the station"."""
+    return property(lambda self: getattr(self._primary, name), lambda self, v: setattr(self._primary, name, v))
+
+
 class Hub:
+    status, status_at, status_refused, live_refused = map(_of_primary, ("status", "status_at", "status_refused",
+                                                                        "live_refused"))
+    last_seen, last_state, polling, skew = map(_of_primary, ("last_seen", "last_state", "polling", "skew"))
+    cutoff, boot_id, proc, jobs, live = map(_of_primary, ("cutoff", "boot_id", "proc", "jobs", "live"))
+    talkgroups, talkgroups_reported, _kept = map(_of_primary, ("talkgroups", "talkgroups_reported", "_kept"))
+    errors, last_error, epoch, seq = map(_of_primary, ("errors", "last_error", "epoch", "seq"))
+    _failed, _rejections = map(_of_primary, ("_failed", "_rejections"))
+
     def __init__(self, app: HubApp, cfg, log: Callable[[str], None] = print):
         self.app, self.log = app, log
         self.offline_s = cfg.cloud_offline_s
         self.own_voice = cfg.dispatch_tts_engine == "polly"   # the dispatch voice is the hub's (Polly), not the station's
         self.started = time.time()
         self.build = os.environ.get("SIZEUP_BUILD", "").strip()   # the git sha CI built this image from
-        self.jobs = Jobs()
-        self.live = RemoteLive(app.radios.resolve)
-        self.last_seen: float | None = None
-        self.last_state: float | None = None     # the station's last state post (station health: "silent")
-        self.status_at: float | None = None      # ... the last one with its status (the catch-up's word on whisper)
         self.status_token = getattr(cfg, "cloud_status_token", "")   # [cloud] status_token: a read-only bearer
         # who each request is (sizeup/cloud/stations.py): stations' own tokens (hub.sqlite, made on first use)
         self.stations = StationRegistry(app.mdb, self.status_token, log=log)
@@ -395,29 +409,15 @@ class Hub:
         # the GPU speech-to-text workers' own tokens (#639, sizeup/cloud/sttworkers.py; hub.sqlite, made on first use)
         self.workers = WorkerRegistry(app.mdb, log=log)
         self.health_: StationHealth | None = None  # station health and alerts (HubApp sets it)
-        self.polling = 0
-        self.status: dict | None = None          # the station's last report (state "status")
-        self.status_refused: dict | None = None  # the latest status left out for its shape ({at, why, n, since})
-        self.live_refused: dict | None = None    # ... and talker / page going out
-        # the station's talkgroup rows; after a restart or a takeover the last ones it sent, until it reports (#1248)
-        self.talkgroups: list[dict] = []
-        self.talkgroups_reported = False         # the station has sent its rows to this process
-        self._kept = ""                          # ... the rows as written to hub.sqlite
-        self._kept_lock = threading.Lock()       # over self.talkgroups and the saved copy together
-        self.skew = 0.0                          # hub clock - station clock (s)
-        self.cutoff = CutOff(lambda: str(app.mdb.get("station_clock") or ""),       # (#1594: a page from an outage)
-                             lambda clock: app.mdb.put("station_clock", clock))
-        self.boot_id = ""                        # the station's machine boot, as its last state post said (#795, #927)
-        self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)
-        self.errors, self.last_error = 0, ""
+        self._kept_lock = threading.Lock()       # over a station's talkgroups and the saved copy together
         self._lock = threading.Lock()
         self._ingest = threading.Lock()
-        self.epoch = app.mdb.get("station_epoch")
+        # each station's own state (#1071 H1): the primary's ("" until the hub knows one), and those only shown
+        self._primary = self._new_state(self.stations.primary_id())
+        self._primary.epoch, self._primary.seq = self._load_cursor(self._primary.id)
+        self._others: dict[str, StationState] = {}
+        self._taking = threading.Lock()          # another station becoming the primary, one at a time
         self._restore_talkgroups()
-        self.seq = int(app.mdb.get("station_seq", "0") or 0)
-        self._failed: tuple[str, int, int] = ("", 0, 0)   # (epoch, seq, tries) of a source_event that failed to apply
-        # the events it couldn't apply lately, {(epoch, seq): {seq, type, reason, error}}: listed again on a retry
-        self._rejections: OrderedDict[tuple[str, int], dict] = OrderedDict()
         self._wrong_results: set[tuple[str, str]] = set()     # (job, key) said once (_wrong_result)
         # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
         self.relay: liveaudio.Relay | None = None
@@ -429,6 +429,11 @@ class Hub:
             self.relay.name_of = self._live_name
             self.relay.status_known = lambda: self.status is not None      # (this process's: never kept)
             self.relay.kind_of = self._live_kind
+
+    def end_station_polls(self) -> None:
+        """Draining (WebServer.drain): every station's long poll returns now, empty."""
+        for me in (self._primary, *list(self._others.values())):
+            me.jobs.close()
 
     def end_worker_polls(self) -> None:
         """Draining (WebServer.drain): the GPU workers' claims and watches return now (#1377)."""
@@ -470,13 +475,132 @@ class Hub:
         pref = getattr(self.app, "channel_pref", None)
         return True if pref is None else bool(pref(key).get("record", True))
 
+    # -- each station's state (#1071 H1, sizeup/cloud/stationstate.py) -----------------------------------
+
+    def _new_state(self, sid: str) -> StationState:
+        mdb = self.app.mdb
+
+        def clock_key() -> str:                  # (the primary's under the key of the builds before this)
+            return "station_clock" if me is getattr(self, "_primary", me) else f"station_clock:{sid}"
+        me = StationState(self, sid, Jobs(), RemoteLive(self.app.radios.resolve),
+                          CutOff(lambda: str(mdb.get(clock_key()) or ""),           # (#1594: a page from an outage)
+                                 lambda clock: mdb.put(clock_key(), clock)))
+        if sid:
+            me.load_update(mdb.get(UPDATE_KEY + sid))
+        return me
+
+    def is_primary(self, me: StationState) -> bool:
+        return me is self._primary
+
+    def station(self, sid: str) -> StationState | None:
+        """This station's state; None for an id the hub has none of."""
+        me = self._primary if sid == self._primary.id else self._others.get(sid)
+        return me if me is not None and sid and not me.deleted else None
+
+    def station_states(self) -> list[StationState]:
+        """Every station's, the primary's first."""
+        with self._lock:                         # (a deleted one stays behind in _others: a batch of its may be under way)
+            return [m for m in (self._primary, *self._others.values()) if m.id and not m.deleted]
+
+    def taken(self) -> list[StationState]:
+        """The stations whose posts the hub takes and that it gives work to: the primary, until multi-station."""
+        return [self._primary]
+
+    def _state_of(self, p: Principal | None) -> StationState:
+        """Whose state a request is about (None: a caller in this process, the primary's)."""
+        if p is None or not p.id or p.id == self._primary.id:
+            return self._primary
+        with self._lock:
+            me = self._others.get(p.id)
+        if me is None:
+            new = self._new_state(p.id)
+            with self._lock:
+                me = self._others.setdefault(p.id, new)
+        return me
+
+    def _cursor_row(self, sid: str) -> tuple[str, int] | None:
+        try:
+            epoch, seq = json.loads(self.app.mdb.get(CURSOR_KEY + sid) or "null")
+            return str(epoch), int(seq)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _load_cursor(self, sid: str) -> tuple[str, int]:
+        """The primary's cursor (epoch, seq) from hub.sqlite. Every batch writes it twice in one statement
+        (_save_cursor): under the station's id, and in station_epoch / station_seq, all that a build before this has. So
+        those two are the truth for the hub's station (after a rollback they are ahead of its own row; of one epoch, the
+        higher seq), except when this build wrote them for another station: then its own row, or from the start. (Not
+        told apart: a station an older build renamed while this one was rolled back. A rename is no longer made.)"""
+        mdb = self.app.mdb
+        old = (mdb.get("station_epoch"), int(mdb.get("station_seq", "0") or 0))
+        of = mdb.get(CURSOR_OF)
+        if of and of != sid and self._cursor_row(of) == old and of not in self._former(sid):
+            return self._cursor_row(sid) or ("", 0)
+        row = self._cursor_row(sid) if sid else None
+        return row if row is not None and row[0] == old[0] and row[1] > old[1] else old
+
+    def _former(self, sid: str) -> list[str]:
+        """The primary's ids from before a rename: the same station, unless one has a token of its own now."""
+        return [a for a in self.stations.aliases() if self.stations.row(a) is None] if sid else []
+
+    def _save_cursor(self, me: StationState) -> None:
+        own = {CURSOR_KEY + me.id: json.dumps([me.epoch, me.seq])} if me.id else {}
+        # (the older builds' keys go with the row they are labelled with: a batch that was under way when another station
+        # became the primary moves both, never the row alone)
+        mine = me is self._primary or bool(me.id) and self.app.mdb.get(CURSOR_OF) == me.id
+        old = {"station_epoch": me.epoch, "station_seq": str(me.seq), CURSOR_OF: me.id} if mine else {}
+        if own or old:
+            self.app.mdb.put_all({**own, **old})
+
+    def _take(self, sid: str) -> StationState:
+        """The state of the station this hub takes (sid: the registry's primary, posting now). Another one than before
+        (the old one deleted, or its first post ever) gets its own: its cursor, its jobs, its talkers."""
+        me = self._primary
+        if me.id == sid and not me.deleted:
+            return me
+        with self._taking:
+            was = self._primary
+            if self.stations.primary_id() != sid:            # (it changed again since this request was let in)
+                me = self._state_of(Principal(sid, "own"))
+                if not me.epoch:                             # (first heard of since the hub started: its own cursor)
+                    with self._ingest:
+                        me.epoch, me.seq = self._load_cursor(sid) if self.app.mdb.get(CURSOR_OF) == sid else \
+                            self._cursor_row(sid) or ("", 0)
+                return me
+            if was.id == sid or not was.id and sid not in self._others or was.id in self._former(sid):
+                # the same station: known by its id now, renamed, or added again after a delete (its outbox may be too)
+                if not was.id:
+                    with self._ingest:
+                        was.epoch, was.seq = self._load_cursor(sid)
+                    was.load_update(self.app.mdb.get(UPDATE_KEY + sid))
+                elif was.id != sid:              # (a rename: the cursor in memory is the newest there is)
+                    was.update_kept = False
+                was.id, was.deleted = sid, was.deleted and self.stations.row(sid) is None
+                with self._lock:
+                    self._others.pop(sid, None)
+                return was
+            me = self._state_of(Principal(sid, "own"))
+            with self._ingest:                   # (never beside a batch that is moving a cursor)
+                me.epoch, me.seq = self._load_cursor(sid)
+            me.deleted, me._kept = me.deleted and self.stations.row(sid) is None, ""     # (the saved talkgroup rows may be another station's: written again)
+            me.live.on_change = was.live.on_change
+            if getattr(self.app, "live", None) is was.live:
+                self.app.live = me.live
+            with self._lock:
+                self._others.pop(sid, None)
+                self._primary = me
+                if was.id:
+                    self._others[was.id] = was
+            self.log(f"stations: {sid} is the hub's station now")
+            return me
+
     # -- health --------------------------------------------------------------------------------------
 
-    def connected(self) -> bool:
-        return self.polling > 0 or (self.last_seen is not None and time.time() - self.last_seen < self.offline_s)
+    def connected(self, me: StationState | None = None) -> bool:
+        return (me or self._primary).connected(self.offline_s)
 
-    def _seen(self) -> None:
-        self.last_seen = time.time()
+    def _seen(self, me: StationState) -> None:
+        me.last_seen = time.time()
 
     def health(self) -> dict:
         """{state, word, detail}: the "Station" row and the console's header pill."""
@@ -576,17 +700,22 @@ class Hub:
 
     # -- jobs ------------------------------------------------------------------------------------------
 
-    def call(self, kind: str, args: dict, timeout: float) -> dict:
-        """Run a job on the station and wait for its answer. StationOffline when it isn't connected
-        (at once: no waiting on a station that isn't there) or didn't answer in time."""
+    def call(self, kind: str, args: dict, timeout: float, station: str | None = None) -> dict:
+        """Run a job on a station (its id; None: the primary, never another) and wait for its answer. StationOffline when
+        it isn't connected (at once: no waiting on a station that isn't there), isn't one this hub takes, or didn't
+        answer in time."""
         if not self.stations.any():
             raise StationOffline("no station has a token (Settings > Platform > Stations)")
-        if not self.connected():
-            raise StationOffline(f"station offline since {_hhmm(self.last_seen)}" if self.last_seen
+        me = self._primary if station is None else self.station(station)
+        if me is None or me not in self.taken():
+            raise StationOffline(f"{station}: not a station this hub takes")
+        if not (self.connected() if station is None else self.connected(me)):
+            raise StationOffline(f"station offline since {_hhmm(me.last_seen)}" if me.last_seen
                                  else "no station connected")
-        job = self.jobs.put(kind, args, ttl=timeout)
+        jobs = me.jobs
+        job = jobs.put(kind, args, ttl=timeout)
         if not job["done"].wait(timeout):
-            self.jobs.cancel(job)
+            jobs.cancel(job)
             raise StationOffline(f"the station didn't answer in {timeout:g} s")
         res = job["result"] or {}
         if not res.get("ok"):
@@ -649,9 +778,10 @@ class Hub:
             audit(db, time.time(), by, "system", f"health_dismiss:{kind}", "stuck / late on the station", f"dismissed ({n})")
         return {"ok": True, "dismissed": n}
 
-    def remote(self, fn: str, *args, timeout: float = CALL_WAIT_S):
-        """One of the station's switches (StationOffline / RuntimeError with the reason)."""
-        return self.call("call", {"fn": fn, "args": list(args)}, timeout).get("result")
+    def remote(self, fn: str, *args, timeout: float = CALL_WAIT_S, station: str | None = None):
+        """One of a station's switches (None: the primary's; StationOffline / RuntimeError with the reason)."""
+        to = {} if station is None else {"station": station}
+        return self.call("call", {"fn": fn, "args": list(args)}, timeout, **to).get("result")
 
     # -- HTTP --------------------------------------------------------------------------------------------
 
@@ -707,25 +837,27 @@ class Hub:
 
     def _other_status(self, sid: str, body) -> str:
         """A second station's state post (refused, multi_station_off): its status read for its row on the Stations
-        card (sizeup/cloud/stationview.py) and nothing else: no "seen", no talkers, no jobs. Its own id only (the
+        card (sizeup/cloud/stationview.py) and its StationState (its turn()), and nothing else: no "seen", no talkers, no
+        cursor, no jobs, nothing kept in hub.sqlite. Its own id only (the
         token's): of a status naming another only the id its config says goes on the token's row, and the id it named
         is returned, so the refusal is said as the id mismatch it is. Never in the way of the 409."""
         said = ""
         try:
             raw = body(MAX_STATE_BODY) if body is not None else None
             d = wire.loads(raw or b"{}") if raw is not None else None
-            st = d.get("status") if isinstance(d, dict) else None
+            if not isinstance(d, dict):
+                return ""
+            st = d.get("status")
             if not isinstance(st, dict) or statusshape.problem(st):
+                if not isinstance(st, dict) or st.get("id") in (None, "", sid):
+                    self._shown(sid, d, None)
                 return ""
             if isinstance(st.get("id"), str) and st["id"] not in ("", sid):
                 said = re.sub(r"[^A-Za-z0-9_.-]", "?", st["id"][:40])
                 cfg = st.get("config_id")
                 self.view.claimed(sid, re.sub(r"[^A-Za-z0-9_.-]", "?", (cfg if isinstance(cfg, str) and cfg else said)[:40]))
                 return said
-            at = d.get("at")
-            skew = time.time() - float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) \
-                and math.isfinite(at) else 0.0
-            self.view.observe(sid, st, skew, self.build)
+            self.view.observe(sid, st, self._shown(sid, d, st).skew, self.build)
         except Exception as e:  # noqa: BLE001 - a display row: the station still gets its 409
             now = time.time()
             if now - self._refused_said.get(("status_unread", sid), 0.0) >= REFUSAL_LOG_S:
@@ -733,9 +865,26 @@ class Hub:
                 self.log(f"hub: station {sid}: status not read for its row: {type(e).__name__}")
         return said
 
+    def _shown(self, sid: str, d: dict, st: dict | None) -> StationState:
+        """A refused station's post into its own state, in memory (st: its status, when the hub can read it)."""
+        me, now, at = self._state_of(Principal(sid, "own")), time.time(), d.get("at")
+        me.last_state = now
+        me.skew = now - float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else 0.0
+        for k in ("boot_id", "proc"):
+            if isinstance(d.get(k), str) and d[k]:
+                setattr(me, k, d[k][:64])
+        me.deleted = self.stations.row(sid) is None      # (deleted while this post was on its way; or added again)
+        if st is not None:
+            if isinstance(st.get("talkgroups"), list):
+                self._take_talkgroups(st["talkgroups"], me)
+            me.status, me.status_at = {**{k: v for k, v in st.items() if k != "talkgroups"}, "id": sid}, now
+            me.status_of = (me.boot_id, me.proc)
+            me.take_update(me.status)
+        return me
+
     def stations_view(self) -> dict[str, dict]:
         """Every station the hub knows now: id -> its row (station_live). The one read accessor for the Stations card
-        (#1069); multi-station's per-station state (#1071 H1) replaces what is behind it, keeping this shape."""
+        (#1069)."""
         ids = [r["id"] for r in self.stations.rows()]
         primary = self.stations.primary_id()
         ids += [primary] if primary and primary not in ids else []
@@ -774,8 +923,21 @@ class Hub:
     def _station_deleted(self, sid: str) -> None:
         """A revoked station deleted (#1113, StationRegistry.delete): its row on the Stations card goes; its signal metrics
         in the background (HubApp.forget_station_metrics: chunked), never on the admin's request. Until then, and for a
-        copy restored later that still has them, they are left out when read (StationRegistry.metrics_ignored)."""
+        copy restored later that still has them, they are left out when read (StationRegistry.metrics_ignored). Its state
+        goes too, all but its outbox's cursor: added again with the outbox it had, nothing of it is applied twice (one
+        with a new outbox has a new epoch)."""
         self.view.forget(sid)
+        with self._lock:
+            me = self._primary if self._primary.id == sid else self._others.get(sid)
+        if me is not None:
+            me.deleted, me.update, me.update_kept = True, {}, True
+            if me is not self._primary:
+                me.status = me.status_at = me.last_state = None
+        try:
+            with fence_mod.bookkeeping():
+                self.stations.forget_meta(UPDATE_KEY + sid, f"station_clock:{sid}")
+        except Exception as e:  # noqa: BLE001 - leftovers of an id nobody posts as
+            self.log(f"stations: {sid}: its kept update not dropped: {type(e).__name__}")
         drop = getattr(self.app, "forget_station_metrics", None)
         if drop is not None:
             threading.Thread(target=drop, args=(sid,), name="station-delete", daemon=True).start()
@@ -783,6 +945,8 @@ class Hub:
     def handle(self, method: str, path: str, query: str, headers, body: Callable[[int], bytes | None] | None):
         if path.startswith(STT_API):                 # a GPU worker (#639): its own token, never a station's; not "seen"
             return self.app.stt_api.handle(method, path, headers, body)
+        if path.startswith(TAPOUT_API):              # Tapout's own key (sizeup/cloud/tapout.py): not a station either
+            return self.app.tapout_api.handle(method, path, headers, body)
         if path == "/api/station/status":            # read only (the deploy check): not "seen", nothing changes
             p = self._principal(headers, read_only=True)
             if not isinstance(p, Principal):
@@ -802,26 +966,28 @@ class Hub:
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
             fence_mod.refuse(f"{method} {path}")
         if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary():
-            # one station until multi-station (per-station state, cursors, jobs: design A2-A4): a second one would
-            # reset the outbox cursor, overwrite the status and take the first one's jobs. Not "seen"; on Health
+            # one station until multi-station (#1071 H3): a second one's copies would be applied and pushed again.
+            # Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
             said = self._other_status(p.id, body) if method == "POST" and path == "/api/station/state" else ""
             return self._other_station(p, said)  # (its status: its row on Settings > Station > Stations, nothing else)
+        me = None
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
             # link works, so a second station or a wedged primary never keeps "connected" up)
-            self._seen()
+            me = self._take(p.id) if p.id else self._primary
+            self._seen(me)
             self.view.seen(p.id, p.via)
             if p.replaces and path in ("/api/station/state", "/api/station/events", "/api/station/jobs"):
                 self.stations.settle(p)          # the station itself is on its new token: the rotated-out one ends
         self.stations.touch(p)
         try:
             if method == "GET" and path == "/api/station/jobs":
-                return self._jobs(query)
+                return self._jobs(query, me)
             if method == "POST" and path == "/api/station/events":
-                return self._with_want(self._events(body(MAX_EVENTS_BODY), p))
+                return self._with_want(self._events(body(MAX_EVENTS_BODY), p, me))
             if method == "POST" and path == "/api/station/state":
-                return self._with_want(self._state(body(MAX_STATE_BODY), p))
+                return self._with_want(self._state(body(MAX_STATE_BODY), p, me))
             if method == "POST" and path == "/api/station/aircraft":
                 return self._aircraft(body(MAX_AIRCRAFT_BODY), headers)
             if method == "POST" and path == "/api/station/vessels":
@@ -841,7 +1007,7 @@ class Hub:
                 res = wire.loads(raw or b"{}")
                 if not isinstance(res, dict):
                     return _json(400, {"error": "a JSON object"})
-                return _json(200, {"ok": True}) if self.jobs.finish(m.group(1), res) else \
+                return _json(200, {"ok": True}) if me.jobs.finish(m.group(1), res) else \
                     _json(404, {"error": "no such job (it timed out)"})
         except Refused as e:
             return self._refuse(e, p.id)
@@ -892,28 +1058,32 @@ class Hub:
             return None
         return p.id if p.id and not p.read_only else None
 
-    def _jobs(self, query: str) -> tuple[int, bytes, str]:
+    def _jobs(self, query: str, me: StationState) -> tuple[int, bytes, str]:
         from urllib.parse import parse_qs
         try:
             wait = min(30.0, max(0.0, float((parse_qs(query).get("wait") or ["0"])[0])))
         except ValueError:
             wait = 0.0
         with self._lock:
-            self.polling += 1
+            me.polling += 1
         try:
-            jobs = self.jobs.take(wait)
+            jobs = me.jobs.take(wait)
         finally:
             with self._lock:
-                self.polling -= 1          # (not "seen" now: a poll that ran out on a dead connection proves nothing)
+                me.polling -= 1            # (not "seen" now: a poll that ran out on a dead connection proves nothing)
         return _json(200, {"jobs": jobs})
 
-    def _state(self, raw: bytes | None, p: Principal | None = None) -> tuple[int, bytes, str]:
-        """p: who sent it (handle passes it always; None only from a caller in this process, e.g. a test)."""
+    def _state(self, raw: bytes | None, p: Principal | None = None,
+               me: StationState | None = None) -> tuple[int, bytes, str]:
+        """p: who sent it, me: its state as this request was let in (handle passes both always: looked up again by id,
+        a station deleted since would get a new one; None only from a caller in this process, e.g. a test)."""
         if raw is None:
             return _json(413, {"error": "too large"})
         d = wire.loads(raw or b"{}")
         if not isinstance(d, dict):
             raise ValueError("a JSON object")
+        me = me or self._state_of(p)
+        mine = me is self._primary               # (what is the hub's own, not the station's, goes by the primary's word)
         claimed = d["status"].get("id") if isinstance(d.get("status"), dict) else None
         sid = self._claim(p, claimed) if p is not None else ""
         # What the hub can't read (sizeup/cloud/statusshape.py: a wrong-typed field stored broke every reader of it until
@@ -924,40 +1094,39 @@ class Hub:
         who = sid or (p.id if p is not None else "")
         refused, why = [], []
         if d.get("status") is not None and (bad := statusshape.problem(d["status"])):
-            self._refused("status", bad, who)
+            self._refused(me, "status", bad, who)
             refused.append("status")
             why.append(bad)
             tgs = d["status"].get("talkgroups") if isinstance(d["status"], dict) else None
             if isinstance(tgs, list) and statusshape.problem({"talkgroups": tgs}) is None:
-                self._take_talkgroups(tgs)          # (they ride in the status: a good list is still taken)
+                self._take_talkgroups(tgs, me)      # (they ride in the status: a good list is still taken)
             d["status"] = None
         talking, paging, bad = statusshape.live_clean(d.get("talking"), d.get("paging"))
         if bad:
-            self._refused("live", bad, who)
+            self._refused(me, "live", bad, who)
             refused.append("live")
             why.append(bad)
         now = time.time()
-        self.last_state = now
+        me.last_state = now
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
-            self.skew = now - float(d["at"])     # (never NaN: wire.loads reads a bare NaN as None)
+            me.skew = now - float(d["at"])       # (never NaN: wire.loads reads a bare NaN as None)
         try:
-            self.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
+            me.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post
             self.log(f"hub: the station's clock not kept: {type(e).__name__}")
         if isinstance(d.get("boot_id"), str) and d["boot_id"]:
-            self.boot_id = d["boot_id"][:64]     # (#927: a reboot since a transmission came is the sweep's evidence)
+            me.boot_id = d["boot_id"][:64]       # (#927: a reboot since a transmission came is the sweep's evidence)
         proc = d.get("proc")
         if isinstance(proc, str) and proc:
             # (kept in hub.sqlite: a station that started again across a hub deploy or a takeover is still asked)
-            # TODO(multi-station): self.proc per station id, and one station_restarted at a time per station
             key = f"station_proc:{who}" if who else "station_proc"
-            if not self.proc:
-                self.proc = self.app.mdb.get(key) if getattr(self.app, "mdb", None) is not None else ""
-            restarted = bool(self.proc) and proc[:64] != self.proc
-            if proc[:64] != self.proc:
-                self.proc = proc[:64]
+            if not me.proc:
+                me.proc = self.app.mdb.get(key) if getattr(self.app, "mdb", None) is not None else ""
+            restarted = bool(me.proc) and proc[:64] != me.proc
+            if proc[:64] != me.proc:
+                me.proc = proc[:64]
                 if getattr(self.app, "mdb", None) is not None:
-                    self.app.mdb.put(key, self.proc)
+                    self.app.mdb.put(key, me.proc)
         else:
             restarted = False
         if isinstance(d.get("status"), dict):
@@ -966,15 +1135,23 @@ class Hub:
                 st["id"] = sid                     # the authenticated id (what Health shows), never only the claimed one
             if who:
                 try:
-                    self.view.observe(who, st, self.skew, self.build)     # its row on the Stations card (#1069)
+                    self.view.observe(who, st, me.skew, self.build)     # its row on the Stations card (#1069)
                 except Exception as e:  # noqa: BLE001 - a display row, never in the way of the station's post
                     self.log(f"hub: station {who}: row not updated: {type(e).__name__}")
             if p is not None and p.via == "own" and p.id == self.stations.primary_id():
                 self.stations.reconfigured(claimed, st.get("config_id"))   # posting as the current id from its config
             tgs = st.pop("talkgroups", None)
             if isinstance(tgs, list):
-                self._take_talkgroups(tgs)
-            self.status, self.status_at, self.status_refused = st, now, None
+                self._take_talkgroups(tgs, me)
+            me.status, me.status_at, me.status_refused, me.status_of = st, now, None, (me.boot_id, me.proc)
+            me.take_update(st)
+            if me.id and not me.update_kept and not me.deleted:
+                try:
+                    self.app.mdb.put(UPDATE_KEY + me.id, json.dumps(me.update, separators=(",", ":")))
+                    me.update_kept = True
+                except Exception as e:  # noqa: BLE001 - never in the way of the station's post
+                    self.log(f"hub: station {me.id}: its update not kept: {type(e).__name__}")
+        if mine and isinstance(d.get("status"), dict):
             if self.health_ is not None:
                 self.health_.observe(st)           # each channel's gaps, for the silence hints
             self.app.channels_check()          # the station runs other channel choices than these: send them
@@ -984,12 +1161,14 @@ class Hub:
                 self.app.reception_seen(st.get("reception"))     # (#410) a reception test that ended: logged, once
             except Exception as e:  # noqa: BLE001 - a log row, never in the way of the station's report
                 self.log(f"hub: reception test not logged: {type(e).__name__}: {e}")
-        if restarted and hasattr(self.app, "station_restarted"):    # (#927) after its status: the caps of the
+        if not mine:
+            pass                               # (the transmissions waiting for a text are the primary's)
+        elif restarted and hasattr(self.app, "station_restarted"):  # (#927) after its status: the caps of the
             self.app.station_restarted()                               # process that started now
         elif hasattr(self.app, "station_posted"):
             self.app.station_posted()                                  # (... and until it has answered)
         if isinstance(talking, list):
-            self.live.update(talking, now, paging if isinstance(paging, list) else None)
+            me.live.update(talking, now, paging if isinstance(paging, list) else None)
         # caps: what this hub knows (#409's other P25 systems; each clip's STT input, sizeup/cloud/sttinput.py)
         # station: the id the hub took it as (the station adopts it: StationLink.adopt; a rename never locks it out)
         # services: the admins' service per source (settings radio_services, sizeup/sourcekeys.py): the station tags
@@ -1005,7 +1184,8 @@ class Hub:
                            **({"station": sid or p.id} if p is not None and (sid or p.id) else {}),
                            **({"refused": refused, "reason": "; ".join(why)} if refused else {})})
 
-    def _take_talkgroups(self, tgs: list) -> None:
+    def _take_talkgroups(self, tgs: list, me: StationState | None = None) -> None:
+        me = me or self._primary
         # the station's rows are TalkgroupPrefs.state(): "tier_set" (another system's talkgroup: a tier, never
         # Record / Main / Transcribe) as its own page has it (App.talkgroups_state), from the tier each carries
         rows = [dict(r, tier_set=r.get("tier") is not None) if isinstance(r, dict) and "tier_set" not in r
@@ -1016,9 +1196,10 @@ class Hub:
                      alerts=r.get("tier") == tiers.ALERT if r.get("tier_set") else None)
                 for r in rows]
         with self._kept_lock:
-            self.talkgroups, self.talkgroups_reported = rows, True
-            self._keep_talkgroups()
-        if rows:                # a source's re-tag that waited for what the station lists (its automatic service)
+            me.talkgroups, me.talkgroups_reported = rows, True
+            if me is self._primary:
+                self._keep_talkgroups()
+        if rows and me is self._primary:      # a source's re-tag that waited for what the station lists (its automatic service)
             getattr(getattr(self.app, "cad", None), "retag_resume", lambda **k: None)(rows_came=True)
 
     def _keep_talkgroups(self) -> None:
@@ -1059,14 +1240,14 @@ class Hub:
             self.talkgroups = [off(r) if isinstance(r, dict) and match(r) else r for r in self.talkgroups]
             self._keep_talkgroups()
 
-    def _refused(self, part: str, why: str, sid: str = "") -> None:
+    def _refused(self, me: StationState, part: str, why: str, sid: str = "") -> None:
         """A part of a state post left out for its shape ("status": the last good one stays; "live": that talker /
-        page): logged once per reason an hour. self.status_refused / live_refused: {at, why, n, since} of the latest;
+        page): logged once per reason an hour. Its status_refused / live_refused: {at, why, n, since} of the latest;
         status_refused is None again once a status is taken (Health's hint while it lasts)."""
         now = time.time()
         attr = "status_refused" if part == "status" else "live_refused"
-        r = getattr(self, attr, None) or {}
-        setattr(self, attr, {"at": now, "why": why, "n": int(r.get("n") or 0) + 1, "since": r.get("since") or now})
+        r = getattr(me, attr) or {}
+        setattr(me, attr, {"at": now, "why": why, "n": int(r.get("n") or 0) + 1, "since": r.get("since") or now})
         if now - self._refused_said.get((f"{part}:{why}", sid), 0.0) >= REFUSAL_LOG_S:
             self._refused_said[(f"{part}:{why}", sid)] = now
             self.log(f"hub: station {'status' if part == 'status' else 'talker / page going out'} left out: {why}"
@@ -1206,12 +1387,12 @@ class Hub:
             self.log(f"station metrics: not kept: {type(e).__name__}: {e}")
             return _json(503, {"error": f"station metrics: {type(e).__name__}"})
 
-    def _retry(self, seq: int) -> bool:
+    def _retry(self, me: StationState, seq: int) -> bool:
         """A source_event failed to apply: True while it still has tries left (left unacked, the station sends it
         again), False once it has had SOURCE_RETRIES (then skipped, like any other bad event)."""
-        ep, s, n = self._failed
-        n = n + 1 if (ep, s) == (self.epoch, seq) else 1
-        self._failed = (self.epoch, seq, n)
+        ep, s, n = me._failed
+        n = n + 1 if (ep, s) == (me.epoch, seq) else 1
+        me._failed = (me.epoch, seq, n)
         return n < SOURCE_RETRIES
 
     @staticmethod
@@ -1235,8 +1416,9 @@ class Hub:
             self.log(f"hub: refused a batch of the station's events: {code} {reason}" + (f" ({what})" if what else ""))
         return _json(code, {"error": error, "reason": reason, **extra})
 
-    def _events(self, raw: bytes | None, p: Principal | None = None) -> tuple[int, bytes, str]:
-        """p: who sent it (handle passes it always; None only from a caller in this process, e.g. a test).
+    def _events(self, raw: bytes | None, p: Principal | None = None,
+                me: StationState | None = None) -> tuple[int, bytes, str]:
+        """p, me: who sent it and its state, as in _state().
 
         -> 200 {ok, acked, applied, rejected?: [{i, seq, type, reason, error}]}: each event it couldn't parse
         ("malformed") or apply ("apply_failed") is skipped, never blocking the ones behind it, and listed (by its index
@@ -1256,8 +1438,8 @@ class Hub:
             return self._refused_batch(400, "bad_batch", "bad request: {epoch, events: [...]}",
                                        what=self._batch_what(raw, d))
         if p is not None:
-            # (one outbox cursor still: a cursor per node is step 3 of the nodes design, docs/nodes.md)
             self._claim(p, d.get("station"))
+        me = me or self._state_of(p)             # (its own cursor; _ingest: one station's batch at a time, as ever)
         epoch = str(d.get("epoch") or "")[:40]
         rejected: list[dict] = []
         events: list[tuple[int, int, dict]] = []
@@ -1271,17 +1453,17 @@ class Hub:
                 continue
             events.append((seq, i, ev))
         with self._ingest:
-            if epoch != self.epoch:
-                if self.epoch:
+            if epoch != me.epoch:
+                if me.epoch:
                     self.log(f"hub: the station's outbox is new (epoch {epoch}): counting its events from the start")
-                self.epoch, self.seq = epoch, 0
+                me.epoch, me.seq = epoch, 0
             n = 0
             for seq, i, ev in sorted(events, key=lambda x: (x[0], x[1])):
-                if seq <= self.seq:
+                if seq <= me.seq:
                     # delivered before (the station retried): already applied. One it couldn't apply is listed again
                     # (the post that said so may have ended in a 503 later on, never reaching the station)
-                    if (self.epoch, seq) in self._rejections:
-                        rejected.append(dict(self._rejections[(self.epoch, seq)], i=i))
+                    if (me.epoch, seq) in me._rejections:
+                        rejected.append(dict(me._rejections[(me.epoch, seq)], i=i))
                     continue
                 kind = str(ev.get("type"))
                 refused = fence_mod.refused()
@@ -1302,12 +1484,12 @@ class Hub:
                 except Exception as e:  # one bad event must not block the ones behind it
                     if isinstance(e, fence_mod.FencedWrite) or fence_mod.refused() != refused:
                         raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked") from e
-                    self.errors += 1
+                    me.errors += 1
                     # an incident source's event: its text may quote the county's data, so the type only (#297)
                     said = "" if kind in SOURCE_KINDS else f": {e}"
-                    self.last_error = f"{kind} #{seq}: {type(e).__name__}{said}"[:200]
+                    me.last_error = f"{kind} #{seq}: {type(e).__name__}{said}"[:200]
                     self.log(f"hub: could not apply {kind} #{seq}: {type(e).__name__}")
-                    if kind == "source_event" and not isinstance(e, SourceError) and self._retry(seq):
+                    if kind == "source_event" and not isinstance(e, SourceError) and self._retry(me, seq):
                         break                  # not acked: the station sends it again (a malformed one is skipped)
                     # malformed: never applies, whenever it is sent (the station doesn't keep sending it); else it may
                     # once the hub is fixed
@@ -1315,21 +1497,20 @@ class Hub:
                            "reason": "malformed" if isinstance(e, (BadEvent, SourceError)) else "apply_failed",
                            "error": f"{type(e).__name__}{said}"[:200]}
                     rejected.append(dict(bad, i=i))
-                    self._rejections[(self.epoch, seq)] = bad
-                    while len(self._rejections) > REJECTIONS_KEPT:
-                        self._rejections.popitem(last=False)
+                    me._rejections[(me.epoch, seq)] = bad
+                    while len(me._rejections) > REJECTIONS_KEPT:
+                        me._rejections.popitem(last=False)
                 if fence_mod.refused() != refused or not self.app._may_write_audio():
                     # a write of this event was refused (the lease went, #501), even if something on the way caught
                     # it, or the lease is gone now: neither it nor anything after it is acked (seq stays), the
                     # station sends them again, to the leader
                     raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked")
-                self.seq = seq
-            self.app.mdb.put("station_epoch", self.epoch)
-            self.app.mdb.put("station_seq", str(self.seq))
+                me.seq = seq
+            self._save_cursor(me)
             if n:
                 self.app.sync()
-                self.live.on_change()       # push the display now, not on its next second
-            return _json(200, {"ok": True, "acked": self.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
+                me.live.on_change()         # push the display now, not on its next second
+            return _json(200, {"ok": True, "acked": me.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
 
 
 SOURCE_KINDS = ("source_event", "source_health", "source_seen")   # an external incident source's (#297)
@@ -1459,6 +1640,10 @@ class HubApp(SecondReading, App):
             self.mdb.db.on_refuse = self.audio.db.on_refuse = self.fence.check    # refused: the process stops (#501)
         self.audio.may_delete = self._may_delete_audio
         self.hub = Hub(self, cfg, log)
+        tapout = self.cad.tapout = TapoutKeys(self.mdb, log=log)      # Tapout's post to the hub; Settings > Stations > Tapout
+        self.tapout_api = TapoutApi(tapout, lambda: self.prealert, self._may_write_audio, log)
+        if self.prealert is not None:
+            self.prealert.hub_key, tapout.on_revoke = tapout.active_id, self.prealert.hub_forget
         # the GPU worker pool (#639, sizeup/sttpool.py): AWS-channel clips and the shed clips' catch-up go to a worker
         # first while one is ready, else the way they went before; off with no worker added (Settings > Station > STT
         # workers). Every transcript is kept as written (sizeup/sttruns.py), its latency per channel on Health.
@@ -1529,6 +1714,7 @@ class HubApp(SecondReading, App):
         self.cad.sources.paging_ok = self.hub.connected
         self.cad.sources.trigger = self._sources_poll_now      # a pre-alert here: the station's adapters poll now
         self.health.sources = self.cad.sources.panel
+        self.health.tapout = lambda **kw: self.prealert.health_alert(**kw) if self.prealert is not None else None
         # the intel engine's counters, a line per pack: in scope / considered (sizeup/intel/counters.py); first, a warning
         # row when intel pushes go nowhere (no intel topic of its own, or one refused: notify.Pushes.intel_health); then
         # the Listen links' self-test and cleanup (sizeup/intel/listen.py health()); and last, the local model behind the
@@ -1546,7 +1732,7 @@ class HubApp(SecondReading, App):
         self.health.intel = intel_rows
         # MTA TrainTime or its fallback (#362); Tapout's phone pre-alert (not configured until an admin sets the topic)
         # and each aircraft source with the FAA registry (#542: last good read, failures and back-off on hover)
-        self.health.feeds = lambda: [self.trains.feed_health()] + ([self.prealert.feed_health()] if self.prealert is not None else []) \
+        self.health.feeds = lambda: [self.trains.feed_health()] + ([self.prealert.feed_health(), self.prealert.device_row()] if self.prealert is not None else []) \
             + (self.aircraft.feed_health() if getattr(self, "aircraft", None) is not None else [])
         # the hub's own error spikes (#285, sizeup/errwatch.py): the same status notifier; main() tees the log into it
         from sizeup import errwatch
@@ -1568,8 +1754,8 @@ class HubApp(SecondReading, App):
         if not notifier.enabled:
             log("health: no push for station alerts (no status or alerts topic in effect): Settings > Platform > Health and log only")
         self.live = self.hub.live                      # main() sets on_change to push the display
-        self.cad.live = self.live.state
-        self.cad.live_talkers = self.live.heard
+        self.cad.live = lambda: self.hub.live.state()          # (the primary's, whichever station that is by then)
+        self.cad.live_talkers = lambda channel: self.hub.live.heard(channel)
         if self.hub.relay is not None:                 # live audio from the key-up (#986): the push's live_audio
             self.hub.relay.service_of = self._live_service
             self.hub.relay.ours_of = self.cad.row_ours
@@ -1585,7 +1771,7 @@ class HubApp(SecondReading, App):
         self.cad.source_systems = lambda: {self.tg.county: "County", **{
             str(x.get("name")): str(x.get("label") or x.get("name")) for x in (_part(self.hub.status, "p25_systems", list) or [])
             if isinstance(x, dict) and x.get("name")}}
-        self.paging_state = self.live.paging_state     # the station's page going out now
+        self.paging_state = lambda: self.hub.live.paging_state()     # the station's page going out now
         self.cad.remote_voice = self.hub.render_voice
         self.cad.audio_blobs = self.audio
         # the app's recordings (#564): a store that can't be read now is an error, never "no such clip"
@@ -1595,7 +1781,8 @@ class HubApp(SecondReading, App):
         self.cad.second_owed = self.second_owed       # (a new page card's alert may wait for it: push/sources.py)
         self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
         self.cad.station_skew = lambda: self.hub.skew
-        self.cad.heard_cut_off = self.hub.cutoff.late        # a page from while the station was cut off (#1594)
+        # a page from while the station was cut off (#1594)
+        self.cad.heard_cut_off = lambda heard, now: self.hub.cutoff.late(heard, now)
         self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > Platform > Storage > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips
@@ -1614,7 +1801,6 @@ class HubApp(SecondReading, App):
             log("audio: [storage] audio_keep_event_days = 0 (forever): in S3 the bucket's lifecycle still deletes clips "
                 f"after {audiostore.HARD_MAX_DAYS} days (an incident's copy is kept until an admin deletes it)")
         self.cad.cloud = self.hub.cad_cloud
-        self._chan_push = {"busy": False, "at": 0.0, "error": "", "again": False}
         app_mod._mark("hub")
         for d in self.mdb.load(self.store):
             self.pages.append(page_from_dict(d))
@@ -1681,7 +1867,7 @@ class HubApp(SecondReading, App):
         dvr = getattr(self.roads, "dvr", None)
         for name, obj, attr in (
                 ("pages", self, "pages"), ("monitor_incidents", self.store, "incidents"), ("monitor_traffic", self.store, "loose"),
-                ("hubdb_written", self.mdb, "_written"), ("station_jobs", getattr(self.hub, "jobs", None), "_jobs"),
+                ("hubdb_written", self.mdb, "_written"),
                 ("aws_waiting", self, "_aws_since"), ("camera_images", self.roads, "_images"),
                 ("camera_segments", self.roads, "_segments"), ("camera_streams", self.roads, "_streams"),
                 ("camera_health", self.roads, "_health"), ("dvr_cameras", dvr, "_cams"), ("gis_layers", self.gis, "_bytes"),
@@ -1689,6 +1875,7 @@ class HubApp(SecondReading, App):
                 ("aircraft", self.aircraft, "phases")):
             if obj is not None:
                 self.perf.gauge(name, size(obj, attr))
+        self.perf.gauge("station_jobs", lambda: sum(len(m.jobs._jobs) for m in self.hub.taken()))
         # context clips the station's whisper shed (#300, radio-intel PR 3): lost recall that would otherwise look quiet
         self.perf.gauge("stt_shed_context", lambda: q.get("shed_context") if isinstance(
             q := (_part(self.hub.status, "health") or {}).get("stt_queue"), dict) else None)
@@ -4049,31 +4236,34 @@ class HubApp(SecondReading, App):
         return {"options": opts, "station": sid, "select_ok": bool(st_ch.get("engine_select_ok")),
                 "guard": self.stt_engines.guard()}
 
-    def channel_desired(self) -> dict:
+    def channel_desired(self, me: StationState | None = None) -> dict:
+        """What a station should run (me; None: the primary): the admins' choices as that station can take them."""
+        one, status = (() if me is None else (me,)), (me or self.hub).status
         ok, why = self.aws_ok()
         reserve = [] if ok or self.aws is None else [k for k in self.aws.s.reserve_channels if self.aws.available(k)[0]]
         # another P25 system's police (radio-intel PR 3): its own budget, apart from ours either way
         more, deny, deny_why = self.aws_split(ok)
         reserve += more
-        if not self._deny_ok():
+        if not self._deny_ok(*one):
             # a station from before deny would never echo it in its signature (a push every 10 s): it isn't sent; that
             # station runs its police channel on our pool's word until it updates
             deny = []
-        st_ch = _part(self.hub.status, "channels") or {}
+        st_ch = _part(status, "channels") or {}
         # + the hub's record_only (#201); the engine selector's engines only to a station that takes them (#875: one
         # from before refuses the whole map with one: it gets the nearest old engine, sizeup/sttroute.py legacy)
         prefs = channels.for_station(self._chan_ov, self.cfg.stt_record_only,
                                      select_ok=bool(st_ch.get("engine_select_ok")),
                                      norm_ok=bool(st_ch.get("engine_norm_ok")))
-        if "p25_systems" not in (self.hub.status or {}):
+        if "p25_systems" not in (status or {}):
             # a station from before #409 refuses a whole map with a "p25:<system>:<tg>" key in it: left out for it
             prefs = {k: v for k, v in prefs.items() if not k.startswith("p25:")}
         # each FM channel's squelch: only to a station that takes it (one before it refuses a 4th argument)
         sq = None
-        if self._squelch_ok():          # what of it fits the station's channels, as it reported them (the station agrees)
-            kinds = {r.get("label"): r.get("channel_kind") for r in self.hub.radio_rows() if r.get("channel_kind")}
+        if self._squelch_ok(*one):      # what of it fits the station's channels, as it reported them (the station agrees)
+            kinds = {r.get("label"): r.get("channel_kind") for r in _part(status, "radios", list) or []
+                     if isinstance(r, dict) and r.get("channel_kind")}
             # (a paging channel's Open / Close only to a station that takes them: one from before leaves them out)
-            sq = channels.fit_squelch(self._sq_ov, kinds, self.squelch_defaults,
+            sq = channels.fit_squelch(self._sq_ov, kinds, lambda key: self.squelch_defaults(key, *one),
                                       paging=bool(st_ch.get("squelch_paging_ok")))[0]
         # the county talkgroups an incident of ours is worked on now (sizeup/cad/opchannel.py): only to a station that
         # takes them (one from before would never echo them in its signature: a push every 10 s)
@@ -4113,19 +4303,19 @@ class HubApp(SecondReading, App):
             self.hub.log("aws transcribe: " + (f"denied AWS on its own budget: {', '.join(word[2])} ({deny_why})"
                                                if word[2] else "no channel denied on its own budget any more"))
 
-    def squelch_defaults(self, key: str) -> dict:
-        """The station's receiver defaults, as it reported them (its config's, not the hub's)."""
+    def squelch_defaults(self, key: str, me: StationState | None = None) -> dict:
+        """A station's receiver defaults (None: the primary's), as it reported them (its config's, not the hub's)."""
         hub = getattr(self, "hub", None)          # (None while App's __init__ runs)
-        rows = hub.radio_rows() if hub is not None else []
-        row = next((r for r in rows if r.get("label") == key), None) or {}
+        rows = (_part(me.status, "radios", list) or [] if me is not None else hub.radio_rows()) if hub is not None else []
+        row = next((r for r in rows if isinstance(r, dict) and r.get("label") == key), None) or {}
         d = row.get("squelch_default")
         return {f: d.get(f) for f in channels.SQUELCH} if isinstance(d, dict) else super().squelch_defaults(key)
 
-    def _deny_ok(self) -> bool:
-        return bool((_part(self.hub.status, "channels") or {}).get("deny_ok"))
+    def _deny_ok(self, me: StationState | None = None) -> bool:
+        return bool((_part((me or self.hub).status, "channels") or {}).get("deny_ok"))
 
-    def _squelch_ok(self) -> bool:
-        return bool((_part(self.hub.status, "channels") or {}).get("squelch_ok"))
+    def _squelch_ok(self, me: StationState | None = None) -> bool:
+        return bool((_part((me or self.hub).status, "channels") or {}).get("squelch_ok"))
 
     def channels_check_tones(self) -> None:
         """A pair named here: the station gets it with the next channel push (the signature changed)."""
@@ -4154,41 +4344,53 @@ class HubApp(SecondReading, App):
                 self._alert_push = False
         threading.Thread(target=push, name="alert-keys", daemon=True).start()
 
+    @property
+    def _chan_push(self) -> dict:
+        """The primary's push of its channel choices ({busy, at, error, again}; each station has its own)."""
+        return self.hub._primary.chan_push
+
     def channels_check(self, force: bool = False) -> None:
-        """Send the station these choices when what it reports differs (a change here, a station that was
-        offline, AWS's limit reached or a new month): one push at a time, at most every 10 s unless forced."""
-        want = self.channel_desired()
+        """Send each station the hub takes these choices when what it reports differs (a change here, a station that was
+        offline, AWS's limit reached or a new month): one push at a time per station, at most every 10 s unless forced."""
+        for me in self.hub.taken():
+            self._channels_check(me, force)
+
+    def _channels_check(self, me: StationState, force: bool) -> None:
+        one = () if self.hub.is_primary(me) else (me,)
+        want = self.channel_desired(*one)
         a = want["aws"]
-        self._aws_word_log(a["ok"], a["why"], a["reserve"], a.get("deny") or [], a.get("deny_why") or "")
-        got = _part(self.hub.status, "channels") or {}
-        if got.get("sig") == want["sig"] or not self.hub.connected():
+        if not one:
+            self._aws_word_log(a["ok"], a["why"], a["reserve"], a.get("deny") or [], a.get("deny_why") or "")
+        got = _part(me.status, "channels") or {}
+        if got.get("sig") == want["sig"] or not self.hub.connected(*one):
             return
         now = time.time()
         with self._lock:
-            if self._chan_push["busy"]:
-                self._chan_push["again"] = self._chan_push["again"] or force    # a change while one is on its way
+            if me.chan_push["busy"]:
+                me.chan_push["again"] = me.chan_push["again"] or force    # a change while one is on its way
                 return
-            if not force and now - self._chan_push["at"] < 10:
+            if not force and now - me.chan_push["at"] < 10:
                 return
-            self._chan_push.update(busy=True, at=now, again=False)
+            me.chan_push.update(busy=True, at=now, again=False)
 
         def push() -> None:
             try:
                 res = self.hub.remote("set_channel_prefs", want["prefs"], want["aws"], want["tones"],
-                                      *([want["squelch"]] if want["squelch"] is not None else []))
-                if isinstance(res, dict) and self.hub.status is not None \
+                                      *([want["squelch"]] if want["squelch"] is not None else []),
+                                      **({} if self.hub.is_primary(me) else {"station": me.id}))
+                if isinstance(res, dict) and me.status is not None \
                         and statusshape.problem({"channels": res}) is None:      # (of the shape a status' is)
-                    self.hub.status["channels"] = res
-                self._chan_push["error"] = ""
+                    me.status["channels"] = res
+                me.chan_push["error"] = ""
             except (StationOffline, RuntimeError) as e:
-                self._chan_push["error"] = str(e)
+                me.chan_push["error"] = str(e)
                 self.hub.log(f"hub: channel choices not applied on the station: {e}")
             finally:
                 with self._lock:
-                    self._chan_push["busy"] = False
-                    again, self._chan_push["again"] = self._chan_push["again"], False
+                    me.chan_push["busy"] = False
+                    again, me.chan_push["again"] = me.chan_push["again"], False
                 if again:
-                    self.channels_check(force=True)
+                    self._channels_check(me, True)
         threading.Thread(target=push, name="hub-channels", daemon=True).start()
 
     def stt_terms_check(self) -> None:

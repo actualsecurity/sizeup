@@ -41,8 +41,9 @@ def unmoved(hub, a, b):
 
 
 def moved(hub, a, b):
+    """To B, and confirmed there by the pair (#1656)."""
     row = hub.on(b, RIG)
-    assert hub.on(a, RIG) is None and row and hub.only(row["id"]) and status_of(hub.cad, RIG) == "RS"
+    assert hub.on(a, RIG) is None and row and not hub.only(row["id"]) and status_of(hub.cad, RIG) == "RS"
     assert hub.mine(b)["state"] == "on"
 
 
@@ -155,12 +156,12 @@ def test_the_second_answer_taken_back_before_it_moved_the_rig(tmp_path):
 
 
 def test_the_second_answer_taken_back_after_it_moved_the_rig(tmp_path):
-    """It comes off B as what the app put on does, and nothing puts it back on A."""
+    """The radio confirmed it on B (#1656): a changed answer takes nothing off, and nothing puts it back on A."""
     hub, a, b = picked_on(tmp_path)
     with_rig(hub, b)
     hub.answer(b, status="not_coming")
     hub.turn()
-    assert hub.on(a, RIG) is None and hub.on(b, RIG) is None
+    assert hub.on(a, RIG) is None and hub.on(b, RIG)
 
 
 def test_a_newer_answer_with_another_rig_never_confirms_the_first(tmp_path):

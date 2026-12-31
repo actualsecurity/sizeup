@@ -15,7 +15,7 @@ from sizeup.cloud.stations import FailLimit
 from tests import contracts as c
 
 ROOT = Path(__file__).resolve().parent.parent
-KINDS = ("sz1", "status", "sw1")
+KINDS = ("sz1", "status", "sw1", "tp1")
 TABLE = c.routes()
 ROWS = TABLE["routes"]
 REASONS = c.load("station-error")["properties"]["reason"]["x-known"]
