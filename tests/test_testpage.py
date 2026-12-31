@@ -2,6 +2,8 @@
 in, a quiet notice out. Invented words and streets."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from sizeup.cad.testnotice import NOTICE_S
@@ -15,10 +17,18 @@ REAL = "60 control to Port Chester, commercial alarm, 412 Sample Road."
 WRONG = "60 control to Port Chester, 412 Sample Road."          # better words: an address
 
 
+class Later:
+    """The phone's clock: now, plus what its ticks moved on."""
+    t = 0.0
+
+    def __call__(self) -> float:
+        return time.time() + self.t
+
+
 @pytest.fixture
 def hub(hubs, tmp_path):
-    h = hubs()
-    h.phone = Phone(tmp_path / "push", cad=h.app.cad, clock=h.app.cad.clock)
+    h = hubs("unused")                                  # the other engine hears nothing in any page
+    h.phone = Phone(tmp_path / "push", cad=h.app.cad, clock=Later())
     h.phone.phone()
     return h
 
@@ -102,8 +112,24 @@ def test_better_words_that_say_only_a_test_take_the_card_back(hub):
     assert len(hub.cards()) == 1 and notices(hub) == []
 
 
-def test_a_card_a_person_touched_stays(hub):
+def test_taking_back_a_card_that_alerted_tells_phones_as_a_dismissal_does_with_no_second_alert(hub):
     say(hub, WRONG)
+    [card] = hub.cards()
+    hub.phone.tick()
+    [first] = [p for _, p, _ in hub.phone.sns.sent]
+    assert first["aps"]["interruption-level"] == "critical"
+    hub.phone.sns.sent.clear()
+    reread(hub, TEST)
+    for _ in range(3):
+        hub.phone.tick(30)
+    [closing] = [p for _, p, _ in hub.phone.sns.sent]
+    assert closing["aps"]["alert"]["title"] == "Cancelled"
+    assert "sound" not in closing["aps"] and closing["aps"]["interruption-level"] != "critical", closing["aps"]
+    assert hub.app.cad.store.incident(card["id"])["status"] == "dismissed"
+
+
+def test_a_card_a_person_touched_stays(hub):
+    say(hub, REAL)                                      # (accepting takes a type)
     [card] = hub.cards()
     hub.app.cad.store.accept(card["id"])
     reread(hub, TEST)

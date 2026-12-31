@@ -179,7 +179,7 @@ class TestNotices:
                     or sources._touched_page(card["id"], ref):
                 return False
             depts = list(page.message_departments)
-            self.store.dismiss(card["id"], operator=_BY, reason="test page")
+            self.cad.dismiss(card["id"], {"operator": _BY, "reason": "test page"})   # as a person's: screens, phones
         monitor.close(inc.id)                          # nothing joins it from here
         self.note(page.id, page.start, depts, page.raw)
         return True

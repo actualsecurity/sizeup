@@ -13,6 +13,8 @@ TESTS = [
     "60 control to Port Chester Fire Department on a test, test only, 1812 hours",
     "Rye Brook test only",
     "60 control, poor jester, test, test only, 1409",       # two words lost, the test said twice
+    "60 control to Port Chester on the test. Test only. Portsch ester test. Test only. It's 1041.",
+    "They control port test on a test test only. 671-1458.",
 ]
 
 REAL = [
@@ -57,6 +59,13 @@ def test_a_test_page(text):
 @pytest.mark.parametrize("text", REAL)
 def test_a_real_page(text):
     assert not check(text)
+
+
+def test_a_location_of_test_words_and_numbers_is_no_address():
+    assert is_test("Port Chester test only", address="port test on a test 671-1458")
+    assert not is_test("Port Chester test only", address="671 port street")
+    assert not is_test("Port Chester test only", address="671 sample")
+    assert not is_test("Port Chester on a test, its Sample")         # "its" is filler only before a time
 
 
 @pytest.mark.parametrize("text, card", [

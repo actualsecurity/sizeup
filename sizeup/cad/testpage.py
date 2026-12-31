@@ -15,8 +15,9 @@ MAX_LEFTOVER = 3
 _SAYS_ONLY = re.compile(r"\b(?:test only|only test)\b")
 _ON_A_TEST = re.compile(r"\bon (?:a|the) test\b")
 # who is called, taken out before the words left are read ("four shots": Port Chester as heard on the air)
-_WHO = re.compile(r"\b(?:(?:port|por|fort|for) ?chester|porchester|four shots|rye ?brook)"
+_WHO = re.compile(r"\b(?:(?:port|por|fort|for) ?chester|porchester|(?:ports?ch|porch) ?ester|four shots|rye ?brook)"
                   r"(?: (?:fire|department|dept|fd|village))*\b|\bfire department\b")
+_ITS_TIME = re.compile(r"\bits (?=\d)")     # "it's 1041" (_words drops the apostrophe)
 _NUMBER = frozenset("zero oh o one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
                     "sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred "
                     "sixth 6th".split())
@@ -53,8 +54,9 @@ def _forbidden() -> set[str]:
 
 
 def _names_nothing(where: str) -> bool:
-    """A heard location that is only the test's own words ("a test", read as a place)."""
-    return all(w in _PLAIN or _number(w) for w in _words(_WHO.sub(" ", " ".join(_words(where)))))
+    """A heard location that is only the test's own words and numbers ("a test", "port test 671", read as a place): no
+    street. ("port": half of the department's name.)"""
+    return all(w in _PLAIN or w == "port" or _number(w) for w in _words(_WHO.sub(" ", " ".join(_words(where)))))
 
 
 def names_something(*, type_: str = "", address: str = "", place: str = "", cross: str = "", units=()) -> bool:
@@ -81,7 +83,7 @@ def is_test(text: str, *, type_: str = "", address: str = "", place: str = "", c
         return False
     if names_something(type_=type_, address=address, place=place, cross=cross, units=units):
         return False
-    rest = _WHO.sub(" | ", said).split()
+    rest = _WHO.sub(" | ", _ITS_TIME.sub("", said)).split()
     bad = _forbidden()
     left = 0
     for before, w in zip([""] + rest, rest):

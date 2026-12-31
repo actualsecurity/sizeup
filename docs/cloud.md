@@ -2209,7 +2209,8 @@ page is in Radio and search like any other. Both dispatch modes. Settings > Disp
   after a number. In doubt it is a real page.
 - **Read again** (`sizeup/cad/testnotice.py`): words read later that name a type, a rig, a street, a place or trouble
   make the card then (up to 4 hours after the page); another garble of the test stays the notice. A card made from words that now say only a test is dismissed and becomes the notice, unless a
-  person or a feed has touched it.
+  person or a feed has touched it. Dismissed as a person's dismissal is: the screens drop it and a phone that was
+  alerted gets the quiet "Cancelled" update, no second sound.
 - The pages taken for tests are kept in `cad.sqlite` (`test_pages`, 7 days), so a restart or takeover keeps them.
 
 ## Phone pre-alert (Tapout)
