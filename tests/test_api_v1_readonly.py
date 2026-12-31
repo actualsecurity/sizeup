@@ -93,7 +93,7 @@ def make_v1(cad):
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
     flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
              "around": True, "documents": True, "listen": True, "lookup": True,
-             "site_info": True, "profiles": True, "area": True}
+             "site_info": True, "profiles": True, "area": True, "map_outlines": True}
     cad.profiles = True
     return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
               limits=Limits(clock=_ticks()))
@@ -172,7 +172,7 @@ def all_gets(cad, tmp_path, monkeypatch):
              "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
              "/api/v1/site": "lat=41.0&lon=-73.66",
-             "/api/v1/layers": ""}
+             "/api/v1/layers": "", "/api/v1/map/outlines": "", "/api/v1/map/outlines/all": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
     cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"
@@ -200,6 +200,8 @@ def all_gets(cad, tmp_path, monkeypatch):
             out += [(r.path.replace("{id}", str(i)).replace("{page}", "1"), "") for i in (did, 999999)]
         elif r.path == "/api/v1/layers/{key}":            # (no data here: the read of one that is not there)
             out += [(r.path.replace("{key}", "999999"), "")]
+        elif r.path == "/api/v1/map/outlines/{z}/{x}/{y}":
+            out.append((r.path.replace("{z}", "15").replace("{x}", "999999").replace("{y}", "1"), ""))
         elif "{listen_id}" in r.path:
             out.append((r.path.replace("{listen_id}", "999999"), ""))
         elif r.path == "/api/v1/prealerts/{id}":

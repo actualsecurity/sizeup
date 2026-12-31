@@ -1,0 +1,18 @@
+z: 15
+x: 100
+"y": 200
+format: delta-1
+origin: [10.0, 20.0]
+scale: 1000000
+version: 0123456789abcdef
+date: "2026-01-02"
+credit: Westchester County GIS
+buildings:
+  - id: buildings/1001
+    p: [[100, 100, 200, 0, 0, 150, -200, 0], [150, 150, 0, 50, 50, 0]]
+    n: [["40", 180, 190], ["42"]]
+driveways:
+  - {id: 2a2b3c4d5e, p: [[320, 100, 40, 0, 0, 200, -40, 0]]}
+parking: []
+walls:
+  - {id: 3a2b3c4d5e, p: [100, 300, 400, 0]}

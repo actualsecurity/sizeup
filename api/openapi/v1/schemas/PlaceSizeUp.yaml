@@ -49,6 +49,14 @@ properties:
       $ref: ./PlaceNotice.yaml
   around:
     $ref: ./Around.yaml
+  outline_ids:
+    type: [array, "null"]
+    items: {type: string}
+    description: >
+      The building(s) the place is at, as ids of the map's outlines (GET /api/v1/map/outlines: `buildings/<id>`), from the same
+      match that lights them on the website; several for a campus or a range. Empty: not sure, so highlight nothing (never
+      a guess from a pin's place). Null: the hub does not know (no outlines data, or in `failed`). Absent: the hub does not
+      send outlines (the `map_outlines` feature is off). The rev covers it.
   documents:
     type: [array, "null"]
     description: >
