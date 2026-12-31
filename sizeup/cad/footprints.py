@@ -642,19 +642,54 @@ class Footprints:
 
     def sure_refs(self, inc: dict) -> list[str] | None:
         """The buildings a call (or a looked-up place) is at, as outline ids, for the app: what the website lights
-        (for_incident), less whatever rests on the pin's place alone when the address has no address point: that is a
-        guess. [] when not sure; None with no footprint layer."""
+        (for_incident), less whatever rests on the pin, which is a guess there. With no house number: _named_refs.
+        With one that has no address point: a building of ours listing it, only. [] when not sure; None with no
+        footprint layer."""
         if self._gis() is None:
             return None
+        loc = self.loc_of(inc)
+        if not loc.number:
+            return self._named_refs(loc)
         got = self.for_incident(inc)
         if got is None:
             return []
-        loc = self.loc_of(inc)
         refs = [self.outline_id(f["ref"], f["geometry"]) for f in got["footprints"] if f["ref"].startswith(f"{LAYER}/")]
-        if loc.number and not self._points(loc, house_numbers(loc.number)):
+        if not self._points(loc, house_numbers(loc.number)):
             ours = {f"{LAYER}/own-{r['id']}" for r in self.cad.own_buildings.at_address(loc.number, loc.street, loc.town)[0]}
             refs = [r for r in refs if r in ours]
         return list(dict.fromkeys(refs))
+
+    def _named_refs(self, loc: Loc) -> list[str]:
+        """A place with no house number: the buildings holding the department's own points for that name (and their
+        lot's), never the one under the pin; else the one building of ours that has the name. The pin only says which
+        of the places of that name is meant."""
+        from sizeup.cad.commonplaces import name_key
+        from sizeup.gis import geometry_bbox
+        want = name_key(loc.place) if loc.place else ""
+        fps = self._grid(LAYER)[1]
+        if not want or fps is None:
+            return []
+        own = self.cad.own_buildings
+        refs: list[str] = []
+        if self._place_polygon(loc) is None:                    # (a drawn place is lit as drawn: no outline's id)
+            fps = own.overlay(fps)
+            self._tl.parcels = self._grid(PARCELS)[1]           # (_campus)
+            pts, chosen = self._place_points(loc), {}
+            for lat, lon in pts:
+                for f in self._containing(fps, lat, lon):
+                    chosen.setdefault(f.ref, f)
+            if chosen:
+                self._campus(fps, pts, set(), chosen)
+            refs = [self.outline_id(f.ref, f.geometry) for f in list(chosen.values())[:MAX_FOOTPRINTS]]
+        if not refs:
+            named = []
+            for r in own.snap().records.values():
+                if r["state"] == "live" and r["geometry"] and r["name"] and name_key(r["name"]) == want:
+                    w, s, e, n = geometry_bbox(r["geometry"])
+                    if loc.pin is None or addrkey.meters(loc.pin[0], loc.pin[1], (s + n) / 2, (w + e) / 2) <= PLACE_NEAR_M:
+                        named.append(f"{LAYER}/own-{r['id']}")
+            refs = named if len(named) == 1 else []
+        return refs
 
     def numbers_by_footprint(self, box, pace=None) -> dict[str, dict]:
         """The same matching the other way round, for the app's outlines (sizeup/api/v1/outlines.py): for every address
