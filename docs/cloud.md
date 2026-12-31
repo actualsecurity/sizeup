@@ -843,6 +843,10 @@ queue):
   are cancelled, it goes on at once with the newest that passed. The run's log says what it waits for and until when.
   Replayed over the last 100 merges (2026-12-26 to 28), with 20 min: 35 restarts instead of 57. It is 30 since a group
   of seven merged within a minute, whose tests ended 21 min apart, restarted the hub twice (2026-12-29).
+* **Only the last of a group is tested.** On main, `test` waits 90 s before its tests begin (job `settle`). If main has a
+  newer commit by then, the run steps aside: it cancels itself, and the newer commit, which holds it, is tested. Once its
+  tests have begun, a run is never cancelled. A red run stands for every merge since the last green one: `git bisect` by
+  hand finds which. To test an older merge anyway: Re-run all jobs on its run.
 * **An urgent fix, now.** Actions → deploy → Run workflow, on main: it deploys main's tip, tested or not. Automatic runs
   ahead of it make way: a waiting one within about half a minute, the others as they start. One already building
   finishes first (about 7 min). If your run fails or you cancel it, start a new one: the runs that made way deployed
