@@ -541,6 +541,7 @@ function sRoute() {
   const open = !!m;
   show($("#settings"), open);
   show(document.querySelector(".cad-main"), !open);
+  S.checks = null;                        // Recent checks starts closed at every visit, and is read again when opened
   document.body.classList.toggle("in-settings", open);
   if (window.renderTabs) renderTabs();
   if (!open) {
@@ -2755,7 +2756,6 @@ function sUsers(panel) {
 }
 
 function sPeopleList(panel) {
-  S.checks = null;                                  // (another visit to a person's page starts closed)
   const ops = S.data.operators;
   const added = ops.filter(sFresh).length;
   const ol = el("ol", "s-rows users");
@@ -3255,7 +3255,6 @@ function sPersonActivityRender() {
 // opened, and asked for only then (each read is in the reader's activity). A hub without the route: no card.
 function sChecksCard(o) {
   if (!canDo("app") || !o.email || S.noChecks) return null;
-  if (S.checks && S.checks.id !== o.id) S.checks = null;
   const card = el("details", "card s-card s-fold s-recent"), sum = el("summary"), body = el("div");
   card.id = "s-recent";
   sum.title = "What their phone's automatic duty checks found, kept 7 days";

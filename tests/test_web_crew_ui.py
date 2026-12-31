@@ -232,3 +232,21 @@ def test_the_rig_location_switch_says_what_is_shown(on, browser):  # noqa: F811
     pg.wait_for_function("[...document.querySelectorAll('#s-users label')].some((l) => l.title.includes(\"chief's car\"))")
     assert "a rig where a phone that left with it is" in switch.get_attribute("title")
     done(pg)
+
+
+@pytest.mark.parametrize("away", ["#settings/app/dispatch", "#"])             # another section; out of Settings
+def test_recent_checks_are_closed_and_read_again_at_the_next_visit(on, browser, away):  # noqa: F811
+    me, asked = jordan(on), []
+    pg = open_page(browser, on, f"/cad#settings/app/users/{me}", PLATFORM, [])
+    checks_route(pg, asked)
+    pg.locator("#s-recent summary").click()
+    pg.locator("#s-recent tbody tr").first.wait_for()
+    for hop in (away, f"#settings/app/users/{me}"):
+        pg.evaluate("(h) => new Promise((done) => { addEventListener('hashchange', () => done(), {once: true}); "
+                    "location.hash = h; })", hop)
+    pg.locator("#s-recent summary").wait_for()
+    assert pg.locator("#s-recent").get_attribute("open") is None and len(asked) == 1
+    pg.locator("#s-recent summary").click()
+    pg.locator("#s-recent tbody tr").first.wait_for()
+    assert len(asked) == 2
+    done(pg)
