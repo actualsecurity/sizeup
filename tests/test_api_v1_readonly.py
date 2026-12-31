@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from sizeup import docfiles, docstore
 from sizeup.api.v1 import documents
+from sizeup.api.v1.basemap import MapFiles
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.responding import ResponderService
@@ -93,10 +95,13 @@ def make_v1(cad):
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
     flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True,
              "around": True, "documents": True, "listen": True, "lookup": True,
-             "site_info": True, "profiles": True, "area": True}
+             "site_info": True, "profiles": True, "area": True, "map_base": True}
     cad.profiles = True
-    return V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
-              limits=Limits(clock=_ticks()))
+    v1 = V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
+            limits=Limits(clock=_ticks()))
+    v1.map_files = MapFiles(SimpleNamespace(info=lambda: {        # a base map there is, described only
+        "version": "0" * 16, "date": "", "bytes": 1, "sha256": "0" * 64, "min_zoom": 0, "max_zoom": 14}))
+    return v1
 
 
 def _ticks():
@@ -172,7 +177,7 @@ def all_gets(cad, tmp_path, monkeypatch):
              "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
              "/api/v1/site": "lat=41.0&lon=-73.66",
-             "/api/v1/layers": ""}
+             "/api/v1/layers": "", "/api/v1/map/base": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
     cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"
@@ -198,6 +203,8 @@ def all_gets(cad, tmp_path, monkeypatch):
             out += [(r.path.replace("{key}", k), "") for k in ("fm:FG1", "999999")]
         elif r.path.startswith("/api/v1/documents/"):
             out += [(r.path.replace("{id}", str(i)).replace("{page}", "1"), "") for i in (did, 999999)]
+        elif r.path == "/api/v1/map/base/{version}":   # (no file here)
+            out += [(r.path.replace("{version}", "999999"), "")]
         elif r.path == "/api/v1/layers/{key}":            # (no data here: the read of one that is not there)
             out += [(r.path.replace("{key}", "999999"), "")]
         elif "{listen_id}" in r.path:

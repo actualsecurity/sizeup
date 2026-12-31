@@ -526,6 +526,15 @@ def roadgraph_source(rg) -> Source:
                   blocked=rg.blocked, note="OSM roads · the rigs' paths and estimates by road")
 
 
+def base_map_source(bm) -> Source:
+    """The app's own base map file (sizeup/basemap.py, #1709): cut from OpenFreeMap's weekly planet for one box,
+    monthly in the quiet hours; at once when there is none, or the box or format changed."""
+    from sizeup import basemap as b
+    return Source("base_map", "Base map (the app's)", "Map layers", b.SOURCE, b.LINK, b.CREDIT, bm.row,
+                  refresh=bm.refresh, every="monthly", hold=_hold(bm.status), quiet=True, min_gap_s=HEAVY_GAP_S,
+                  note="The app's own map, kept on the phone")
+
+
 def trains_sources(trains) -> list[Source]:
     """Metro-North (sizeup/trains.py): the static GTFS (stations, line; the MTA updates it about weekly) daily in the
     quiet hours, on the registry's schedule; the realtime positions on the provider's own while someone looks."""
@@ -766,6 +775,7 @@ def build(app, log: Callable[[str], None] = print, choices: Callable[[], dict] |
         lambda: roads_sources(app.roads),
         lambda: [roadwork_source(app.roadwork)] if getattr(app, "roadwork", None) is not None else [],
         lambda: [roadgraph_source(app.roadgraph)] if getattr(app, "roadgraph", None) is not None else [],
+        lambda: [base_map_source(app.base_map)] if getattr(getattr(app, "base_map", None), "enabled", False) else [],
         lambda: trains_sources(app.trains),
         lambda: weather_sources(app.weather),
         lambda: aircraft_sources(app.aircraft),

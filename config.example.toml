@@ -316,6 +316,10 @@ critical_alerts = false
 # features = []
 # max_requests = 8
 # max_streams = 128
+# map_box: the area of the app's own base map (feature "map_base", which needs "auth"; docs/mobile-api.md section 5.7):
+# [west, south, east, north] in degrees, at most about half a degree a side. PRIVATE: it says where you are, so on the
+# hub it is SIZEUP_MAP_BOX ("west,south,east,north") from an SSM secret, not this file.
+# map_box = []
 # The app's sign-in (#558, docs/mobile-api.md section 3.3): needs `enabled = true`, `features = ["auth"]` and a token key,
 # which is NOT in this file: SIZEUP_MOBILE_TOKEN_KEYS (`kid:secret`, a second entry during a rotation) from an SSM secret,
 # set by a person. Unset, the sign-in stays off. Needs Cloudflare Access ([cloud] access_team, access_aud). Bounds

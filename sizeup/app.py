@@ -1172,6 +1172,10 @@ class App:
             self.recorder.on_line = self.live.feed_line
         # Settings > Data sources (sizeup/datasources.py, #186): every pull above with its status, Refresh now and,
         # for the slow ones, the schedule the registry keeps (the admins' choices in the CAD settings).
+        # The app's own base map file (sizeup/basemap.py, #1709): made monthly by the registry below, served by /api/v1
+        from sizeup.basemap import BaseMap
+        self.base_map = BaseMap.from_config(cfg, may_write=self.fence.ok if self.fence is not None else None)
+        self.cad.base_map = self.base_map
         from sizeup import datasources
         self.datasources = datasources.build(self, log=log, choices=lambda: self.cad.settings.section(datasources.SECTION))
         self.cad.datasources = self.datasources

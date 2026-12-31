@@ -1,0 +1,82 @@
+get:
+  operationId: getBaseMapFile
+  summary: The base map file
+  description: >
+    A PMTiles version 3 file: gzipped Mapbox vector tiles in the OpenMapTiles schema, zoom 0 to 14 (draw higher zooms
+    from 14), without the `building` and `poi` layers. A version's bytes never change. A download that broke is taken
+    up with Range and If-Range.
+  parameters:
+    - name: version
+      in: path
+      required: true
+      description: "`version` of GET /api/v1/map/base."
+      schema: {type: string, pattern: "^[0-9a-f]{16}$"}
+    - name: Range
+      in: header
+      required: false
+      description: "One byte range, to resume a download."
+      schema: {type: string}
+    - name: If-Range
+      in: header
+      required: false
+      description: "The ETag the first part came with."
+      schema: {type: string}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The file, with Content-Length.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Accept-Ranges:
+          schema: {type: string, const: bytes}
+        Cache-Control:
+          schema: {type: string, const: "private, max-age=31536000, immutable"}
+      content:
+        application/vnd.pmtiles:
+          schema: {type: string, contentMediaType: application/vnd.pmtiles}
+    "206":
+      description: The bytes asked for, with Content-Range.
+      content:
+        application/vnd.pmtiles:
+          schema: {type: string, contentMediaType: application/vnd.pmtiles}
+    "304":
+      description: Not modified. No body.
+    "416":
+      description: The range is past the end. No body; Content-Range says the size.
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "not_found: not the version the hub has now. Ask GET /api/v1/map/base again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "updating, busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
