@@ -2249,7 +2249,9 @@ class WebServer:
     def _end_long_polls(self) -> None:
         """The station's and the GPU workers' long polls return now: each is a request in flight."""
         jobs = getattr(self.station, "jobs", None)
-        if jobs is not None and hasattr(jobs, "close"):
+        if (end := getattr(self.station, "end_station_polls", None)) is not None:
+            end()
+        elif jobs is not None and hasattr(jobs, "close"):
             jobs.close()
         self._end_worker_polls()
 

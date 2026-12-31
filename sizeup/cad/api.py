@@ -46,6 +46,8 @@ GET  /api/cad/places?q=287 eb mm 10&near=lat,lon&iid=&limit=
 GET  /api/cad/places/map                  the maps' Common places layer: the department's located place names as
                                           GeoJSON, one point per spot (a site at its primary, all its addresses);
                                           ETag (304), the state's places_rev moves with them; read only: viewers too
+GET  /api/cad/area/checks?person=<id>     only with `area` on: that person's phone's automatic duty checks (#1680), newest
+                                          first; admins only (ADMIN_READS), in their activity
 GET  /api/cad/responders[?call=<id>]      only on a hub with responder status on (else 404; whoami says "responders"):
                                           {duty: [{name, callsign, place, since, until}], area: [{name, callsign}],
                                           calls: {<id>: {counts, items: [{name, callsign, status, to, eta_at, at,
@@ -227,6 +229,8 @@ POST /api/cad/incident/<id>/auto-undo     {step, operator?}  an automatic step (
                                           auto.steps) taken back: the unit (or the close) is then a person's
 POST /api/cad/incident/<id>/ma-return     {step, release, operator?}  "Mutual aid returned: release R40?" (auto.release_pending)
                                           taken (those units back in service) or dismissed, once
+POST /api/cad/incident/<id>/radio-responding {step, responding, operator?}  "E61 talked with 60 Control: responding?"
+                                          (auto.responding_asks, sizeup/cad/talking.py) answered, once
 POST /api/cad/incident/<id>/keep          {traffic_id, undo?, operator?}  an automatic radio-log link (mention / fireground,
                                           #311) confirmed: its audio and row are kept like any on the event
 POST /api/cad/incident/<id>/channel       {talkgroup, remove?, operator?}  the county talkgroup the event is worked on
@@ -321,6 +325,7 @@ GET  /api/cad/alarms                      the emergency alarms (sizeup/cad/alarm
                                           recent, drill, all: {open, notices} (every unacknowledged one), settings: {keywords, channels, other, drill, defaults, edited, push}, history}
 POST /api/cad/alarm/<id>/ack              {operator?}  an emergency alarm (or notice) seen: who and when, in the linked
                                           event's chronology too; dispatchers and admins (viewers see it, can't)
+POST /api/cad/possible-mayday/<id>/dismiss   a "possible mayday, not confirmed" line put away (state alarms.possible)
 POST /api/cad/alarm/<id>/clear            {operator?}  all clear (resolved, not just seen): its button's window ends
                                           (the talkgroup and radio no longer kept with Record off); acknowledges it
                                           too; in the chronology; dispatchers and admins
@@ -365,6 +370,10 @@ POST /api/cad/stations                    {action: add {id, name?} | rename {id,
                                           delete {id} (a revoked one)}: a signed-in admin only. add / rotate answer
                                           {token, status_token} (no-store), the one time they are shown. In the
                                           Settings audit (System) and the person's activity: the action and id, no token
+GET  /api/cad/tapout                      Settings > Platform > Stations > Tapout (sizeup/cloud/tapout.py): the ring
+                                          detector's keys (never a hash) and its state. The hub's only; a signed-in admin
+POST /api/cad/tapout                      {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
+                                          delete {id}}: a signed-in admin only. add / rotate answer {token}
 GET  /api/cad/stt-workers                 Settings > Station > STT workers (sizeup/cloud/sttworkers.py, #639): each GPU worker
                                           (id, name, created, rotated, revoked, last used, its live state, its
                                           settings from the hub: config {rev, values} and config_view) and the pool's
@@ -551,7 +560,7 @@ from sizeup.intel.notes import Forbidden as NoteForbidden
 
 JSON = "application/json"
 MAX_BODY = 65536
-INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?")
+INCIDENT = re.compile(r"/api/cad/incident/(\d{1,9})(?:/(accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|radio-responding|merge|separate))?")
 INCIDENT_CHANNEL = re.compile(r"/api/cad/incident/(\d{1,9})/channel")          # its operating channel (opchannel.py)
 SUGGEST = re.compile(r"/api/cad/incident/(\d{1,9})/units")
 HERE = re.compile(r"/api/cad/incident/(\d{1,9})/here")                          # History here (#403)
@@ -587,6 +596,7 @@ INCIDENT_INTEL = re.compile(r"/api/cad/incident/(\d{1,9})/intel")               
 ALARM_ACK = re.compile(r"/api/cad/alarm/(\d{1,9})/ack")
 NOTICE_ACK = re.compile(r"/api/cad/notice/(\d{1,9})/acknowledge")        # a notice seen: one's own (#1349)
 ALARM_CLEAR = re.compile(r"/api/cad/alarm/(\d{1,9})/clear")
+POSSIBLE_DISMISS = re.compile(r"/api/cad/possible-mayday/(\d{1,9})/dismiss")   # its line put away (#1664)
 REMINDER_ACK = re.compile(r"/api/cad/reminders/ack")                             # a reminder OK'd (reminders.py)
 DISPATCH_MODE = re.compile(r"/api/cad/dispatch-mode")
 DATASOURCE = re.compile(r"/api/cad/datasources/([A-Za-z0-9_.:%-]{1,200})/refresh")
@@ -616,10 +626,12 @@ ADMIN_READS = {
     "/api/cad/adapter-password": "the station adapter's password is for admins (Settings > Platform > Stations > Adapter)",   # server.py
     "/api/cad/stations": "stations and their tokens are for admins (Settings > Platform > Stations)",
     "/api/cad/stt-workers": "speech-to-text workers and their tokens are for admins (Settings > Platform > Speech-to-text > Workers)",
+    "/api/cad/tapout": "Tapout's key is for admins (Settings > Platform > Stations > Tapout)",
     "/api/cad/metrics": "the station's signal metrics are for admins (Settings > Platform > Stations > Signal)",
     "/api/cad/intel": "the radio pre-alert rules are in Settings > Platform > Alerts > Intel",   # #411: rule phrases
     "/api/cad/intel/export.csv": "the intel export is for admins",           # notes, names, transcripts at once
     "/api/cad/intel/export.jsonl": "the intel export is for admins",
+    "/api/cad/area/checks": "a phone's automatic duty checks are for admins (Settings > Users)",     # #1680
 }
 
 # Who may POST what (enforced only with a verified sign-in, see above): "read" = anyone signed in (a POST that changes
@@ -631,7 +643,7 @@ ADMIN_READS = {
 # route inventory fails on a POST path with no entry).
 WRITES = (
     (re.compile(r"/api/cad/incident(?:/\d{1,9}(?:/(?:accept|dismiss|close|reopen|note|recommend|preview|dispatch|upgrade"
-                r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
+                r"|attach|link|unlink|keep|return|feed-use|auto-undo|ma-return|radio-responding|merge|separate))?)?"), "dispatch"),      # events, notes, dispatches, radio links
     (INCIDENT_CHANNEL, "dispatch"),                                         # an event's operating channel (opchannel.py)
     (NOTIF_KIND, "dispatch"),                                               # a notification's sub-type (notif.py)
     (STILL_OFF, "dispatch"),                                                # "Still offline?" (notices.py)
@@ -653,6 +665,7 @@ WRITES = (
     (NOTICE_ACK, "active"),                                                 # a notice seen, one's own: anyone signed in
     (ALARM_ACK, "dispatch"),                                                # an emergency alarm seen (#128)
     (ALARM_CLEAR, "dispatch"),                                              # ... and resolved: its window closed
+    (POSSIBLE_DISMISS, "dispatch"),                                         # a "possible mayday" line put away
     (REMINDER_ACK, "dispatch"),                                             # a reminder OK'd: quiet for everyone
     (re.compile(r"/api/cad/radio-id"), "dispatch"),                          # who a new FG1 radio is (#163)
     (BUILDINGS, "app"),                                                     # the department's own buildings (#1181)
@@ -677,6 +690,7 @@ WRITES = (
     (re.compile(r"/api/cad/adapter-password"), "platform"),                 # the station adapter's password (server.py)
     (re.compile(r"/api/cad/stations"), "platform"),                         # stations' tokens (sizeup/cloud/stations.py)
     (re.compile(r"/api/cad/stt-workers"), "platform"),                      # GPU workers' tokens (sizeup/cloud/sttworkers.py)
+    (re.compile(r"/api/cad/tapout"), "platform"),                           # the ring detector's key (sizeup/cloud/tapout.py)
     (re.compile(r"/api/cad/health/dismiss"), "platform"),                   # Health's Dismiss: station health is the platform's
     (re.compile(r"/api/cad/profile"), "active"),                            # one's own company (#1273): the sign-in's row only
     (re.compile(r"/api/cad/devices"), "active"),                            # revoke a device: own, or an app admin's (#558)
@@ -795,6 +809,8 @@ def _on_incident(m, b, o, c):
     if act == "ma-return":
         return (f"Released mutual aid units on {ev}: {', '.join(o.get('released') or [])}" if o.get("released")
                 else f"Dismissed the mutual aid release on {ev}"), n
+    if act == "radio-responding":
+        return f"{'Set' if b.get('responding') else 'Dismissed'} {o.get('unit', '')} {o.get('what') or 'responding'} on {ev}", n
     if act == "auto-undo":
         return f"Undid an automatic step on {ev}", n
     if act == "return":
@@ -997,6 +1013,7 @@ DOES = (
     (NOTICE_ACK, lambda m, b, o, c: (f"Acknowledged notice {_number(c, m.group(1))}", _number(c, m.group(1)))),
     (ALARM_ACK, lambda m, b, o, c: (f"Acknowledged the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
                                     f"on {o.get('channel', '')}".rstrip(), o.get("incident_number") or "")),
+    (POSSIBLE_DISMISS, lambda m, b, o, c: ("Dismissed a possible mayday, not confirmed", "")),
     (REMINDER_ACK, lambda m, b, o, c: None if o.get("already") else (f"Reminder OK: {_clip(o.get('text'), 60)}",
                                                                       o.get("incident_number") or "")),
     (ALARM_CLEAR, lambda m, b, o, c: (f"All clear on the emergency alarm: {_clip(o.get('who'), 30)} {o.get('what', '')} "
@@ -1056,6 +1073,8 @@ DOES = (
     (re.compile(r"/api/cad/stt-workers"), lambda m, b, o, c: (
         f"STT workers: {_clip(str(b.get('action') or ''), 20)}"
         + (f" {_clip(b.get('id'), 40)}" if b.get("id") else ""), "")),
+    (re.compile(r"/api/cad/tapout"), lambda m, b, o, c: (
+        f"Tapout: {_clip(str(b.get('action') or ''), 20)}" + (f" {_clip(b.get('id'), 40)}" if b.get("id") else ""), "")),
     (re.compile(r"/api/talkgroup"), lambda m, b, o, c: (f"Talkgroup {_clip(b.get('source') or b.get('tg'), 40)}: {_toggles(b) or 'no change'}", "")),
     (re.compile(r"/api/talkgroup-group"), lambda m, b, o, c: (f"Talkgroups {_clip(b.get('group'), 40)}: {_toggles(b) or 'no change'}", "")),
     (re.compile(r"/api/mode"), lambda m, b, o, c: (f"Radio mode: {_clip(b.get('mode'), 30)}" + (f" ({_clip(b['sdr'], 30)})" if b.get("sdr") else ""), "")),
@@ -1517,6 +1536,19 @@ class CadApi:
         body = json.dumps(out, separators=(",", ":"), sort_keys=True).encode()
         return 200, body, JSON, {"ETag": f'"{hashlib.sha256(body).hexdigest()[:16]}"', "Cache-Control": "private, no-cache"}
 
+    def _area_checks(self, service, query: str, who) -> tuple:
+        """GET /api/cad/area/checks?person=<id>: that person's phone's automatic duty checks, newest first (ADMIN_READS
+        has checked who asks); in the reader's activity."""
+        person = (parse_qs(query).get("person") or [""])[0]
+        if not re.fullmatch(r"\d{1,12}", person, re.ASCII):
+            return _json(400, {"error": "person: an id"})
+        checks = service.checks.of(person)
+        if who is not None and who.email:
+            self.cad.activity.record(who.email, "search", "GET /api/cad/area/checks",
+                                     f"Automatic duty checks of person {person}: {len(checks)}")
+        body = json.dumps({"person": person, "checks": checks}, separators=(",", ":")).encode()
+        return 200, body, JSON, {"Cache-Control": "no-store"}
+
     def _notify(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/notify: Settings > Platform > Alerts > Pushes, admins only (ADMIN_READS: a topic's name is its
         only secret)."""
@@ -1669,6 +1701,17 @@ class CadApi:
                 s["pool_whisper"] = bool(on.get(s["id"], False))
         return _json(200, out)
 
+    def _tapout(self, who) -> tuple[int, bytes, str]:
+        """GET /api/cad/tapout: Settings > Platform > Stations > Tapout (sizeup/cloud/tapout.py): its keys (never a hash)
+        and what the device last said. The hub's only, and only for an admin with a verified sign-in."""
+        reg = getattr(self.cad, "tapout", None)
+        if reg is None:
+            return _json(404, {"error": "Tapout posts to the hub"})
+        if (why := self._signed_admin(who)) is not None:
+            return _json(403, {"error": why})
+        pa = getattr(self.cad, "prealert", None)
+        return _json(200, dict(reg.panel(), device=pa.device_view() if pa is not None else None))
+
     def _stt_workers(self, who) -> tuple[int, bytes, str]:
         """GET /api/cad/stt-workers: Settings > Station > STT workers (sizeup/cloud/sttworkers.py, #639). The hub's only,
         and only for an admin with a verified sign-in. Never a hash."""
@@ -1721,6 +1764,8 @@ class CadApi:
                 return self._stations(who)
             if path == "/api/cad/stt-workers":
                 return self._stt_workers(who)
+            if path == "/api/cad/tapout":
+                return self._tapout(who)
             if path == "/api/cad/devices" and getattr(self.cad, "devices", None) is not None:
                 return self._devices(who)
             if path == "/api/cad/metrics":
@@ -1731,6 +1776,8 @@ class CadApi:
                 return self._notify(who)
             if path == "/api/cad/responders" and getattr(getattr(self.cad, "responders", None), "consoled", False):
                 return self._responders(self.cad.responders, query, who)
+            if path == "/api/cad/area/checks" and getattr(getattr(self.cad, "responders", None), "shows_area", bool)():
+                return self._area_checks(self.cad.responders, query, who)
             if path == "/api/cad/rigs/people" and getattr(self.cad, "follow", None) is not None:
                 return self._rig_people(self.cad.follow, who)
             if path == "/api/cad/whoami":
@@ -1905,7 +1952,7 @@ class CadApi:
         # intel note (_email, notes.py), the app's site adds (_author, _key, _ctx, #1327)
         for k in [k for k in body if k.startswith("_")]:
             del body[k]
-        if path in ("/api/cad/stations", "/api/cad/stt-workers") and not signed:
+        if path in ("/api/cad/stations", "/api/cad/stt-workers", "/api/cad/tapout") and not signed:
             return _json(403, {"error": "Platform admins only: sign in"})     # a station's keys: never without a verified admin
         try:
             if signed:                             # signed in: that's the operator, not what the page typed
@@ -2042,6 +2089,13 @@ class CadApi:
                                          on_revoke=pool)
             except WorkerError as e:
                 raise CadError(str(e)) from None
+        if path == "/api/cad/tapout" and getattr(c, "tapout", None) is not None:
+            from sizeup.cloud.tapout import TapoutError
+            op = str(body.get("operator") or "")
+            try:     # in the Settings audit (System): what was done to which key, never a token
+                return c.tapout.act(body, op, lambda k, old, new: c.settings.note(op, "system", k, old, new))
+            except TapoutError as e:
+                raise CadError(str(e)) from None
         if path == "/api/cad/incident":
             return c.create(body)
         if m := INCIDENT_CHANNEL.fullmatch(path):
@@ -2058,6 +2112,7 @@ class CadApi:
                   "recommend": c.recommend, "preview": c.preview, "dispatch": c.dispatch, "upgrade": c.upgrade,
                   "attach": c.attach, "link": c.link_traffic, "unlink": c.unlink_traffic, "keep": c.keep_traffic,
                   "return": c.return_unit, "feed-use": c.feed_use, "auto-undo": c.auto_undo, "ma-return": c.ma_return,
+                  "radio-responding": c.radio_responding,
                   "merge": c.merge,
                   "separate": lambda i, b: c.sources.separate_page(i, str(b.get("operator") or "")[:320])}[action]
             return fn(iid, body)
@@ -2095,6 +2150,8 @@ class CadApi:
             return (ia.dismiss if m.group(2) == "dismiss" else ia.feedback)(int(m.group(1)), body)
         if m := ALARM_ACK.fullmatch(path):
             return c.alarm_ack(int(m.group(1)), body)
+        if m := POSSIBLE_DISMISS.fullmatch(path):
+            return c.possible_dismiss(int(m.group(1)), body)
         if m := ALARM_CLEAR.fullmatch(path):
             return c.alarm_clear(int(m.group(1)), body)
         if REMINDER_ACK.fullmatch(path):

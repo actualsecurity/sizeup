@@ -113,6 +113,9 @@ SCHEMA = (
     "PRIMARY KEY (person, device))",
     "CREATE TABLE IF NOT EXISTS responder_follow_no (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
     "PRIMARY KEY (person, unit, incident))",
+    # a tied phone's "Not in the rig", for `crew` alone (#1678): follow.py reads its own table, not this one
+    "CREATE TABLE IF NOT EXISTS responder_tie_out (person TEXT NOT NULL, unit TEXT NOT NULL, incident INTEGER NOT NULL, "
+    "PRIMARY KEY (person, unit, incident))",
     # "Responding with the rig" whose phone's first place was near, waiting for the rig's radio (#1656)
     "CREATE TABLE IF NOT EXISTS responder_follow_pair (person TEXT NOT NULL, device TEXT NOT NULL, unit TEXT NOT NULL, "
     "tap REAL NOT NULL, done INTEGER NOT NULL DEFAULT 0, apart INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (person, device))",
@@ -484,8 +487,8 @@ class CadRigs:
         """asked(), and for somebody with a driver list their company's rigs, first in what they are offered (None: no
         list). Asked: an officer (any rank on their profile, #1273) or a driver (a driving qualification), or both; with
         `driver_lists`, also whoever has a list of the rigs they drive (#1393), who is offered those and the unit they
-        are tied to. Only a list narrows the choice (#1475): what a qualification's kinds stand for decides what counts
-        as driving (manning.py), never what is offered. No permission role, of the website or the app, is looked at. A CAD from before
+        are tied to. Only a list narrows the choice (#1475); who drives a rig is another question
+        (driverlists.drives()). No permission role, of the website or the app, is looked at. A CAD from before
         profiles has no such columns: nobody is. Profiles off: no title counts (what is stored stays, and counts again
         when they are on). One read, whatever is on."""
         lists, titles = getattr(self.cad, "driver_lists", False), self.cad.profiles
@@ -508,6 +511,17 @@ class CadRigs:
             return False, None, None
         drivers = {q["id"] for q in self.cad.settings.profile_lists()["quals"] if q["driver"] is True}
         return bool(r["rank"]) or bool(drivers & set((r["quals"] or "").split(","))), None, None
+
+    def drivers(self, people: list[str]) -> dict[str, frozenset] | None:
+        """person -> the units they drive (#1678): their driver list, and a chief's own car. None without
+        `driver_lists`: nobody can be told from crew by it."""
+        if not getattr(self.cad, "driver_lists", False):
+            return None
+        rows = self.store.q(
+            "SELECT o.id, o.rigs, u.name AS car FROM operators o LEFT JOIN units u ON u.name = o.rig_unit AND "
+            f"u.kind = 'chief' WHERE o.id IN ({','.join('?' * len(people))})", tuple(people))
+        return {str(r["id"]): driverlists.drives(driverlists.codes(r["rigs"])) | ({r["car"]} if r["car"] else set())
+                for r in rows}
 
     def ours(self) -> list[dict]:
         """The department's apparatus, in the board's order: no chief's car, placeholder or other agency's unit."""
@@ -973,8 +987,16 @@ class Responders:
                                   lambda: self._withdrawn(db, person, scope.since, scope.cuts))
             cur = current()
         self._changed()
-        return {"result": result, "current": self._response(who, cur, call.closed_at or now, auto_answers),
-                "last_seq": self._last_seq(person, device)}
+        shown = self._with_crew(iid, person, self._response(who, cur, call.closed_at or now, auto_answers))
+        return {"result": result, "current": shown, "last_seq": self._last_seq(person, device)}
+
+    def _with_crew(self, iid: int, person: str, shown: dict | None) -> dict | None:
+        """A PUT's `current`, with `crew` as the list says it."""
+        if shown is None or not shown.get("rig"):
+            return shown
+        items = self._answers(iid, self.people.active())[1]
+        crew = any(x["person"]["id"] == person and x.get("crew") for x in items)
+        return {**shown, "crew": True} if crew else shown
 
     def _withdraw(self, person: str, device: str, iid: int, seq: int, age: float) -> dict:
         """Takes back the person's automatic answers to a call, the one still on its way too. Never over an answer by
@@ -1014,7 +1036,8 @@ class Responders:
                                    (person, t, scope.cuts.get(t, math.inf)))
                 cur = current()
         self._changed()
-        return {"result": result, "current": self._response(who, cur, call.closed_at or now, True),
+        shown = self._with_crew(iid, person, self._response(who, cur, call.closed_at or now, True))
+        return {"result": result, "current": shown,
                 "last_seq": self._last_seq(person, device)}
 
     # -- answers the hub writes: the person was in a rig that went to another call (#1401) --------------------------
@@ -1126,11 +1149,87 @@ class Responders:
                 rows = {p: self._current(self.mdb.db, p, scope.since, call.closed_at, scope.cuts, scope.stood)
                         for p in ids if p in people}
             items = [x for p, row in rows.items() if (x := self._response(people[p], row, at))]
+        self._crew(scope, items)
         items.sort(key=lambda x: (x["updated_at"], x["person"]["id"]))
         counts = {"to_station": 0, "to_scene": 0, "arrived": 0, "not_coming": 0}
         for x in items:
             counts[f"to_{x['to']}" if x["status"] == "responding" else x["status"]] += 1
         return call, items, counts
+
+    def _rig_since(self, scope: Scope, held: dict[str, str]) -> dict[str, float]:
+        """person -> when they first named the rig they have now (held: person -> rig id), on any card of the call,
+        with no other answer of theirs in between. Read off the stored answers, so that one the hub wrote (taken along,
+        arrived) and cards merged since keep their turn."""
+        marks, who = ",".join("?" * len(scope.since)), ",".join("?" * len(held))
+        since, over = {}, set()
+        for person, thing, acted, received, body in self._rows(
+                f"SELECT person, thing, acted_at, received_at, body FROM responder_changes WHERE applied = 1 AND thing "
+                f"IN ({marks}) AND person IN ({who}) ORDER BY acted_at DESC, id DESC", (*scope.since, *held)):
+            if person in over or received < scope.since[thing] or acted > scope.cuts.get(thing, math.inf):
+                continue
+            if str((json.loads(body).get("rig") or {}).get("id")) == held[person]:
+                since[person] = acted
+            elif person in since:
+                over.add(person)
+        return since
+
+    def _crew(self, scope: Scope, items: list[dict]) -> None:
+        """`crew` (#1678): this answer isn't the rig's driver as far as is known. With `driver_lists`: the rig isn't on
+        their driver list, or another driver of it had it on this call before them. Without lists: anybody who had it
+        first. One who said "Not in the rig" for this call has it no more, and is crew too, so that "an answer with
+        this rig and no `crew`" is always its driver."""
+        held: dict[str, list] = {}
+        for x in items:
+            if x.get("rig"):
+                held.setdefault(x["rig"]["id"], []).append(x)
+        if not held:
+            return
+        lists = None if self.rigs is None else self.rigs.drivers([x["person"]["id"] for v in held.values() for x in v])
+        cards = [int(t[5:]) for t in scope.since]
+        marks = ",".join("?" * len(cards))
+        out = set(self._rows(f"SELECT person, unit FROM responder_follow_no WHERE incident IN ({marks})", cards))
+        out |= self._tie_out(cards)
+        since = self._rig_since(scope, {x["person"]["id"]: i for i, v in held.items() for x in v})
+        for rig_id, those in held.items():
+            for x in those:
+                if (x["person"]["id"], rig_id) in out:
+                    x["crew"] = True
+            those = [x for x in those if (x["person"]["id"], rig_id) not in out]
+            those.sort(key=lambda x: (since.get(x["person"]["id"], math.inf), x["person"]["id"]))
+            driving = [x for x in those if lists is None or x["rig"]["name"] in lists.get(x["person"]["id"], ())]
+            for x in those:
+                if not driving or x is not driving[0]:
+                    x["crew"] = True
+
+    def _tie_out(self, cards: list[int]) -> set[tuple[str, str]]:
+        """(person, rig id) a tied phone said "Not in the rig" for on these cards, while the tie still says so (choosing
+        that phone again takes it back: rigs.choose_phone)."""
+        marks = ",".join("?" * len(cards))
+        said = self._rows(f"SELECT person, unit FROM responder_tie_out WHERE incident IN ({marks})", cards)
+        if not said or self.rigs is None:
+            return set()
+        still = {str(r["id"]) for r in self.rigs.store.q("SELECT id FROM operators WHERE rig_out != ''")}
+        return {(person, unit) for person, unit in said if person in still}
+
+    def tie_not_in(self, person: str, unit: str) -> None:
+        """A tied phone's "Not in the rig" (PUT /api/v1/me/rig/phone): no answer of theirs naming that rig on an open
+        call is its driver's."""
+        rig = next((str(u["id"]) for u in self.rigs.ours() if u["name"] == unit), None) if self.rigs else None
+        if rig is None:
+            return
+        rows = self._rows("SELECT DISTINCT thing FROM responder_changes WHERE person = ? AND applied = 1 AND thing >= "
+                          "'call:' AND thing < 'call;' AND json_extract(body, '$.rig.id') = ?", (person, rig))
+        with self.calls.once():
+            cards = [int(t[5:]) for (t,) in rows if (call := self.calls.state(int(t[5:]))) and call.open]
+        if cards:
+            with self._tx() as db:
+                db.executemany("INSERT OR IGNORE INTO responder_tie_out (person, unit, incident) VALUES (?, ?, ?)",
+                               [(person, rig, iid) for iid in cards])
+
+    def moved(self) -> None:
+        """Something shown with the answers changed and no answer row did (`crew`: "Not in the rig"): version() moves."""
+        self._moves += 1
+        self._changed()
 
     # -- acknowledging a notice (#1349): a thing of its own ("ack:<id>"), never among the answers ----------------
 

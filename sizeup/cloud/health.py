@@ -77,6 +77,8 @@ notice when it clears:
                   MIN_LITESTREAM, SIZEUP_LITESTREAM_WARNING): an image with the old pin
     replication_checks  the hub runs with SIZEUP_HANDOFF_SKIP_REPLICATION_CHECKS=1 (docs/cloud.md: an       warning
                   operator's override for a false positive, to be removed)
+    tapout:<what> the ring detector posting to the hub (sizeup/prealert.py health_alert): detector (stuck or   critical
+                  not armed) and ntfy (the crew page refused) are critical; page:<ring> (a ring not paged), silent and fault are warnings
 
 While the station is silent (or before it first reports) the other conditions keep the state they had:
 nothing starts or clears on old data.
@@ -264,7 +266,7 @@ REPLICA_STALE = 3.0         # the Replicas row says "stale" when the last check 
 
 def hub_own(key: str) -> bool:
     """Decided on the hub's own data (the replicas too: "replica:cad"), the station silent or not."""
-    return key in HUB_OWN or str(key).startswith("replica:")
+    return key in HUB_OWN or str(key).startswith(("replica:", "tapout:"))
 MUTE_SECTION = "alert_mutes"    # the CAD settings section of the mutes (sizeup/cad/settings.py _mutes_op)
 # The alert kinds an admin may mute (#340): the part of an alert's key before ":" (aws_budget80 is aws_budget's).
 MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "stt_backlog": "Speech-to-text behind",
@@ -280,8 +282,9 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "transcribe": "Amazon Transcribe failing", "aws_budget": "Amazon Transcribe monthly limit",
               "hub_errors": "Hub errors", "litestream": "Litestream too old",
               "replication_checks": "Takeover checks skipped",
+              "tapout": "Tapout ring detector",
               "metrics_shift": "Signal shift warnings"}   # #606: Health hints only, never pushed; muted: not shown
-MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off")   # critical ones: muted for a time
+MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off", "tapout")   # critical ones: muted for a time
                                                                                    # only, never until unmuted
 # the mute list's hover (Settings > Platform > Alerts > Pushes > Mute alerts)
 MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting its causes (SDR gone, trunk-recorder down, "
@@ -291,6 +294,8 @@ MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting it
               "p25down": "Another P25 system (MRRS) down 5 min: urgent push. Fire/EMS 15 and paging stay on \"Dispatch "
                          "coverage\": muting one never mutes the other",
               "silent": "Also mutes the station's dispatch-lost push (\"station silent\")",
+              "tapout": "All of the ring detector's alerts: silent, detector stuck or not armed, ntfy refusing the "
+                        "crew page, faults",
               "off": "Fire/EMS 15 or paging switched Off: one push (urgent when auto set it Off)"}
 COVER_KINDS = ("cover", "p25down")   # dispatch coverage's alerts: our dispatch (cover:<job>), another P25 system
                                      # (p25down:<label>): counted, pushed, reminded and cleared alike; muted apart
@@ -815,6 +820,202 @@ def _p25_cause(s: dict) -> str:
     return "crash-looping" if reason.startswith("crash-looping") else "trunk-recorder down"
 
 
+def _radio_model(st: dict, skew: float = 0.0) -> dict:
+    """What a station's status says of its dongles, each with its job and whether that runs, its antenna groups and the
+    serials two dongles share: the part of the model the coverage decision (job_lost) reads, for any station."""
+    hl = st.get("health") if isinstance(st.get("health"), dict) else {}
+    rows = [r for r in st.get("radios") or [] if isinstance(r, dict)]
+    jobs = hl.get("jobs") if isinstance(hl.get("jobs"), dict) else {}
+    sdr = st.get("sdr") if isinstance(st.get("sdr"), dict) else None
+    dongles = []
+    for d in (sdr or {}).get("sdrs") or []:
+        if not isinstance(d, dict):
+            continue
+        job = str(d.get("mode") or "Off")
+        js = jobs.get(job) or (hl.get("recorder") if job == P25_JOB else None) or \
+            next((r for r in rows if r.get("label") == job), None) or {}
+        dongles.append({"serial": str(d.get("serial") or ""), "name": str(d.get("name") or d.get("serial") or ""),
+                        "present": bool(d.get("present")), "job": job, "set_by": d.get("set_by"),
+                        "held_by": d.get("held_by"), "ambiguous": str(d.get("ambiguous") or "")[:300],
+                        "context": bool(js.get("context")),      # another P25 system's job (#409): never an alert
+                        # its antenna group; a stand-in's own job; the stand-in its own job runs on
+                        "group": str(d.get("group") or "")[:40], "own": str(d.get("own") or "")[:40],
+                        "on": str(d.get("on") or "")[:64],
+                        "running": bool(d.get("present")) and job != "Off" and js.get("state") == "ok",
+                        "state": js.get("state") if job != "Off" else "off", "restarts": js.get("restarts", 0),
+                        "detail": str(js.get("detail") or "")[:200],
+                        # (#637) a P25 system held back after dropouts: until when (the hub's clock)
+                        "hold_until": js["hold_until"] + skew
+                        if job != "Off" and isinstance(js.get("hold_until"), (int, float))
+                        and not isinstance(js.get("hold_until"), bool) else None,
+                        # (#703) out: it opens but streams no audio ({since: the hub's clock, job})
+                        "noaudio": {"since": na["since"] + skew, "job": str(na.get("job") or "")[:40]}
+                        if isinstance(na := d.get("noaudio"), dict) and isinstance(na.get("since"), (int, float))
+                        else None})
+    names = {d["serial"]: d["name"] for d in dongles}
+    groups = [{"name": str(g.get("name") or "")[:40],
+               "sdrs": [names.get(str(s), str(s))[:64] for s in g.get("sdrs") or []][:16],
+               "usable": len(g.get("usable") or []), "jobs": [str(j)[:40] for j in g.get("jobs") or []][:24],
+               "short": [str(j)[:40] for j in g.get("short") or []][:24],
+               "unowned": [str(j)[:40] for j in g.get("unowned") or [] if j not in (g.get("parked") or [])][:24],
+               "parked": [str(j)[:40] for j in g.get("parked") or []][:24],     # (#637) off on purpose
+               "conflicts": {names.get(str(s), str(s))[:64]: str(j)[:40]
+                             for s, j in list((g.get("conflicts") or {}).items())[:16]}
+               if isinstance(g.get("conflicts"), dict) else {}}
+              for g in (sdr or {}).get("groups") or [] if isinstance(g, dict)][:8]
+    usb = hl.get("usb") if isinstance(hl.get("usb"), dict) else {}
+    dups = usb.get("duplicates") if isinstance(usb.get("duplicates"), list) else (sdr or {}).get("duplicates") or []
+    duplicates = [{"serial": str(x.get("serial") or ""),
+                   "indexes": [i for i in x.get("indexes") or [] if isinstance(i, int)][:16],
+                   "products": [str(p)[:64] for p in x.get("products") or []][:16],
+                   "name": str(x.get("name") or x.get("serial") or "")[:64], "job": str(x.get("job") or "Off"),
+                   "text": str(x.get("text") or "")[:400]}
+                  for x in dups if isinstance(x, dict)][:8]
+    return {"dongles": dongles, "groups": groups, "shared": bool(sdr and sdr.get("shared")), "duplicates": duplicates}
+
+
+def coverage_model(st: dict, skew: float = 0.0, snow: float | None = None) -> dict:
+    """What job_lost() reads, from any station's status alone (StationHealth._model has the same and much more)."""
+    hl = st.get("health") if isinstance(st.get("health"), dict) else {}
+    rows = [r for r in st.get("radios") or [] if isinstance(r, dict)]
+    return dict(_radio_model(st, skew),
+                channels=[{"label": str(r.get("label") or ""), "mhz": r.get("mhz"), "state": r.get("state"),
+                           "kind": str(r.get("channel_kind") or "")[:20]} for r in rows
+                          if str(r.get("label") or "") not in NOT_CHANNELS],
+                processes={"recorder": hl.get("recorder") if isinstance(hl.get("recorder"), dict) else None},
+                p25=_p25_model(st, skew, snow))
+
+
+def station_jobs(m: dict) -> set[str]:
+    """The jobs this station has: a dongle's job or its own job, a job of an antenna group (not parked), or (one dongle
+    per channel) each channel."""
+    jobs = {d["job"] for d in m["dongles"]} | {d["own"] for d in m["dongles"] if d.get("own") and d["job"] != "Off"}
+    jobs |= {j for g in m.get("groups") or [] for j in g["jobs"] if j not in g["parked"]}
+    if not m["shared"]:
+        jobs |= {c["label"] for c in m["channels"] if c["mhz"]}
+    return jobs
+
+
+def job_lost(m: dict, job: str, rec: dict | None, trunk: dict | None = None,
+             hl_jobs: dict | None = None) -> tuple[str, list[str], float | None] | None:
+    """None: the job runs; else (the cause, as short as a push title wants it; the keys of the alerts that are its
+    causes; since when, if the cause says). The one decision behind cover:<job> and a station's turn
+    (sizeup/cloud/stationstate.py): a job runs when a dongle that is there runs it with audio (a stand-in counts; the
+    P25 job only while trunk-recorder is ok and "P25 trunk silent" isn't on: no call, or the control channel lost), or,
+    one dongle per channel, when its channel is ok. Never traffic: a quiet channel runs."""
+    hl_jobs = hl_jobs or {}
+    rec_bad = bool(rec and rec.get("expected") and rec.get("state") != "ok")
+    mine = [d for d in m["dongles"] if job in (d["job"], d.get("own"))
+            or (d.get("noaudio") or {}).get("job") == job]
+    if m["shared"] or m["dongles"]:
+        ok = any(d["job"] == job and d["present"] and d["running"] and not d.get("noaudio") for d in m["dongles"])
+    else:                                        # one dongle per channel: its channel's state
+        c = next((c for c in m["channels"] if c["label"] == job), None)
+        j = hl_jobs.get(job) if isinstance(hl_jobs.get(job), dict) else {}
+        ok = (j.get("state", c["state"]) == "ok" if c is not None
+              else job == P25_JOB and bool(rec) and rec.get("state") == "ok")
+    if job == P25_JOB and (rec_bad or trunk):
+        ok = False
+    if ok:
+        return None
+    short = [g for g in m.get("groups") or [] if job in g["short"]]
+    gone = next((d for d in mine if not d["present"]), None)
+    deaf = next((d for d in mine if d.get("noaudio") and d["present"]), None)
+    held = next((_app(d["held_by"]) for d in mine if d.get("held_by") and d["job"] == job), "") or (
+        _app(rec.get("held_by")) if job == P25_JOB and rec_bad and rec.get("held_by") else "")
+    down = next((d for d in mine if d["job"] == job and d["present"]), None)
+    on_trunk = job == P25_JOB and not rec_bad and trunk     # (trunk-recorder runs, nothing heard)
+    # "SDR held by shortfinal": the admin switches it Off there to hand it back
+    cause = (f"SDR {gone['name']} gone" if gone else f"SDR {deaf['name']} no audio" if deaf
+             else f"SDR held by {held}" if held
+             else f"trunk-recorder {rec.get('state') or 'down'}" if job == P25_JOB and rec_bad
+             else trunk.get("short") or "P25 trunk silent" if on_trunk
+             else f"antenna group {short[0]['name']} short" if short
+             else f"SDR {down['name']}: {down['state'] or 'not running'}" if down else "not running")
+    causes = [f"job:{job}"] + [f"{k}:{d['serial']}" for d in mine for k in ("sdr", "noaudio")]
+    causes += [f"dup:{x['serial']}" for x in m.get("duplicates") or [] if x["job"] == job]
+    causes += ["recorder", "trunk"] if job == P25_JOB else []
+    return (cause, causes, float(trunk["since"]) if on_trunk and not (gone or deaf or held) else None)
+
+
+def system_lost(s: dict) -> tuple[str, float | None] | None:
+    """Another P25 system's decision (p25down:<label>), and the county's own signal: (its cause, since) when down or
+    hung, None when it runs."""
+    return (_p25_cause(s), s["since"]) if s["state"] in ("down", "hung") else None
+
+
+def _cc_model(rec: dict, skew: float, snow: float) -> dict | None:
+    """The control channel as trunk-recorder's log says it (rec: status.health.recorder), on the hub's clock."""
+    cc = rec.get("cc") if isinstance(rec.get("cc"), dict) else None
+    if cc is None:
+        return None
+    low = cc.get("low_since") if isinstance(cc.get("low_since"), (int, float)) else None
+    mute = cc.get("silent_since") if isinstance(cc.get("silent_since"), (int, float)) else None
+    rate = cc.get("rate")
+    # (#547: every rate is logged now; the panel's "Low" is one under trunk-recorder's default warn rate)
+    rate = rate if isinstance(rate, (int, float)) and rate < CC_WARN else None
+    return {"rate": rate, "low_since": low + skew if low else None,
+            "low_s": round(snow - low, 1) if low else None,
+            "silent_since": mute + skew if mute else None,
+            "silent_s": round(snow - mute, 1) if mute else None,
+            "retunes": cc.get("retunes"),
+            "last_retune": cc["last_retune"] + skew
+            if isinstance(cc.get("last_retune"), (int, float)) else None}
+
+
+TRUNK_TAIL = "(trunk-recorder running) · check P25 dongle, antenna, control channel"
+
+
+def cc_lost(cc: dict | None) -> dict | None:
+    """"P25 trunk silent" for a control channel lost for CC_LOST_S (cc: _cc_model), or None."""
+    cc = cc or {}
+    if cc.get("low_since") and (cc.get("low_s") or 0) >= CC_LOST_S:
+        rate = cc.get("rate")
+        return {"severity": "critical", "title": "P25 trunk silent",
+                "text": "control channel lost: trunk-recorder decodes "
+                        + (f"{rate:g} msg/s" if isinstance(rate, (int, float)) else "almost nothing")
+                        + f" from it since {_hhmm(cc['low_since'])}"
+                        + (f", {cc['retunes']} retunes" if cc.get("retunes") else "") + f" {TRUNK_TAIL}",
+                "since": float(cc["low_since"]), "short": "P25 control channel lost"}
+    if cc.get("silent_since") and (cc.get("silent_s") or 0) >= CC_LOST_S:
+        # (#547) trunk-recorder logs its decode rate every 3 s; none since: it runs, but decodes nothing
+        return {"severity": "critical", "title": "P25 trunk silent",
+                "text": f"control channel: no decode rate from trunk-recorder since {_hhmm(cc['silent_since'])} "
+                        f"{TRUNK_TAIL}",
+                "since": float(cc["silent_since"]), "notify_after": CC_SILENT_NOTIFY_S,
+                "short": "P25 control channel not decoded"}
+    return None
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def switching(u: dict) -> bool:
+    """The updater's switch is under way (its state's "since" is when it began)."""
+    return u.get("state") == "updating" and u.get("phase") == "switch" and _is_num(u.get("since"))
+
+
+def switch_began(u: dict, last) -> float | None:
+    """When the station's last update switch began (station time): the one under way, else the last attempt's switch_at
+    (an older station: its start + staged_s + waited_s); None when that attempt never switched, or doesn't say."""
+    if switching(u):
+        return float(u["since"])
+    if not isinstance(last, dict) or not _is_num(last.get("at")):
+        return None
+    if _is_num(last.get("switch_at")):
+        return float(last["switch_at"])
+    if _is_num(last.get("staged_s")) and _is_num(last.get("waited_s")):
+        return float(last["at"]) + float(last["staged_s"]) + float(last["waited_s"])
+    return None
+
+
+def switch_ended(last) -> float | None:
+    """When the last attempt ended (station time)."""
+    ok = isinstance(last, dict) and _is_num(last.get("at")) and _is_num(last.get("seconds"))
+    return float(last["at"]) + float(last["seconds"]) if ok else None
+
+
 def _part(t: float) -> int:
     """The 6-hour part of the day (station time zone) epoch t is in: 0 (00-06) .. 3 (18-24)."""
     from datetime import datetime
@@ -875,6 +1076,7 @@ class StationHealth:
         self._gaps_saved = 0.0
         self._adsb_said: tuple | None = None         # (cause, holder) of the station's ADS-B decoder as last logged (#262)
         self.sources: Callable[[], dict] | None = None   # the incident sources' panel (#297, sizeup/cad/sources.py)
+        self.tapout: Callable[[], dict | None] | None = None     # the ring detector posting to the hub: HubApp sets it
         self.feeds: Callable[[], list] | None = None     # map feeds with a fallback (#362: MTA TrainTime -> GTFS-realtime)
         self.intel: Callable[[], list] | None = None     # the intel engine's line per pack (sizeup/intel/counters.py row())
         self._stt_oldest = 0.0                       # the whisper backlog's oldest clip's wait, as last reported
@@ -1054,46 +1256,8 @@ class StationHealth:
         fire = si.get("dropped_fire")                               # ... and fire traffic's
         out["outbox"]["dropped_stt_fire"] = fire if isinstance(fire, int) and not isinstance(fire, bool) and fire > 0 else 0
         rows = [r for r in st.get("radios") or [] if isinstance(r, dict)]
-        jobs = hl.get("jobs") if isinstance(hl.get("jobs"), dict) else {}
         sdr = st.get("sdr") if isinstance(st.get("sdr"), dict) else None
-        dongles = []
-        for d in (sdr or {}).get("sdrs") or []:
-            if not isinstance(d, dict):
-                continue
-            job = str(d.get("mode") or "Off")
-            js = jobs.get(job) or (hl.get("recorder") if job == P25_JOB else None) or \
-                next((r for r in rows if r.get("label") == job), None) or {}
-            dongles.append({"serial": str(d.get("serial") or ""), "name": str(d.get("name") or d.get("serial") or ""),
-                            "present": bool(d.get("present")), "job": job, "set_by": d.get("set_by"),
-                            "held_by": d.get("held_by"), "ambiguous": str(d.get("ambiguous") or "")[:300],
-                            "context": bool(js.get("context")),      # another P25 system's job (#409): never an alert
-                            # its antenna group; a stand-in's own job; the stand-in its own job runs on
-                            "group": str(d.get("group") or "")[:40], "own": str(d.get("own") or "")[:40],
-                            "on": str(d.get("on") or "")[:64],
-                            "running": bool(d.get("present")) and job != "Off" and js.get("state") == "ok",
-                            "state": js.get("state") if job != "Off" else "off", "restarts": js.get("restarts", 0),
-                            "detail": str(js.get("detail") or "")[:200],
-                            # (#637) a P25 system held back after dropouts: until when (the hub's clock)
-                            "hold_until": js["hold_until"] + hub.skew
-                            if job != "Off" and isinstance(js.get("hold_until"), (int, float))
-                            and not isinstance(js.get("hold_until"), bool) else None,
-                            # (#703) out: it opens but streams no audio ({since: the hub's clock, job})
-                            "noaudio": {"since": na["since"] + hub.skew, "job": str(na.get("job") or "")[:40]}
-                            if isinstance(na := d.get("noaudio"), dict) and isinstance(na.get("since"), (int, float))
-                            else None})
-        out["dongles"] = dongles
-        names = {d["serial"]: d["name"] for d in dongles}
-        out["groups"] = [{"name": str(g.get("name") or "")[:40],
-                          "sdrs": [names.get(str(s), str(s))[:64] for s in g.get("sdrs") or []][:16],
-                          "usable": len(g.get("usable") or []), "jobs": [str(j)[:40] for j in g.get("jobs") or []][:24],
-                          "short": [str(j)[:40] for j in g.get("short") or []][:24],
-                          "unowned": [str(j)[:40] for j in g.get("unowned") or []
-                                      if j not in (g.get("parked") or [])][:24],
-                          "parked": [str(j)[:40] for j in g.get("parked") or []][:24],     # (#637) off on purpose
-                          "conflicts": {names.get(str(s), str(s))[:64]: str(j)[:40]
-                                        for s, j in list((g.get("conflicts") or {}).items())[:16]}
-                          if isinstance(g.get("conflicts"), dict) else {}}
-                         for g in (sdr or {}).get("groups") or [] if isinstance(g, dict)][:8]
+        out.update(_radio_model(st, hub.skew))             # dongles, antenna groups, shared, duplicates
         out["groups_problem"] = str((sdr or {}).get("groups_problem") or "")[:200]
         out["swaps"], gone_hints = _swaps(sdr, now, hub.skew)     # a dongle swapped for a new one (sizeup/radio/replace.py)
         rx = hl.get("reception") if isinstance(hl.get("reception"), dict) else None      # (#410)
@@ -1101,17 +1265,9 @@ class StationHealth:
                              "text": str(rx.get("text") or "")[:300], "push": bool(rx.get("push")),
                              "since": rx.get("since") if isinstance(rx.get("since"), (int, float)) else None}
                             if rx and rx.get("text") else None)
-        out["shared"] = bool(sdr and sdr.get("shared"))
         usb = hl.get("usb") if isinstance(hl.get("usb"), dict) else {}
-        dups = usb.get("duplicates") if isinstance(usb.get("duplicates"), list) else (sdr or {}).get("duplicates") or []
         out["usb"] = [{k: x.get(k) for k in ("index", "product", "serial")} for x in usb.get("devices") or []
                       if isinstance(x, dict)][:32]
-        out["duplicates"] = [{"serial": str(x.get("serial") or ""), "indexes": [i for i in x.get("indexes") or []
-                                                                                if isinstance(i, int)][:16],
-                              "products": [str(p)[:64] for p in x.get("products") or []][:16],
-                              "name": str(x.get("name") or x.get("serial") or "")[:64], "job": str(x.get("job") or "Off"),
-                              "text": str(x.get("text") or "")[:400]}
-                             for x in dups if isinstance(x, dict)][:8]
         chans = []
         p25row = next((r for r in rows if r.get("label") == P25_JOB), None) or {}
         heard_tg = hl.get("heard") if isinstance(hl.get("heard"), dict) else {}
@@ -1166,6 +1322,7 @@ class StationHealth:
                                                    "last_drop", "last_error", "max", "working")} if sq else None
         out["stt_catchup"] = self._catchup()
         out["stt_pool"] = self._stt_pool()
+        out["mayday_check"] = self._mayday_check()
         out["stt_time"] = self._stt_time()
         started = hl.get("started")
         out["system"] = {k: hl.get(k) for k in ("host", "cpu_pct", "load1", "cpus", "mem_pct", "mem_total", "temp_c",
@@ -1265,23 +1422,11 @@ class StationHealth:
         row = p25row.get("last_heard") if isinstance(p25row.get("last_heard"), (int, float)) else None
         last = max([x for x in (row, self._heard.get(P25_JOB)) if x], default=None)   # station time
         rec = hl.get("recorder") if isinstance(hl.get("recorder"), dict) else {}
-        cc = rec.get("cc") if isinstance(rec.get("cc"), dict) else None
         window, usual = self._trunk_window(last if last else snow, snow)
-        low = cc.get("low_since") if cc and isinstance(cc.get("low_since"), (int, float)) else None
-        mute = cc.get("silent_since") if cc and isinstance(cc.get("silent_since"), (int, float)) else None
-        rate = cc.get("rate") if cc else None
-        # (#547: every rate is logged now; the panel's "Low" is one under trunk-recorder's default warn rate)
-        rate = rate if isinstance(rate, (int, float)) and rate < CC_WARN else None
         return {"last_call": last + skew if last else None, "quiet_s": round(snow - last, 1) if last else None,
                 "window_s": window, "usual_s": usual, "gaps": len(self.gaps.get(P25_JOB) or []),
                 "up_since": self._trunk_up,
-                "cc": None if cc is None else {"rate": rate, "low_since": low + skew if low else None,
-                                               "low_s": round(snow - low, 1) if low else None,
-                                               "silent_since": mute + skew if mute else None,
-                                               "silent_s": round(snow - mute, 1) if mute else None,
-                                               "retunes": cc.get("retunes"),
-                                               "last_retune": cc["last_retune"] + skew
-                                               if isinstance(cc.get("last_retune"), (int, float)) else None}}
+                "cc": _cc_model(rec, skew, snow)}
 
     def _catchup(self) -> dict | None:
         """Shed clips caught up (sizeup/sttcatchup.py): on, the backlog waiting, caught up in the last 24 h."""
@@ -1303,6 +1448,13 @@ class StationHealth:
             return fn()
         except Exception as e:  # never in the way of the rest
             return {"error": f"{type(e).__name__}: {e}"}
+
+    def _mayday_check(self) -> dict | None:
+        """What a heard mayday's second look cost (#1664, Alarms.check_stats), None with none."""
+        try:
+            return self.hub.app.cad.alarms.check_stats()
+        except Exception:  # noqa: BLE001 - never in the way of the rest
+            return None
 
     def _stt_time(self) -> dict | None:
         """The dispatcher's trailing-time match rate (#727, HubApp.stt_time_health()), None with nothing checked."""
@@ -1363,6 +1515,8 @@ class StationHealth:
                                                                                   if bud.get("reserve_text") else ""),
                                      "since": float(bud.get("limit_since") or now)}
         out.update(self._replica_alerts())                       # the hub's own too
+        if self.tapout is not None:                              # ... and Tapout's own posts (sizeup/prealert.py)
+            out.update(self.tapout(on=frozenset(self.active)) or {})
         lw = os.environ.get("SIZEUP_LITESTREAM_WARNING", "").strip()   # the hub's supervisor (sizeup/handoff.py)
         if lw:
             out["litestream"] = {"severity": "warning", "title": "Litestream too old", "text": lw[:300],
@@ -1607,58 +1761,21 @@ class StationHealth:
         the config's [radio.channels] or the station's rows), the ones this station runs: a dongle's job or its own
         job, a job of an antenna group (not parked), trunk-recorder expected, or (one dongle per channel) a channel."""
         paging = set(self.paging) | {c["label"] for c in m["channels"] if c.get("kind") == "paging"}
-        jobs = {d["job"] for d in m["dongles"]} | {d["own"] for d in m["dongles"] if d.get("own") and d["job"] != "Off"}
-        jobs |= {j for g in m.get("groups") or [] for j in g["jobs"] if j not in g["parked"]}
-        if not m["shared"]:
-            jobs |= {c["label"] for c in m["channels"] if c["mhz"]}
+        jobs = station_jobs(m)
         rec = m["processes"]["recorder"]
         out = [P25_JOB] if P25_JOB in jobs or (rec and rec.get("expected")) else []
         return out + sorted(j for j in paging & jobs if j != P25_JOB)
 
     def _coverage(self, m: dict, rec: dict | None, conds: dict) -> dict[str, tuple[str, list[str], float | None]]:
         """The dispatch jobs nothing runs or hears now: {job: (the cause, as short as a push title wants it; the keys
-        of the alerts that are its causes; since when, if the cause says: None from when it is first seen)}. A job
-        runs when a dongle that is there runs it with audio (a stand-in counts; the P25 job only while trunk-recorder
-        is ok and "P25 trunk silent" isn't on: no call, or the control channel lost), or, one dongle per channel, when
-        its channel is ok."""
+        of the alerts that are its causes; since when, if the cause says: None from when it is first seen)}: job_lost()."""
         out: dict[str, tuple[str, list[str], float | None]] = {}
         trunk = conds.get("trunk")
         hl = self.hub.status.get("health") if isinstance(self.hub.status, dict) else None
         hl_jobs = hl.get("jobs") if isinstance(hl, dict) and isinstance(hl.get("jobs"), dict) else {}
-        rec_bad = bool(rec and rec.get("expected") and rec.get("state") != "ok")
-        jobs = self.dispatch_jobs(m)
-        for job in jobs:
-            mine = [d for d in m["dongles"] if job in (d["job"], d.get("own"))
-                    or (d.get("noaudio") or {}).get("job") == job]
-            if m["shared"] or m["dongles"]:
-                ok = any(d["job"] == job and d["present"] and d["running"] and not d.get("noaudio") for d in m["dongles"])
-            else:                                        # one dongle per channel: its channel's state
-                c = next((c for c in m["channels"] if c["label"] == job), None)
-                j = hl_jobs.get(job) if isinstance(hl_jobs.get(job), dict) else {}
-                ok = (j.get("state", c["state"]) == "ok" if c is not None
-                      else job == P25_JOB and bool(rec) and rec.get("state") == "ok")
-            if job == P25_JOB and (rec_bad or trunk):
-                ok = False
-            if ok:
-                continue
-            short = [g for g in m.get("groups") or [] if job in g["short"]]
-            gone = next((d for d in mine if not d["present"]), None)
-            deaf = next((d for d in mine if d.get("noaudio") and d["present"]), None)
-            held = next((_app(d["held_by"]) for d in mine if d.get("held_by") and d["job"] == job), "") or (
-                _app(rec.get("held_by")) if job == P25_JOB and rec_bad and rec.get("held_by") else "")
-            down = next((d for d in mine if d["job"] == job and d["present"]), None)
-            on_trunk = job == P25_JOB and not rec_bad and trunk     # (trunk-recorder runs, nothing heard)
-            # "SDR held by shortfinal": the admin switches it Off there to hand it back
-            cause = (f"SDR {gone['name']} gone" if gone else f"SDR {deaf['name']} no audio" if deaf
-                     else f"SDR held by {held}" if held
-                     else f"trunk-recorder {rec.get('state') or 'down'}" if job == P25_JOB and rec_bad
-                     else trunk.get("short") or "P25 trunk silent" if on_trunk
-                     else f"antenna group {short[0]['name']} short" if short
-                     else f"SDR {down['name']}: {down['state'] or 'not running'}" if down else "not running")
-            causes = [f"job:{job}"] + [f"{k}:{d['serial']}" for d in mine for k in ("sdr", "noaudio")]
-            causes += [f"dup:{x['serial']}" for x in m.get("duplicates") or [] if x["job"] == job]
-            causes += ["recorder", "trunk"] if job == P25_JOB else []
-            out[job] = (cause, causes, float(trunk["since"]) if on_trunk and not (gone or deaf or held) else None)
+        for job in self.dispatch_jobs(m):
+            if (lost := job_lost(m, job, rec, trunk, hl_jobs)) is not None:
+                out[job] = lost
         for g in m.get("groups") or []:                  # a group short only of lost dispatch jobs: theirs
             if g["short"] and all(j in out for j in g["short"]):
                 out[g["short"][0]][1].append(f"group:{g['name']}")
@@ -1672,17 +1789,17 @@ class StationHealth:
         cover:Fire/EMS 15, never a second alert. {label: its signal} for those that joined."""
         out: dict[str, dict] = {}
         for _name, s in (m.get("p25") or {}).items():
-            if s["state"] not in ("down", "hung"):
+            if (why := system_lost(s)) is None:
                 continue
             job = s["label"]
             if job == P25_JOB:
                 if job not in lost and job in self.dispatch_jobs(m):
-                    lost[job] = (_p25_cause(s), [f"job:{job}", "recorder", "trunk"], s["since"])
+                    lost[job] = (why[0], [f"job:{job}", "recorder", "trunk"], why[1])
                 continue
             jobs = s.get("jobs") or []
             causes = [f"job:{j}" for j in jobs] + [f"group:{g['name']}" for g in m.get("groups") or []
                                                    if g["short"] and all(x in jobs for x in g["short"])]
-            lost[job] = (_p25_cause(s), causes, s["since"])
+            lost[job] = (why[0], causes, why[1])
             out[job] = s
         return out
 
@@ -1775,21 +1892,15 @@ class StationHealth:
         "switch"): from its since, SWITCH_HOLD_MAX_S long; else from the last attempt's switch_at (an older station:
         its start + staged_s + waited_s) to UPDATE_GRACE_S after it ended, SWITCH_HOLD_MAX_S at most. The build and
         the wait for a quiet moment are not in it: the radios keep running."""
-        def num(v) -> bool:
-            return isinstance(v, (int, float)) and not isinstance(v, bool)
         u = m["build"]["update"] if isinstance(m["build"].get("update"), dict) else {}
-        if u.get("state") == "updating" and u.get("phase") == "switch" and num(u.get("since")):
-            return float(u["since"]), float(u["since"]) + SWITCH_HOLD_MAX_S
         last = m["build"]["last"]
-        if not isinstance(last, dict) or not num(last.get("at")):
+        start = switch_began(u, last)
+        if start is None:
             return None
-        if num(last.get("switch_at")):
-            start = float(last["switch_at"])
-        elif num(last.get("staged_s")) and num(last.get("waited_s")):
-            start = float(last["at"]) + float(last["staged_s"]) + float(last["waited_s"])
-        else:
-            return None
-        end = float(last["at"]) + float(last["seconds"]) + UPDATE_GRACE_S if num(last.get("seconds")) else start
+        if switching(u):
+            return start, start + SWITCH_HOLD_MAX_S
+        end = switch_ended(last)
+        end = end + UPDATE_GRACE_S if end is not None else start
         return start, min(max(end, start), start + SWITCH_HOLD_MAX_S)
 
     def _planned(self, m: dict, now: float) -> bool:
@@ -1938,47 +2049,45 @@ class StationHealth:
             return f"most waiting from {self._chan(top[0][0])} ({top[0][1]})"
         return "more clips than whisper can take"
 
-    def _trunk_alert(self, m: dict, rec: dict | None, now: float) -> dict | None:
+    def _trunk_alert(self, m: dict, rec: dict | None, now: float, look: bool = False) -> dict | None:
         """"P25 trunk silent" (#258), or None: only while trunk-recorder runs (down or off is the recorder alert's,
-        or nothing), and judged from its last call on ANY talkgroup, never from one talkgroup's."""
+        or nothing), and judged from its last call on ANY talkgroup, never from one talkgroup's.
+        look: only asked (trunk_now), nothing kept."""
         tk = m.get("trunk")
         if not (tk and rec and rec.get("expected") and rec.get("state") == "ok"):
-            self._trunk_up = None
+            if not look:
+                self._trunk_up = None
             return None
-        if self._trunk_up is None:
-            self._trunk_up = now
-        tail = "(trunk-recorder running) · check P25 dongle, antenna, control channel"
-        cc = tk.get("cc") or {}
-        if cc.get("low_since") and (cc.get("low_s") or 0) >= CC_LOST_S:
-            rate = cc.get("rate")
-            return {"severity": "critical", "title": "P25 trunk silent",
-                    "text": "control channel lost: trunk-recorder decodes "
-                            + (f"{rate:g} msg/s" if isinstance(rate, (int, float)) else "almost nothing")
-                            + f" from it since {_hhmm(cc['low_since'])}"
-                            + (f", {cc['retunes']} retunes" if cc.get("retunes") else "") + f" {tail}",
-                    "since": float(cc["low_since"]), "short": "P25 control channel lost"}
-        if cc.get("silent_since") and (cc.get("silent_s") or 0) >= CC_LOST_S:
-            # (#547) trunk-recorder logs its decode rate every 3 s; none since: it runs, but decodes nothing
-            return {"severity": "critical", "title": "P25 trunk silent",
-                    "text": f"control channel: no decode rate from trunk-recorder since {_hhmm(cc['silent_since'])} "
-                            f"{tail}",
-                    "since": float(cc["silent_since"]), "notify_after": CC_SILENT_NOTIFY_S,
-                    "short": "P25 control channel not decoded"}
+        up = now if self._trunk_up is None or (look and self._judged_prev is False) else self._trunk_up
+        if not look:
+            self._trunk_up = up
+        if (gone := cc_lost(tk.get("cc"))) is not None:
+            return gone
         active = self.active.get("trunk")
         start = tk["last_call"] or 0.0
         if active is not None and not start:
             start = float(active["since"])               # on before a hub restart: no call since
         elif active is None:
-            start = max(start, self._trunk_up)           # a recorder just (back) up gets the window to hear a call
+            start = max(start, up)                       # a recorder just (back) up gets the window to hear a call
         quiet = now - start
         window, usual = self._trunk_window(start - (self.hub.skew or 0.0), self._station_now(now))
         if quiet <= window:
             return None
         return {"severity": "critical", "title": "P25 trunk silent",
-                "text": f"no calls on any talkgroup since {_hhmm(start)} {tail} ("
+                "text": f"no calls on any talkgroup since {_hhmm(start)} {TRUNK_TAIL} ("
                         + (f"usual gap {_dur(usual)}; " if usual else "")
                         + f"alert after {_dur(window)})",
                 "since": start, "short": f"no P25 call since {_hhmm(start)}"}
+
+    def trunk_now(self, st: dict, now: float) -> dict | None:
+        """"P25 trunk silent" as the next tick would judge this status (the hub's station's), for its turn
+        (sizeup/cloud/stationstate.py): nothing of the alerts changes."""
+        hl = st.get("health") if isinstance(st.get("health"), dict) else {}
+        rec = hl.get("recorder") if isinstance(hl.get("recorder"), dict) else None
+        p25row = next((r for r in st.get("radios") or [] if isinstance(r, dict) and r.get("label") == P25_JOB), None)
+        with self._lock:
+            tk = self._trunk_model(p25row, hl, self._station_now(now)) if p25row else None
+            return self._trunk_alert({"trunk": tk}, rec, now, look=True)
 
     def _who(self, key: str, m: dict) -> dict:
         """Who / where an alert is about (sizeup/notify.py Who): the station, the dongle, the channel."""
@@ -2172,6 +2281,20 @@ class StationHealth:
         and it left the config: Use it, a group saved without it), not because it came back: said as such, pushed when
         the alert was, and never "Recovered"."""
         kind, _, serial = key.partition(":")
+        if key.startswith("tapout:page:"):               # a ring the crew wasn't paged for is over, never "Recovered"
+            a["removed"] = True
+            return True
+        if kind == "tapout":                             # gone because its key is, not because the fault is
+            if self.tapout is not None and self.tapout() is not None:
+                return False
+            a["removed"] = True
+            self.log(f"health: {a['title']}: the Tapout key is revoked: not a recovery")
+            n = self.notifier
+            if a.get("pushed") and n is not None and n.enabled:
+                n.send(f"No longer watched: {a['title']}", f"Tapout key revoked. {a['title']} since "
+                       f"{_hhmm(a['since'])} was not seen to end.", priority=3, tags=("information_source", "sizeup"),
+                       who=a.get("who"))
+            return True
         if kind != "sdr" or not m.get("shared") or not m.get("dongles") or not m.get("reported"):
             return False
         if any(d["serial"] == serial for d in m["dongles"]) or any(str(x.get("serial")) == serial for x in m.get("usb") or []):

@@ -109,6 +109,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/intel/notes/3/alias", {}, "app"),
     ("/api/cad/alarm/3/ack", {}, "dispatch"),
     ("/api/cad/alarm/3/clear", {}, "dispatch"),
+    ("/api/cad/possible-mayday/3/dismiss", {}, "dispatch"),
     ("/api/cad/reminders/ack", {}, "dispatch"),
     ("/api/cad/radio-id", {}, "dispatch"),
     ("/api/cad/premise", {}, "dispatch"),
@@ -133,6 +134,7 @@ SAMPLES = [                                              # (path, body, the leve
     ("/api/cad/adapter-password", {}, "platform"),
     ("/api/cad/stations", {}, "platform"),
     ("/api/cad/stt-workers", {}, "platform"),
+    ("/api/cad/tapout", {}, "platform"),
     ("/api/cad/health/dismiss", {}, "platform"),
     ("/api/cad/cameras/c1/dvr/pin", {}, "dispatch"),
     ("/api/cad/cameras/c1/dvr/clip", {}, "dispatch"),
@@ -471,7 +473,7 @@ def test_the_secret_gets_are_403_for_an_app_admin(api):
     c = api.cad
     c.stations = c.stt_workers = SimpleNamespace(panel=lambda *a: {"stations": []})
     c.station_logs = SimpleNamespace(status=lambda: {"configured": False})
-    for path in ("/api/cad/stations", "/api/cad/stt-workers", "/api/cad/notify", "/api/cad/health", "/api/cad/perf",
+    for path in ("/api/cad/stations", "/api/cad/stt-workers", "/api/cad/tapout", "/api/cad/notify", "/api/cad/health", "/api/cad/perf",
                  "/api/cad/metrics", "/api/cad/logs", "/api/cad/logs/status", "/api/cad/adapter-password", "/api/reception",
                  "/api/cad/export/activity.csv", "/api/cad/intel"):
         for email in (AMY, JORDAN, VAL):

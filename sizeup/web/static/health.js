@@ -382,6 +382,15 @@ const StationHealth = (() => {
       ], ""));
       if (sa.more) kids.push(el("p", "dim small", `+${sa.more} more channels`));
     }
+    const mc = h.mayday_check;
+    if (mc) {  // a heard mayday's second model (#1664): what it added before the alarm
+      const hd = el("h3", "hl-sub", "Mayday second look (30 d)");
+      hd.title = "A mayday heard once by one model is checked by a second before it alarms. Time from the text to the decision";
+      kids.push(hd, dl([
+        ["Checked", `${mc.n} · ${mc.quiet} quiet · ${mc.no_answer} no answer`],
+        ["Added", mc.p50_s === null ? "" : `p50 ${mc.p50_s} s · max ${mc.max_s} s`],
+      ]));
+    }
     const sp = h.stt_pool;
     if (sp && !sp.error) {  // the GPU worker pool (#639, sizeup/sttpool.py): workers, queue, fallbacks, latency by channel
       const fb = sp.fallbacks || {}, fbn = Object.values(fb).reduce((a, b) => a + (b || 0), 0);

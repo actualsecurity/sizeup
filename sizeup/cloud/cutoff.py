@@ -10,7 +10,7 @@ So late() gives a time only when all of this holds, and None (it alerts, as any 
                 `wall_steps`: sizeup/cloud/wallclock.py): it was heard after the last change. Clock and time of that change
                 are kept across a restart of the hub (load / save: "<boot_id>:<wall_steps>|<when>")
 
-One station: two that post here in turn read as a clock that changes, so nothing is late (TODO multi-station)."""
+One per station (StationState.cutoff): two that posted here in turn would read as a clock that changes."""
 from __future__ import annotations
 
 import math
