@@ -1793,6 +1793,11 @@ a machine feed.
 A rig on its way home is drawn along the road only once the console's own builds have routed that trip; else by the
 straight-line estimate.
 
+**Where a live one is drawn (#1661).** A live item carries `spot` (`schemas/RigSpot.yaml`) when the maps draw it
+elsewhere than `lat`, `lon`, and `run: true` while it responds or returns (solid fire engine red, white outline). Both
+are the console map's own (`Cad._on_street`, `mapview.map_slice`), and both are left out otherwise. The people on the way
+get `spot` the same way, by the console's rule for people. Only the drawing: everything that decides uses `lat`, `lon`.
+
 **The app's map.** It asks for places only while a map of an open call is on screen, about every 5 s with
 `If-None-Match`. Places are in no other answer, so a moving rig changes neither the snapshot's `rev` nor a call's.
 

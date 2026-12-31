@@ -14,3 +14,11 @@ properties:
   at: {type: [number, "null"], description: "Live: when the fix was true, hub clock. Estimated: null."}
   stale: {type: boolean, description: "A live place over 60 s old. False for an estimated one."}
   heading: {type: [number, "null"], description: "Degrees true; only a live place."}
+  run:
+    type: boolean
+    description: >
+      A live rig responding or returning (#1661): solid fire engine red with a white outline. Left out otherwise, and
+      by an older hub.
+  spot:
+    description: "Live only: where to draw it. Left out: at `lat`, `lon`."
+    $ref: ./RigSpot.yaml
