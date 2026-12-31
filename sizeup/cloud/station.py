@@ -1278,6 +1278,8 @@ class StationLink:
         try:
             self.updates.keep_pass(self._client(20.0).request("GET", "/api/station/builds", timeout=20.0))
         except HubError as e:
+            if getattr(e, "status", None) == 404:               # (a hub without that storage, or from before it)
+                self.updates.no_pass()
             self.log(f"auto-update: no pass for the builds: {e}")
 
     # -- jobs from the hub ------------------------------------------------------------------------------

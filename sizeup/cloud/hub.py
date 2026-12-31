@@ -47,7 +47,7 @@ runs on a bare Linux box with Python + numpy.
                                   end?}]} -> {ok, took, dropped, live_want}: into the in-memory ring only (never a store,
                                   a row, speech-to-text). Every answer to it, to /state and to /events carries live_want
                                   {rev, lease_s, channels}: what the signed-in listeners want streamed now
-    GET  /api/station/builds     {key, secret, token, until}: its pass for the NixOS builds (buildspass.py; not "seen")
+    GET  /api/station/builds     {key, secret, token, until}: its pass for the NixOS builds (buildspass.py)
     GET  /api/station/hello      {ok}: the token works (the station's Test connection; not counted as "seen")
     /api/station/stt/...         the GPU speech-to-text workers (#639, sizeup/cloud/sttworkers.py): their own tokens
                                  (sw1...), never a station's; claim / audio / extend / complete / release; logs
@@ -801,13 +801,6 @@ class Hub:
         if method == "GET" and path == "/api/station/hello":
             # the station's Test connection: the token works (not "seen"), and as which station
             return _json(200, {"ok": True, "station": p.id, "token": p.via})
-        if method == "GET" and path == "/api/station/builds":
-            try:
-                got = self.builds_pass.give(p.id)
-            except Exception as e:  # noqa: BLE001 - Amazon's word stays here; the station asks again
-                self.log(f"hub: no pass for the builds ({p.id}): {type(e).__name__}: {str(e)[:200]}")
-                return _json(503, {"error": "the storage for builds doesn't answer"})
-            return _json(200, got) if got else _json(404, {"error": "this hub has no storage for builds"})
         if not self.app._may_write_audio():
             # not the leader (#501): nothing the station sends is taken here, and no job is handed out whose result
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
@@ -829,6 +822,13 @@ class Hub:
         try:
             if method == "GET" and path == "/api/station/jobs":
                 return self._jobs(query)
+            if method == "GET" and path == "/api/station/builds":
+                try:
+                    got = self.builds_pass.give(p.id)
+                except Exception as e:  # noqa: BLE001 - Amazon's word stays here; the station asks again
+                    self.log(f"hub: no pass for the builds ({p.id}): {type(e).__name__}: {str(e)[:200]}")
+                    return _json(503, {"error": "the storage for builds doesn't answer"})
+                return _json(200, got) if got else _json(404, {"error": "this hub has no storage for builds"})
             if method == "POST" and path == "/api/station/events":
                 return self._with_want(self._events(body(MAX_EVENTS_BODY), p))
             if method == "POST" and path == "/api/station/state":

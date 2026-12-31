@@ -35,10 +35,18 @@ def test_one_pass_for_each_station_and_a_new_one_in_time():
     sts = Sts(lambda: t[0])
     b = BuildsPass(role="reader", sts=sts, clock=lambda: t[0])
     assert b.give("one") == {"key": "KEY1", "secret": "s", "token": "t", "until": 4600}
-    t[0] += 1000
+    t[0] += 500
     assert b.give("one")["key"] == "KEY1" and b.give("two")["key"] == "KEY2"
     t[0] += 1000
     assert b.give("one")["key"] == "KEY3"
+    sts.down = True
+    t[0] += 3600
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            b.give("one")
+    sts.down = False
+    t[0] += 31
+    assert b.give("one")["key"] == "KEY4"
     assert sts.asked[0]["RoleSessionName"] == "station-one" and sts.asked[0]["RoleArn"].endswith(":role/reader")
 
 
@@ -53,6 +61,9 @@ def test_the_route(tmp_path):
         hub.builds_pass = BuildsPass(role="reader", sts=sts)
         code, got = call(url)
         assert code == 200 and set(got) == {"key", "secret", "token", "until"}
+        from tests.test_cloud import enrol, token_for
+        enrol(hub.stations, token_for("st-b"), primary=False)
+        assert call(url, token=token_for("st-b"))[0] == 409      # a station this hub doesn't take
         assert call(url, token=None)[0] == 401 and call(url, token="sz1.t.wrong")[0] == 401
         hub.builds_pass, sts.down = BuildsPass(role="reader", sts=sts), True
         code, got = call(url)
@@ -80,6 +91,11 @@ def test_a_station_asks_only_when_there_is_something_to_fetch(watch, monkeypatch
     watch.t += autoupdate.PASS_AGAIN_S
     assert not watch.pass_wanted()
     watch.t += 3600 - autoupdate.PASS_LEFT_S
+    assert watch.pass_wanted()
+    watch.no_pass()                                              # a hub that has none: rarely asked
+    watch.t += 1800
+    assert not watch.pass_wanted()
+    watch.t += 1800
     assert watch.pass_wanted()
     watch.t += 3600
     monkeypatch.delenv("SIZEUP_BUILDS_PASS")                     # (not a NixOS station)

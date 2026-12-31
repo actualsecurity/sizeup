@@ -739,6 +739,7 @@ def test_only_a_good_pass_is_used(update, tmp_path):
         return u.storage_pass()
     assert says(json.dumps(good))["key"] == PASS["key"]
     for bad in ("", "[]", json.dumps(dict(good, key="a\nb" * 9)), json.dumps(dict(good, secret=5)), json.dumps(dict(good, until="x")),
+                json.dumps(good).replace(str(good["until"]), "9" * 400), "[" * 8000,
                 json.dumps(dict(good, until=time.time() + 5))):
         with pytest.raises(autoupdate.StepError):
             says(bad)
@@ -757,7 +758,7 @@ def test_nix_gets_the_pass_in_its_environment_only(pc, monkeypatch):
     seen = []
     command = pc.command
     monkeypatch.setattr(pc, "command", lambda argv, **kw: (seen.append((argv, kw.pop("env", None))), command(argv, **kw))[1])
-    pc.url, pc.storage_pass = "s3://b?region=us-east-1", lambda: PASS
+    pc.url, pc.storage_pass = "s3://b?region=us-east-1", lambda least=60.0: PASS
     monkeypatch.setattr(pc, "same_place", lambda *a: None)
     fetch = pc.fetch
     monkeypatch.setattr(pc, "fetch", lambda url: fetch(url.replace("s3://b", "https://builds.example").partition("?")[0]))
@@ -767,3 +768,38 @@ def test_nix_gets_the_pass_in_its_environment_only(pc, monkeypatch):
     argv, env = next(x for x in seen if "--realise" in x[0])
     assert env["AWS_SESSION_TOKEN"] == PASS["token"] and PASS["secret"] not in " ".join(argv)
     assert all(e is None for a, e in seen if "--realise" not in a)
+
+
+def test_a_pass_that_ends_during_the_download_is_not_the_builds_fault(pc, update):
+    left = [3000.0]
+
+    def storage_pass(least=60.0):
+        if left[0] < least:
+            raise autoupdate.StepError("over")
+        return PASS
+
+    def realise(path):
+        left[0] = 0.0
+        raise autoupdate.StepError("nix-store: HTTP error 400")
+    pc.url, pc.storage_pass, pc.fetch_was = "s3://b?region=us-east-1", storage_pass, pc.fetch
+    pc.fetch = lambda url: pc.fetch_was(url.replace("s3://b", "https://builds.example").partition("?")[0])
+    works, pc.realise = pc.realise, realise
+    pc.system(B, n=2)
+    pc.wants(B)
+    for _ in range(12):
+        left[0] = 3000.0
+        assert pc.run() == 1 and not pc.load().get("failed")
+        pc.t += 900
+    left[0] = 600.0                                          # too little to begin with: nothing is counted either
+    assert pc.run() == 1 and not pc.load().get("failed")
+    left[0], pc.realise = 3000.0, lambda path: None
+    assert pc.run() == 0 and pc.current()[1] == B and works
+
+
+def test_a_refusal_from_the_storage_puts_no_pass_into_the_log(update, tmp_path):
+    u = update.NixUpdater(place=tmp_path / "none")
+    body = f"error: HTTP 400: <Error><Code>ExpiredToken</Code><Token-0>{PASS['token']}</Token-0></Error> {PASS['token']} {PASS['secret']}"
+    with pytest.raises(autoupdate.StepError) as e:
+        u.command(["/bin/sh", "-c", "printf '%s' \"$BODY\"; exit 1"],
+                  env={"BODY": body, "AWS_SESSION_TOKEN": PASS["token"], "AWS_SECRET_ACCESS_KEY": PASS["secret"]})
+    assert "HTTP 400" in str(e.value) and "made/up" not in str(e.value)

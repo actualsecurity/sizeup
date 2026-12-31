@@ -104,6 +104,10 @@ def signature(url: str, region: str, d: dict, now: float | None = None) -> dict:
                                         f"Signature={hmac.new(key, text.encode(), hashlib.sha256).hexdigest()}"}
 
 
+class Unfinished(base.StepError):
+    """The pass for the storage ended during a big download: what is here stays, the next try goes on. No fault of the build."""
+
+
 class NixUpdater(base.Updater):
     def __init__(self, *a, place: Path = PLACE, store: Path = STORE, profile: Path = PROFILE, running: Path = RUNNING,
                  booted: Path = BOOTED, keep: Path = NEXT, **kw):
@@ -127,13 +131,17 @@ class NixUpdater(base.Updater):
                                text=True, errors="replace", timeout=timeout, check=False, **kw)
         except (OSError, subprocess.SubprocessError) as e:
             raise base.StepError(f"{Path(argv[0]).name}: {type(e).__name__}: {e}"[:300]) from None
-        lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        # (Amazon's refusals repeat what they were sent: a pass never goes into a log)
+        text = re.sub(r"<([\w-]+)>[^<]*</\1>|<[^>]*>", " ", r.stdout) if "AWS_SESSION_TOKEN" in (kw.get("env") or {}) else r.stdout
+        for name in ("AWS_SESSION_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID"):
+            text = text.replace((kw.get("env") or {}).get(name) or "\0", "...")
+        lines = [ln for ln in text.splitlines() if ln.strip()]
         if r.returncode not in ok:
             said = [ln[:250] for ln in lines if "signature" in ln][-1:] + [ln[:250] for ln in lines[-1:]]
             raise base.StepError(f"{Path(argv[0]).name}: {'; '.join(dict.fromkeys(said)) or f'exit {r.returncode}'}")
         return "\n".join(lines[-40:])
 
-    def storage_pass(self) -> dict:
+    def storage_pass(self, least: float = 60.0) -> dict:
         """The hub's pass for the storage (sizeup/cloud/buildspass.py), an hour long. The sizeup user writes that file: no
         symlink followed, no FIFO waited on, and nothing but what such a pass looks like taken from it."""
         try:
@@ -147,9 +155,9 @@ class NixUpdater(base.Updater):
             if not all(re.fullmatch(r"[A-Za-z0-9/+=]{16,4096}", d[k]) for k in ("key", "secret", "token")):
                 raise ValueError
             left = float(d["until"]) - time.time()
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, RecursionError):
             raise base.StepError("no pass for the storage from the hub yet") from None
-        if left < 60:
+        if left < least:
             raise base.StepError("the pass for the storage is over: waiting for the hub's next one")
         return d
 
@@ -522,16 +530,27 @@ class NixUpdater(base.Updater):
         if self.free() < ROOM:
             self.note("auto-update: little room on the disk: clearing old downloads first")
             self.command(["nix-store", "--gc"], timeout=3600)
-        self.command(["nix-store", "--realise", path, "--add-root", str(self.keep), "--option", "substituters", self.url,
-                      "--option", "trusted-public-keys", self.key, "--option", "require-sigs", "true",
-                      "--option", "narinfo-cache-negative-ttl", "0",
-                      "--option", "narinfo-cache-positive-ttl", "0", "--option", "fsync-store-paths", "true"], timeout=2 * 3600,
-                     **({"env": self.with_pass()} if self.url.startswith("s3://") else {}))
+        try:
+            self.realise(path)
+        except base.StepError:
+            if self.url.startswith("s3://"):
+                try:
+                    self.storage_pass(least=30.0)
+                except base.StepError:
+                    raise Unfinished("the pass for the storage ended during the download") from None
+            raise
         if self.build_of(name) != sha:
             raise base.StepError(f"the system the storage names isn't build {base.short(sha)}", base.PREFLIGHT_EXIT)
         self.same_place(name, sha)
         self.preflight(self.store / name)
         return name
+
+    def realise(self, path: str) -> None:
+        self.command(["nix-store", "--realise", path, "--add-root", str(self.keep), "--option", "substituters", self.url,
+                      "--option", "trusted-public-keys", self.key, "--option", "require-sigs", "true",
+                      "--option", "narinfo-cache-negative-ttl", "0",
+                      "--option", "narinfo-cache-positive-ttl", "0", "--option", "fsync-store-paths", "true"], timeout=2 * 3600,
+                     **({"env": self.with_pass()} if self.url.startswith("s3://") else {}))
 
     def with_pass(self) -> dict:
         """For nix: in its environment only, never in a command line or a file of its own. (A big download that outlives the
@@ -752,6 +771,8 @@ class NixUpdater(base.Updater):
         last = {"at": t0, "from": build, "to": want}
         try:
             new = self.pointer(want)
+            if self.url.startswith("s3://"):
+                self.storage_pass(least=1800.0)              # (time enough for a big download: the station renews it well before)
         except base.StepError as e:
             self.note(f"auto-update: {tag}: {e}: staying on {base.short(build)}; trying again at the next check")
             self.save(st, state="behind", current=build, hub=want, paused="")
@@ -772,6 +793,11 @@ class NixUpdater(base.Updater):
         self.note(f"auto-update: {tag}: downloading (try {n} of {base.MAX_STAGES})")
         try:
             target = self.get(want)
+        except Unfinished as e:
+            st["retry"][want].update(n=n - 1, next_at=0.0, why=str(e))
+            self.note(f"auto-update: {tag}: {e}: going on at the next check")
+            self.save(st, state="behind", current=build)
+            return 1
         except (base.StepError, OSError) as e:
             return self._not_built(st, e, tag, want, build, n, False, last)
         self.adapter_ready(st, name, target, want)

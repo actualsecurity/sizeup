@@ -11,7 +11,8 @@ import threading
 import time
 
 LASTS_S = 3600              # the most Amazon gives a role that is itself using one
-AGAIN_S = 1800              # an earlier one is handed out again while it has this long left
+AGAIN_S = 3000              # an earlier one is handed out again while it has this long left
+FAILED_S = 30               # Amazon didn't answer: not asked again for this long (nobody waits behind the one asking)
 
 
 class BuildsPass:
@@ -20,6 +21,7 @@ class BuildsPass:
         self._sts, self.clock = sts, clock
         self._lock = threading.Lock()
         self._given: dict[str, dict] = {}
+        self._account, self._failed = "", -1e18
 
     def give(self, sid: str) -> dict | None:
         """{key, secret, token, until} for station sid; None when this hub has none to give. Raises when Amazon doesn't
@@ -30,14 +32,17 @@ class BuildsPass:
             had = self._given.get(sid)
             if had and had["until"] - self.clock() > AGAIN_S:
                 return had
+            if 0 <= self.clock() - self._failed < FAILED_S:
+                raise RuntimeError("Amazon didn't answer a moment ago")
+            self._failed = self.clock()                      # (until it has)
             if self._sts is None:
                 import boto3
                 from botocore.config import Config
                 self._sts = boto3.client("sts", config=Config(connect_timeout=2, read_timeout=4, retries={"max_attempts": 2}))
-            account = self._sts.get_caller_identity()["Account"]
+            self._account = account = self._account or self._sts.get_caller_identity()["Account"]
             c = self._sts.assume_role(RoleArn=f"arn:aws:iam::{account}:role/{self.role}", RoleSessionName=f"station-{sid}"[:64],
                                       DurationSeconds=LASTS_S)["Credentials"]
             out = {"key": c["AccessKeyId"], "secret": c["SecretAccessKey"], "token": c["SessionToken"],
                    "until": round(c["Expiration"].timestamp())}
-            self._given[sid] = out
+            self._given[sid], self._failed = out, -1e18
             return out

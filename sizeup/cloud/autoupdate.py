@@ -112,7 +112,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 STABLE_S = 30.0            # the hub says the same build this long before the station asks for it
 REFRESH_S = 600.0          # the want is rewritten this often while the hub answers
-PASS_AGAIN_S, PASS_LEFT_S = 60.0, 1500.0       # a pass for the builds: asked for this often at most, with less than this left
+PASS_AGAIN_S, PASS_LEFT_S = 60.0, 2700.0       # a pass for the builds: asked for this often at most, with less than this left
+NO_PASS_S = 3600.0         # ... this often from a hub that has none to give
 WANT_MAX_AGE_S = 3600.0    # an older want (the hub out of reach): ignored
 QUIET_MAX_S = 300.0        # urgent or past the ceiling: a page / carrier / dispatch holds it this long at most
 QUIET_POLL_S = 5.0
@@ -588,6 +589,9 @@ class Watch:
             return False
         self._pass_asked = now
         return True
+
+    def no_pass(self) -> None:
+        self._pass_asked = self.clock() + NO_PASS_S - PASS_AGAIN_S
 
     def keep_pass(self, d) -> None:
         """The hub's answer, for the updater (root) alone to read; then it looks again."""
