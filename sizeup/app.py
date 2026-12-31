@@ -1062,6 +1062,7 @@ class App:
             prealert={"ring": (cfg.prealert_ring_topic, cfg.prealert_ring_source),
                       "status": (cfg.prealert_status_topic, cfg.prealert_status_source)}, log=log)
         self.cad.pushes = self.pushes
+        self.cad.tests.again = self._page_test_said        # a person's correction of a test page (testnotice.py)
         self.cad.alarms.notifier = self.pushes.notifier(notify.ALERTS)
         # a heard mayday's second look (#1664): another model on the one clip, and the Intel page's entry
         self._mayday_left: dict[str, tuple[dict, list]] = {}      # tid -> (what is asked, the engines not yet tried)
@@ -2796,6 +2797,8 @@ class App:
         untouched card joins the feed's incident, Sources.rematch_page). Nothing alerts; never raises. picked: what
         chose this reading over the page's other one (sizeup/pagepick.py): the card takes it (from_monitor)."""
         try:
+            if self._page_test_reread(page_id, d):
+                return
             inc = self.store.reread(page_id, d, picked=picked)
             if inc is not None:
                 inc.picked = bool(picked)
@@ -2807,10 +2810,27 @@ class App:
         except Exception as e:  # the CAD must never stop the monitor
             log(f"CAD: could not match a page read again: {type(e).__name__}: {e}")
 
+    def _page_test_reread(self, page_id: str, d) -> bool:
+        """A page read again, where a test is in it (testnotice.py reread). True: dealt with."""
+        with self._lock:
+            page = next((p for p in self.pages if p.id == page_id), None)
+        return page is not None and self.cad.tests.reread(      # words: the card from the reading that is no test
+            self.store, page, d, lambda words: self._page_incident(page, page.message_departments,
+                                                                   self._dispatch(words) if words else d))
+
+    def _page_test_said(self, page_id: str, words: str) -> None:
+        """A person's correction of a page noted as a test (testnotice.py said)."""
+        self._page_test_reread(page_id, self._dispatch(words))
+
     def _page_incident(self, page: Page, depts: list[str], d, tones_half: Page | None = None):
         """The page into the monitor's incidents and, through it, the CAD's queue: only when its tones
-        name one of ours (IncidentStore.on_page). Returns the incident, or None."""
-        inc = self.store.on_page(page.id, depts, d, at=page.start)
+        name one of ours (IncidentStore.on_page). Returns the incident, or None. A page that is only a test goes no
+        further than its notice (sizeup/cad/testnotice.py, #1682)."""
+        noted = self.cad.tests.has(page.id)
+        if self.store.is_ours(depts) and not any(page.id in i.pages and i.status == "active" for i in self.store.incidents) \
+                and self.cad.tests.take(page, depts, d, lambda: self.store._geocode(d, depts)):
+            return None
+        inc = self.store.on_page(page.id, depts, d, at=page.start, alone=noted)
         if inc:
             # (never its type, its address or its words in a log: an EMS type is a medical detail)
             log(f"INCIDENT {inc.id} · {inc.category or 'call'} · "
@@ -3517,6 +3537,8 @@ class App:
         if page is not None:
             page.alt_text, page.alt_model = text, model  # type: ignore[attr-defined]
             self._save_page(page)
+            if self.cad.tests.has(cid):      # the other engine hears something else: a card (testnotice.py)
+                self._page_test_reread(cid, self._dispatch(page.raw))
         self.store.set_alt(cid, alt)
         try:
             self.cad.comms.set_alt(cid, alt)

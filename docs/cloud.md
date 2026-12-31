@@ -2210,6 +2210,27 @@ text only, never a pin. The transcript's hover says which and why; `stt_runs` ke
 Health counts the outcomes. Settings > Radios: "2nd reading" on the paging channel (on by default; platform admins). A
 `both` channel already has two readings and is left as it is.
 
+### Test pages: a quiet notice, never a card (#1682)
+
+A page of ours that is only a test ("on a test, test only") makes no card, no alert sound, no push and no "possible
+incoming". The console shows "Test page · Port Chester Fire · 18:12" with the words and Play, at the top of the 60
+Control column (the board: above its feed), for 30 minutes. One department's tests inside that time are one notice. The
+page is in Radio and search like any other. Both dispatch modes. Settings > Dispatch > Test pages, on by default.
+
+- **The rule** (`sizeup/cad/testpage.py`, pure): the words say test ("test only", "only test", "on a test", or "test"
+  twice), there is no call type, address, street, place on the map, cross street or rig, and nothing else is said but
+  the departments on the tones, the time and a count. Up to 2 unknown words (speech-to-text losing the lead-in) pass
+  only with the test said twice or as "test only"; never a word the CAD has for a call or its page rules read as an
+  emergency, a street, place, unit or town, or a word right after a number. In doubt it is a real page.
+- **Every other reading counts** (`sizeup/cad/testnotice.py`): the other engine's, later words, a person's correction.
+  Any of them that is not itself a test makes the card, with its alert (up to 4 hours after the page); empty or garbled
+  words are no reading. That card is its own, never joined to an open call unless it says the same address. A garble
+  that makes a card is the accepted price.
+- **The other way:** a card made from words that now say only a test (and no reading that says otherwise) is dismissed
+  and becomes the notice, unless a person or a feed has touched it. Dismissed as a person's dismissal is: the screens
+  drop it and a phone that was alerted gets the quiet "Cancelled" update, no second sound.
+- The pages taken for tests are kept in `cad.sqlite` (`test_pages`, 7 days), so a restart or takeover keeps them.
+
 ## Phone pre-alert (Tapout)
 
 > "can we bake in the ntfy.sh feed from tapout into this? lets receive that feed as a possible

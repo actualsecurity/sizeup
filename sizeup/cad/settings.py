@@ -759,6 +759,7 @@ class Editor:
         self.cad.eta = eta.Params().with_overrides(d)
         self.cad.weather_speak = bool(d.get("weather_speak", False))     # sizeup/weather.py (#132): off by default
         self.cad.full_dept_rigs = bool(d.get("full_department", True))    # sizeup/cad/fulldept.py: on by default
+        self.cad.test_pages_quiet = bool(d.get("test_pages", True))       # sizeup/cad/testnotice.py: on by default
         self.cad.talking_on = bool(d.get("radio_responding", True))  # sizeup/cad/talking.py: on by default
         self.cad.talking_onscene_on = bool(d.get("radio_onscene", True))
         a = ov.get(ATC_SECTION) or {}
@@ -1949,6 +1950,7 @@ class Editor:
                 "weather_speak": {"value": bool(d.get("weather_speak", False)), "default": False, "edited": "weather_speak" in d},
                 "full_department": {"value": bool(d.get("full_department", True)), "default": True,
                                     "edited": "full_department" in d},
+                "test_pages": {"value": bool(d.get("test_pages", True)), "default": True, "edited": "test_pages" in d},
                 "radio_responding": {"value": bool(d.get("radio_responding", True)), "default": True,
                                      "edited": "radio_responding" in d},
                 "radio_onscene": {"value": bool(d.get("radio_onscene", True)), "default": True,
@@ -3119,7 +3121,7 @@ class Editor:
                 return self._commit([("dispatch", key, v if v else REMOVE)], op, [("dispatch", key, cur, v)])
             if action == "reset":
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, False)])
-        elif key in ("full_department", "radio_responding", "radio_onscene"):  # by themselves: fulldept.py, talking.py
+        elif key in ("full_department", "test_pages", "radio_responding", "radio_onscene"):  # fulldept, testnotice, talking
             cur = bool((ov.get("dispatch") or {}).get(key, True))
             if action == "set":
                 v = body.get("value")
@@ -3138,7 +3140,8 @@ class Editor:
                 return self._commit([("dispatch", key, REMOVE)], op, [("dispatch", key, cur, dflt)])
         else:
             raise CadError(f"key: a template ({', '.join(k for k, _ in WORDING)}), tones, tones/<town>, "
-                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak, full_department, radio_responding, radio_onscene or {', '.join(eta.KEYS)}")
+                           f"lead_in_joint_only/<town>, channels, voice, speed, weather_speak, full_department, test_pages, "
+                           f"radio_responding, radio_onscene or {', '.join(eta.KEYS)}")
         raise CadError("action: set, reset, reset_section, preview or voice_preview")
 
     def _voice_ids(self) -> list[str]:
@@ -5108,13 +5111,13 @@ class Editor:
             self._tones(d["tones"])
         if "channels" in d:
             self._channels(d["channels"])
-        if set(d) - {"tones", "channels", "voice", "speed", "weather_speak", "full_department", *eta.KEYS}:
-            raise CadError("overrides.dispatch: tones, channels, voice, speed, weather_speak, full_department and "
+        switches = ("full_department", "test_pages", "radio_responding", "radio_onscene", "weather_speak")
+        if set(d) - {"tones", "channels", "voice", "speed", *switches, *eta.KEYS}:
+            raise CadError(f"overrides.dispatch: tones, channels, voice, speed, {', '.join(switches)} and "
                            f"{', '.join(eta.KEYS)} only")
-        if "full_department" in d and not isinstance(d["full_department"], bool):
-            raise CadError("overrides.dispatch.full_department: true or false")
-        if "weather_speak" in d and not isinstance(d["weather_speak"], bool):
-            raise CadError("overrides.dispatch.weather_speak: true or false")
+        for k in switches:
+            if k in d and not isinstance(d[k], bool):
+                raise CadError(f"overrides.dispatch.{k}: true or false")
         for k, v in (ov.get(channels_mod.SECTION) or {}).items():
             try:
                 channels_mod.clean(k, v)

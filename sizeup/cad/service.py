@@ -46,6 +46,7 @@ from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
 from sizeup.cad.notices import Notices
 from sizeup.cad.routenotices import RouteNotices
+from sizeup.cad.testnotice import TestNotices
 from sizeup.cad.footprints import LOTS, Footprints
 from sizeup.cad import livespot
 from sizeup.cad.ownbuildings import OwnBuildings
@@ -558,6 +559,7 @@ class Cad:
         self.notif = Notif(self)
         self.notices = Notices(self)                  # ... and one that stays up until its time (notices.py)
         self.route_notices = RouteNotices(self)       # a road closed on a rig's way to a call (routenotices.py)
+        self.tests = TestNotices(self)                # a page that is only a test: a quiet notice (testnotice.py)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit
         # whole on its maps; .gaz the gazetteer's address points (the app sets it)
         self.footprints = Footprints(self)
@@ -730,7 +732,7 @@ class Cad:
         """The incident sources (#297): the tiers, the acting primary, the possible-incoming notices (never breaks the
         console)."""
         try:
-            return self.sources.state(now)
+            return dict(self.sources.state(now), tests=self.tests.shown(now))
         except Exception as e:  # noqa: BLE001
             self.log(f"CAD: incident sources: {type(e).__name__}")
             return None
@@ -751,7 +753,8 @@ class Cad:
             self.auto.on_radio_text(tid)                  # 60 Control sends mutual aid back: offered (mareturn.py)
         finally:
             try:
-                self.sources.consider_radio(tid)
+                if not self.tests.quiet(tid):             # a test is never a "possible incoming" (testnotice.py)
+                    self.sources.consider_radio(tid)
             except Exception as e:  # noqa: BLE001 - a notice never stops the transcript
                 self.log(f"CAD: possible incoming: {errkind(e)}")
             try:                                          # "alert level N" for the airport (#369)
@@ -1547,6 +1550,7 @@ class Cad:
         start and every TICK_S), each one a line in the hub log."""
         done = self.store.expire_until(now)
         self.notices.sweep()                          # "back online" closed; an unaccepted one that is over (notices.py)
+        self.tests.sweep(now)                         # a test page's notice past its 30 minutes
         for d in done:
             until = datetime.fromtimestamp(d["until_at"], TZ).strftime("%m/%d %H:%M")
             self.log(f"CAD: {d['number'] or d['id']}: until {until} passed: "

@@ -2232,6 +2232,7 @@ function sDispatch(panel) {
       el("span", "pill tx-off", d.transmit.enabled ? "Transmit on" : "Transmit off"), el("p", "dim small", "No radio interface")),
     d.weather_speak ? sWeatherSpeak(d.weather_speak) : null,
     d.full_department ? sFullDept(d.full_department) : null,
+    d.test_pages ? sTestPages(d.test_pages) : null,
     d.radio_responding ? sRadioResponding(d.radio_responding) : null,
     d.radio_onscene ? sRadioOnscene(d.radio_onscene) : null,
     S.data.reminders ? sReminders(S.data.reminders) : null);
@@ -2306,6 +2307,17 @@ function sFullDept(f) {
   return sCard(sCardHead("Full department", f.value ? "on" : "off",
     sHelp("A full department call with no rig named in the page or the county's first entry: its rigs go on as dispatched. "
       + "One that has not moved is taken off when its pair responds, and stays free for another call.")), lab);
+}
+
+// A page that is only a test (sizeup/cad/testpage.py): a quiet notice instead of a card. On by default.
+function sTestPages(t) {
+  const [lab, cb] = sCheck("Test pages as a notice", t.value,
+    "A page that says only test: no card, no sound, no push; a notice for 30 minutes");
+  cb.addEventListener("change", () => sPost("dispatch", { action: "set", key: "test_pages", value: cb.checked },
+    cb.checked ? "Test pages: a notice" : "Test pages: a card"));
+  return sCard(sCardHead("Test pages", t.value ? "notice" : "card",
+    sHelp("Only when the page says test and names no call type, place or rig, with nothing else said but the department, "
+      + "the time and a count. Anything else makes a card as always.")), lab);
 }
 
 // Whether a rig that talks with 60 Control after the page is shown Responding (sizeup/cad/talking.py). On by default.
