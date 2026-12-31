@@ -1,5 +1,5 @@
 """Settings > Users with drivers lists alone deciding who drives (#1678, #1503): the chief's own car, the drivers
-list's words, "Drives no rig yet", no rig ticks on a qualification, and a person's recent duty checks (#1680). Headless
+list's words, "Drives no rig yet", and a person's recent duty checks (#1680). Headless
 Chromium against a real WebServer and CAD, the newer hub's answers put into its own here (skipped where Playwright isn't
 installed, as on CI). Invented data."""
 import time
@@ -144,21 +144,6 @@ def test_a_driving_qualification_with_no_rig_is_marked_on_the_row(on, browser, w
     on.cad.settings_post("driver_lists", {"action": "add", "id": me, "unit": "E91"})
     pg.evaluate("sLoad()")
     pg.wait_for_function("!document.querySelector('.s-p-norig')")
-    done(pg)
-
-
-@pytest.mark.parametrize("width", WIDTHS)
-def test_a_qualification_has_no_rig_ticks(on, browser, width):  # noqa: F811
-    units(on)
-    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [], width=width)
-    pg.locator(".s-kinds").first.wait_for()                                   # a hub from before: as it was
-    posted = []
-    pg.on("request", lambda r: posted.append(r.url) if r.method == "POST" else None)
-    newer(pg, {}, [])
-    pg.wait_for_function("!document.querySelector('.s-kinds') && S.data.rig_location.cars")
-    assert pg.get_by_label("ECC: counts as a driver").is_checked() and posted == []
-    shot(pg, f"quals-{width}", "#s-users")
-    fits(pg)
     done(pg)
 
 

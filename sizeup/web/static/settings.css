@@ -95,7 +95,6 @@
   .s-quals { display: flex; flex-wrap: wrap; gap: var(--s-3); border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .s-quals .check { min-block-size: var(--ctl); }
   .s-drives { grid-column: 1 / -1; }
-  .s-kinds { flex: 1 1 100%; padding-inline-start: var(--s-3); }
 
   .chip.s-state.default { --c: var(--dim); }
   .chip.s-state.edited { --c: var(--ok); }

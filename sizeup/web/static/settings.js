@@ -2606,10 +2606,6 @@ function sTitleList(p, list, title, help) {
     else li.append(sBtn("Remove", "", () => sAsk(roles ? sRemoveRole(p, x) : `Remove ${label}? It comes off everyone who has it.`,
       () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
     if (co) li.append(sCompanyRigs(p, x, send));
-    // (a hub with `cars` counts the drivers list alone, #1678: the kinds do nothing, and stay stored)
-    if (list === "quals" && x.driver && (p.unit_kinds || []).length && !Array.isArray(S.data.rig_location.cars)) {
-      li.append(sQualKinds(p, x));
-    }
     ol.append(li);
   });
   if (!rows.length) ol.append(el("li", "empty", "None"));
@@ -2634,46 +2630,6 @@ function sTitleList(p, list, title, help) {
     if (S.deferred && S.section === "users") sRender(true, true);      // (added with Enter: the new row shows now)
   });
   return sCard(sCardHead(title, "", help ? sHelp(help) : null), ol, f);
-}
-
-// The kinds of rig a driver's qualification covers (#1475), a tick a kind; none: every rig. It decides who counts as
-// driving a rig, never which rigs a person is offered.
-function sQualKinds(p, q) {
-  const have = sKindsWant.get(q.id) || sKindsStored(q.id), set = el("fieldset", "s-quals s-kinds");
-  const legend = el("legend", "", have.length ? "Rigs" : "Rigs · every rig");
-  legend.title = "The kinds of rig this counts as a driver for; none selected: every rig. A person's drivers list stays as it is";
-  set.append(legend);
-  const names = new Map([...p.unit_kinds.map((k) => [k.id, k.name]),
-    ...have.filter((id) => !p.unit_kinds.some((k) => k.id === id)).map((id) => [id, `${id} (not offered)`])]);
-  for (const [id, name] of names) {
-    const [label, box] = sCheck(name, have.includes(id));
-    box.value = id;
-    box.dataset.key = `qual-${q.id}-${id}`;
-    box.setAttribute("aria-label", `${q.short}: ${name}`);
-    box.addEventListener("change", () => {
-      // every tick as it stands here, one still being saved too; a kind that isn't offered any more is let go
-      const kinds = [...set.querySelectorAll("input:checked")].map((i) => i.value).filter((k) => p.unit_kinds.some((u) => u.id === k));
-      sSaveKinds(q, kinds);
-    });
-    set.append(label);
-  }
-  return set;
-}
-
-const sKindsStored = (id) => (S.data.profiles.quals.find((x) => x.id === id) || {}).kinds || [];
-const sKindsWant = new Map();            // qualification id -> the kinds ticked, while they are being saved
-// One save at a time, the last ticks after it: each save says every kind, so one overtaken by an older one undid a tick.
-async function sSaveKinds(q, kinds) {
-  const saving = sKindsWant.has(q.id);
-  sKindsWant.set(q.id, kinds);
-  if (saving) return;
-  let sent, ok;
-  do {
-    sent = sKindsWant.get(q.id);
-    ok = await sPost("profiles", { list: "quals", action: "edit", id: q.id, kinds: sent }, `${q.short}: rigs saved`, true);
-  } while (ok && sKindsWant.get(q.id) !== sent);
-  sKindsWant.delete(q.id);
-  if (!ok) for (const i of document.querySelectorAll(`#s-users input[data-key^="qual-${q.id}-"]`)) i.checked = sKindsStored(q.id).includes(i.value);
 }
 
 const S_APP_DEFAULT = "firefighter";     // rbac.APP_DEFAULT: everyone's until set, and it stays
