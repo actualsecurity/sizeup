@@ -866,6 +866,10 @@ class Alarms:
         Anyone else's (DOT Dispatch 1's buses, #190) is a notice, and its flag may turn out stuck (Windows.flag)."""
         return self.channel_key(t) in self.config()["channels"] or self._ours(str(t.get("rig") or ""))
 
+    def says(self, text: str) -> bool:
+        """These words hold one of the alarm phrases (as set in Settings)."""
+        return bool(find(text, self.config()["keywords"])[0])
+
     def on_traffic(self, t: dict) -> dict | None:
         """A transmission (new, or with new text): the alarm it raises or updates, None for none.
         t: {id, start, end, source, talkgroup, unit, rig, radio_id, text, emergency?}. The emergency button on a

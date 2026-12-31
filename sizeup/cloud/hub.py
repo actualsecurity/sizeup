@@ -2038,7 +2038,7 @@ class HubApp(SecondReading, App):
         t = next((x for x in list(self.store.loose) + [x for i in self.store.incidents for x in i.traffic]
                   if x.id == cid), None)
         before = None
-        if t is None and not quiet:
+        if t is None:
             before = self.cad.store.one("SELECT text, status, end FROM radio_traffic WHERE id = ?", (cid,))
         mine = t is not None and "late_fill" not in t.__dict__ and not str(t.text or "").strip()
         if mine:                                  # (its first words: late when long after air)
@@ -2058,8 +2058,11 @@ class HubApp(SecondReading, App):
                 tr.late = late                                    # type: ignore[attr-defined]
                 first = not str(before.get("text") or "").strip()
                 tr.late_fill = first and self._late_fill(row.get("end"))      # type: ignore[attr-defined]
-                self._alarm(tr, words)
-                if not late and new:
+                if quiet:                                 # (#1697: the catch-up's: an alarm phrase only)
+                    self._alarm_quiet(tr, words)
+                else:
+                    self._alarm(tr, words)
+                if not late and new and not quiet:
                     self._atc(tr, new)
         return changed
 
@@ -2589,6 +2592,8 @@ class HubApp(SecondReading, App):
     def _station_gave_up(self, tid: str, why: str) -> int:
         """(#927) A transmission whose station text isn't coming: shed ("skipped", the catch-up's), never "error" (a
         flagged error is never run again), its station_wait kept (flagged) so its text still fills it. 1 if marked."""
+        if not self.mdb.is_waiting(tid):          # (#1697: its text or its hand-over to the pool came while we asked)
+            return 0
         item, _key = self._find(tid)
         if item is not None:
             if (getattr(item, "text", "") or "").strip() or item.status not in ("pending", "remote"):

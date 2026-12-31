@@ -2038,12 +2038,13 @@ flag. It shows "Transcribing on the station (whisper)", and the text fills the s
 - **Never stuck, never shed early:** a row is marked shed (`skipped`, so the catch-up runs it from the hub's clip)
   only on evidence that its text isn't coming. When sizeup on the station starts again (a new `proc` in its state
   post: a crash, a kill, an update, a reboot), the hub asks the new process which waiting clips it still has
-  (`stt_held`, again 2 min later) and sheds the ones it doesn't know. The backstop, for an older station too: a row
-  older than whisper ever keeps a clip waiting (`MAX_WAIT_S`, 3 h) + 15 min. A station that is only offline is never
+  (`stt_held`, again 2 min later) and sheds the ones it doesn't know. One whose text or hand-over to the pool still waits
+  in the station's outbox (queued by the process that stopped) counts as sent, and stays as it is (#1697).
+  The backstop, for an older station too: a row older than whisper ever keeps a clip waiting (`MAX_WAIT_S`, 3 h) + 15 min. A station that is only offline is never
   shed: its queue lives on and its fills come when it is back. Its text still fills a shed row if it comes. A clip
   saved at a stop keeps `landed` in `stt-queue.json`, so after the restart its text is a fill too, and the new
   process says it holds it. The station refuses a catch-up of a clip still waiting for its first text.
-- **Late words still alarm:** a fill whose row has a text already (another engine's, the catch-up's) is a run, not
+- **Late words still alarm:** the catch-up is quiet, except for an alarm phrase in what it reads (#1697). a fill whose row has a text already (another engine's, the catch-up's) is a run, not
   the text, but its words still reach the alarms (deduped by id). Words that come over 2 min after air alarm labelled
   late ("raised N min late", at the transmission's own time); past the alarms' age (30 min + 10 %) they are a notice,
   never pushed.
