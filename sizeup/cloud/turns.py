@@ -14,11 +14,12 @@ important station goes first; the primary last. A turn ends when the station run
 worked before, for WELL_S. When it went back to its old build, or isn't as it was after SWITCH_S, that build stops for all
 the others until the hub moves on. Going back never needs a turn.
 
-What must outlive this hub process (whose turn, what stopped) is in hub.sqlite; a hub that can't write it gives none."""
+What must outlive this hub process (whose turn, what stopped, since when one lets others go first) is in hub.sqlite; a hub that can't write it gives none."""
 
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Callable
 
@@ -31,6 +32,8 @@ WELL_S = 120.0              # ... and for this long, before the next one
 SILENT_S = 180.0            # a new hub process waits this long for a station's first report before it calls it silent
 FIRST_S = 2 * 3600.0        # how long a station waits for less important ones to go first
 SKEW_S = 60.0
+HELD, FIRST = "another station has its turn", "another station goes first"
+LATE_S = 30.0               # a switch begun at the end of a turn is in the station's posts by then
 
 
 def _jobs(v: dict) -> dict:
@@ -47,7 +50,8 @@ class Turns:
         """members: the stations the hub takes, each a StationState (Hub.taken)."""
         self.db, self.members, self.log, self.clock = db, members, log, clock
         self.started = clock()
-        self.asked: dict[str, tuple[str, float]] = {}        # station: (build, since when it has asked)
+        self.asked: dict[str, float] = {}                    # station: since when it has let less important ones go first
+        self._lock = threading.Lock()                        # (each station's post has a thread of its own)
         self._said: dict[str, tuple[str, str]] = {}
         self.held, self.stop = None, None                    # whose turn; the build that stopped
         self._loaded = False
@@ -65,18 +69,22 @@ class Turns:
         need = {"held": {"station", "to", "at", "until", "began", "well", "proc", "jobs"}, "stop": {"station", "to", "at", "why"}}
         for k, fields in need.items():
             setattr(self, k, d[k] if isinstance(d.get(k), dict) and fields <= set(d[k]) else None)
+        asked = d.get("asked") if isinstance(d.get("asked"), dict) else {}
+        self.asked = {k: float(t) for k, t in asked.items() if isinstance(t, (int, float))}
         self._loaded = True
 
-    def _keep(self, held: dict | None, stop: dict | None) -> None:
+    def _keep(self, held: dict | None, stop: dict | None, asked: dict | None = None) -> None:
         """Written first: what isn't kept isn't given."""
-        self.db.put(KEY, json.dumps({"held": held, "stop": stop}, separators=(",", ":")))
-        self.held, self.stop = held, stop
+        asked = self.asked if asked is None else asked
+        self.db.put(KEY, json.dumps({"held": held, "stop": stop, "asked": asked}, separators=(",", ":")))
+        self.held, self.stop, self.asked = held, stop, asked
 
     # -- the word in the answer to a station's post ----------------------------------------------------------------
 
     def word(self, me) -> dict:
         try:
-            return self._word(me, self.clock())
+            with self._lock:                                 # (one decision at a time: never two turns)
+                return self._word(me, self.clock())
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post; and no turn from a hub in doubt
             self.log(f"turns: not decided: {type(e).__name__}: {str(e)[:120]}")
             return {"on": True, "why": "the hub can't tell now"}
@@ -85,18 +93,20 @@ class Turns:
         self._load()
         members = self.members()
         if len(members) < 2:
-            if self.held or self.stop:
-                self._keep(None, None)
+            if self.held or self.stop or self.asked:
+                self._keep(None, None, {})
             return {"on": False}
         views = {m.id: m.turn(now) for m in members}
         self._step(views, now)
         v = views.get(me.id)
         if v is None:
-            return {"on": True, "why": "the hub doesn't take this station"}
+            return {"on": False}                             # (one the hub doesn't take covers nothing)
         u, h = v["update"], self.held
         if h and h["station"] == me.id:
             if h["began"] is not None:
                 return {"on": True, "why": "its turn has begun"}
+            if now >= h["until"]:
+                return {"on": True, "why": "its turn is over"}
             why, who = self._why_not(v, h["to"], views, members, now)
             if not why:
                 return {"on": True, "for": h["to"], "left": round(h["until"] - now, 1)}
@@ -104,28 +114,34 @@ class Turns:
             self._keep(None, self.stop)
             return {"on": True, "why": why}
         to = u["to"] or ""
+        if u["state"] == "current":
+            self._let_first(me.id, None)
         if u["state"] != "deferred" or (u["hold"] or {}).get("phase") != "turn" or not FULL_SHA.fullmatch(to):
-            self.asked.pop(me.id, None)
-            return {"on": True, "why": ""}
-        if self.asked.get(me.id, ("", 0.0))[0] != to:
-            self.asked[me.id] = (to, now)
+            return {"on": True, "why": ""}                   # (a page came in between, say: it goes on waiting from when it did)
         why, who = self._why_not(v, to, views, members, now)
         if (why, who) != self._said.get(me.id, ("", "")):
             self._said[me.id] = (why, who)
             if why:
                 self.log(f"turns: {me.id} waits with {short(to)}: {why} ({who})")
         if why:
+            # (only that wait is limited, over new builds and pages in between too; one for another reason starts it anew)
+            if why != HELD:
+                self._let_first(me.id, self.asked.get(me.id, now) if why == FIRST else None)
             return {"on": True, "why": why}
         self._keep({"station": me.id, "to": to, "at": now, "until": now + TURN_S, "began": None, "well": None,
                     "proc": v["proc"], "jobs": sorted(k for k, j in _jobs(v).items() if j["working"])}, self.stop)
-        self.asked.pop(me.id, None)
         self.log(f"turns: {me.id} may switch to {short(to)}")
         return {"on": True, "for": to, "left": TURN_S}
+
+    def _let_first(self, sid: str, since: float | None) -> None:
+        if self.asked.get(sid) != since:
+            asked = {k: t for k, t in self.asked.items() if k != sid}
+            self._keep(self.held, self.stop, asked if since is None else {**asked, sid: since})
 
     def _why_not(self, v: dict, to: str, views: dict, members: list, now: float) -> tuple[str, str]:
         """(why, which station or job)."""
         if self.held and self.held["station"] != v["id"]:
-            return "another station has its turn", self.held["station"]
+            return HELD, self.held["station"]
         if self.stop and same_build(self.stop["to"], to):
             return "this build went wrong on another station", self.stop["station"]
         if v["jobs"] is None:
@@ -142,10 +158,10 @@ class Turns:
             share = [_jobs(o)[key] for _, o in others if key in _jobs(o)]
             if share and not any(j["working"] is True for j in share):
                 return "no other station covers one of its channels now", key
-        if v["id"] in self.asked and now - self.asked[v["id"]][1] < FIRST_S:         # (not once it has its turn)
+        if self.held is None and now - self.asked.get(v["id"], now) < FIRST_S:
             for m, o in others:
                 if _rank(o) < _rank(v) and self._still_to_go(m, o, to):
-                    return "another station goes first", o["id"]
+                    return FIRST, o["id"]
         return "", ""
 
     @staticmethod
@@ -173,10 +189,17 @@ class Turns:
         u = v["update"]
         mine = u["began"] is not None and u["began"] >= h["at"] - SKEW_S
         if h["began"] is None:
-            if not mine and (v["proc"] == h["proc"] or u["state"] == "deferred"):    # (sizeup alone started again)
-                if now >= h["until"]:
+            if not mine and not (same_build(v["build"], h["to"]) and v["proc"] != h["proc"]):
+                # (its updater writes down that it switches before it does: a post from well after the end that says
+                # nothing of it means it didn't. No post: it may be switching right now)
+                heard = v["last_state"] is not None and v["last_state"] > h["until"] + LATE_S
+                elsewhere = u["state"] in ("current", "behind", "paused", "failed", "failed-before") or \
+                    bool(u["to"]) and not same_build(u["to"], h["to"])
+                if heard or elsewhere:
                     self.log(f"turns: {h['station']} didn't use its turn")
                     self._keep(None, self.stop)
+                elif now >= h["until"] + SWITCH_S:
+                    self._stopped(h, "not heard of since its turn", now, jobs=h["jobs"])
                 return
             h = dict(h, began=now)
             self._keep(h, self.stop)
@@ -204,7 +227,8 @@ class Turns:
             return "it is still updating"
         if not same_build(v["build"], to):
             return f"it runs {short(v['build'])}"
-        out = [k for k in jobs if k in _jobs(v) and v["jobs"][k]["working"] is not True]     # (one turned off isn't missed)
+        # (one an admin turned off is listed so, and not missed; one the new build no longer lists is)
+        out = [k for k in jobs if (j := v["jobs"].get(k)) is None or j["assigned"] and j["working"] is not True]
         return f"{', '.join(out[:3])} not back" if out else ""
 
     def _stopped(self, h: dict, why: str, now: float, jobs: list | None = None) -> None:

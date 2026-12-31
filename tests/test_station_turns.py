@@ -26,7 +26,7 @@ class Station:
     def __init__(self, sid, *jobs, primary=False):
         self.id, self.status = sid, {}
         self.v = {"id": sid, "primary": primary, "connected": True, "reported": True, "build": A, "proc": "p1",
-                  "jobs": {k: {"assigned": True, "working": True, "why": ""} for k in jobs}, "busy": [],
+                  "last_state": 0.0, "jobs": {k: {"assigned": True, "working": True, "why": ""} for k in jobs}, "busy": [],
                   "update": {"active": False, "state": "current", "phase": None, "to": None, "hold": None, "failed": {},
                              "began": None, "ended": None, "result": None}}
 
@@ -63,6 +63,9 @@ def fleet():
     def post(after=5.0):
         """Every station posts once: who may go."""
         f.t += after
+        for s in f.all:
+            if s.v["connected"]:
+                s.v["last_state"] = f.t
         f.words = {s.id: f.turns.word(s) for s in f.all}
         return [sid for sid, w in f.words.items() if w.get("for")]
     f.post = post
@@ -160,7 +163,11 @@ def test_a_turn_nobody_uses_runs_out(fleet):
     fleet.three.v["connected"] = False
     fleet.three.v["proc"] = "p2"                             # (sizeup alone started again: still waiting for quiet)
     fleet.t += turns.TURN_S
-    fleet.turns.word(fleet.two)                              # (it says nothing any more)
+    fleet.turns.word(fleet.two)                              # (it says nothing: it may be switching right now)
+    assert fleet.turns.held["station"] == "three"
+    fleet.three.v.update(connected=True, last_state=fleet.t + 60)
+    fleet.t += 60
+    fleet.turns.word(fleet.two)
     assert fleet.turns.held is None and fleet.turns.stop is None
 
 
@@ -188,6 +195,74 @@ def test_a_new_hub_knows_whose_turn_it_is_and_waits_for_every_station(fleet):
         assert fleet.post() == []
     fleet.one.v["reported"] = True
     assert fleet.post() == ["two"]
+
+
+def test_silent_since_its_turn_is_a_station_that_may_be_down(fleet):
+    fleet.three.wants()
+    fleet.post()
+    fleet.three.v["connected"] = False
+    fleet.two.wants()
+    assert fleet.post(turns.TURN_S + 100) == [] and fleet.turns.held
+    assert fleet.post(turns.SWITCH_S) == [] and fleet.turns.stop["station"] == "three"
+
+
+def test_two_posts_at_the_same_moment_never_give_two_turns(fleet, monkeypatch):
+    import threading
+    import time
+    put = fleet.db.put
+    monkeypatch.setattr(fleet.db, "put", lambda *a: (time.sleep(0.02), put(*a)), raising=False)
+    for s in fleet.all:
+        s.wants()
+    fleet.turns.asked = {s.id: -1e9 for s in fleet.all}      # each has waited long enough to go before the others
+    fleet.turns._loaded = True
+    words = []
+    threads = [threading.Thread(target=lambda s=s: words.append(fleet.turns.word(s))) for s in fleet.all]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len([w for w in words if w.get("for")]) == 1
+
+
+def test_a_build_that_loses_a_channel_is_not_everything_back(fleet):
+    fleet.three.wants()
+    fleet.two.wants()
+    fleet.post()
+    del fleet.three.v["jobs"]["fm:Harbor"]
+    fleet.switch(fleet.three)
+    for _ in range(400):
+        assert fleet.post() == []
+    assert "fm:Harbor" in fleet.turns.stop["why"]
+
+
+def test_a_channel_turned_off_meanwhile_is_not_missed(fleet):
+    fleet.three.wants()
+    fleet.post()
+    fleet.three.v["jobs"]["fm:Harbor"] = {"assigned": False, "working": False, "why": "off"}
+    fleet.switch(fleet.three)
+    fleet.post()
+    fleet.post(turns.WELL_S)
+    fleet.post()
+    assert fleet.turns.held is None and fleet.turns.stop is None
+
+
+def test_the_primary_gets_there_though_pages_come_in_between_and_the_hub_restarts(fleet):
+    for n in range(400):
+        fleet.one.wants()
+        if n % 10 == 0:
+            fleet.one.v["update"]["hold"] = {"phase": "busy", "why": "a page"}
+        if n % 50 == 0:
+            fleet.turns = fleet.new_hub()
+        if fleet.post(60.0) == ["one"]:
+            break
+    assert fleet.t <= 1000 + turns.FIRST_S + 900 and fleet.turns.held["station"] == "one"
+
+
+def test_a_crash_or_another_build_is_no_switch(fleet):
+    fleet.three.wants()
+    fleet.post()
+    fleet.three.v["update"].update(state="updating", phase="build", to=C, active=True, hold=None)
+    fleet.three.v["proc"] = "p2"
+    fleet.post()
+    assert fleet.turns.held is None and fleet.turns.stop is None
 
 
 def test_no_turn_that_is_not_written_down(fleet):
@@ -249,6 +324,58 @@ def test_no_word_from_the_hub_no_switch(side):
     os.utime(side.turn, (old, old))
     os.utime(side.want, (old, old))
     assert side.u.read_turn(B) == ("turn", "no word from the hub")
+
+
+def test_one_station_goes_without_the_hub_too(side):
+    side.w.turn({"on": False})
+    old = side.turn.stat().st_mtime - 2 * autoupdate.TURN_MAX_AGE_S
+    os.utime(side.turn, (old, old))
+    os.utime(side.want, (old, old))
+    assert side.u.read_turn(B) == ("", "")
+
+
+def test_a_clock_set_back_makes_no_old_turn_new(side):
+    side.w.turn({"on": True, "for": B, "left": 900.0})
+    later = side.turn.stat().st_mtime + 600
+    os.utime(side.turn, (later, later))
+    assert side.u.read_turn(B) == ("turn", "no word from the hub")
+
+
+@pytest.fixture
+def waits(side, monkeypatch):
+    """An updater that is ready, on a clock of the test's; side.then(n) after each of its sleeps."""
+    u = side.u
+    side.t, side.then, side.n = 1e6, lambda n: None, 0
+    monkeypatch.setattr(u, "clock", lambda: side.t)
+    monkeypatch.setattr(u, "settings", lambda: {})
+    monkeypatch.setattr(u, "hold", lambda: {"hard": [], "stt": 0, "text": ""})
+    monkeypatch.setattr(u, "urgent", lambda *a: "")
+    monkeypatch.setattr(u, "descends", lambda *a: True)
+    monkeypatch.setattr(u, "read_turn", lambda sha: ("turn", "another station has its turn"))
+
+    def sleep(s):
+        side.t, side.n = side.t + s, side.n + 1
+        assert side.n < 5000
+        side.then(side.n)
+    monkeypatch.setattr(u, "sleep", sleep)
+    side.go = lambda: u.pick_moment(dict(u.load(), state="deferred", to=B, pending={"sha": B, "seen": side.t - 9e4, "behind": side.t - 9e4}),
+                                    "t", A, B, B, False)
+    return side
+
+
+def test_a_late_station_that_waits_for_its_turn_takes_the_newer_build(waits):
+    waits.then = lambda n: n == 3 and waits.want.write_text(C + "\n")
+    assert waits.go()[0] is False and waits.n <= 4 and waits.u.load()["state"] == "behind"
+
+
+def test_a_long_wait_ends_the_run_and_shows_as_behind(waits):
+    hold = []
+    waits.then = lambda n: hold.append(waits.u.load()["hold"])
+    assert waits.go()[0] is False and waits.t - 1e6 <= autoupdate.TURN_WAIT_S + 60
+    said = {"state": "deferred", "to": B, "hold": hold[0]}
+    assert autoupdate.describe(A, B, said, now=waits.t)["state"] == "behind"
+    said["hold"] = dict(hold[0], behind=waits.t - 600)
+    assert autoupdate.describe(A, B, said, now=waits.t)["state"] == "deferred"
 
 
 def test_a_station_from_before_turns_goes_as_ever(side):

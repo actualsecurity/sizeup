@@ -114,6 +114,8 @@ STABLE_S = 30.0            # the hub says the same build this long before the st
 REFRESH_S = 600.0          # the want is rewritten this often while the hub answers
 TURN_REFRESH_S = 20.0      # the hub's word on this station's turn (turns.py) is rewritten this often while it answers
 TURN_MAX_AGE_S = 60.0      # an older one says nothing: no switch without the hub's word
+TURN_WAIT_S = 3600.0       # waited this long for its turn: the run ends (its unit has 3 h), the next one goes on
+TURN_LATE_S = 6 * 3600.0   # behind for this long and still waiting for its turn: "behind", which Health says
 WANT_MAX_AGE_S = 3600.0    # an older want (the hub out of reach): ignored
 QUIET_MAX_S = 300.0        # urgent or past the ceiling: a page / carrier / dispatch holds it this long at most
 QUIET_POLL_S = 5.0
@@ -489,7 +491,9 @@ def describe(build: str, hub: str, upd: dict | None, now: float | None = None) -
         # built and checked, the switch waits for its moment (moment()): bounded, so not "behind"
         why = str(hold.get("why") or "")[:100]
         if hold.get("phase") == "turn":
-            return {"state": "deferred", "text": f"updating {short(build)} -> {short(hub)}: ready, one station at a time"
+            behind = hold.get("behind")
+            long = isinstance(behind, (int, float)) and now - behind >= TURN_LATE_S
+            return {"state": "behind" if long else "deferred", "text": f"updating {short(build)} -> {short(hub)}: ready, one station at a time"
                                                  + (f" ({why})" if why else "") + win}
         return {"state": "deferred", "text": f"updating {short(build)} -> {short(hub)}: staged, switching by "
                                              f"{_clock(until)}" + (f" ({why})" if why else "") + win}
@@ -1748,9 +1752,11 @@ class Updater:
             on, whose, until, why = bool(d["on"]), str(d["for"]), float(d["until"]), str(d["why"])
         except (ValueError, KeyError, TypeError):
             return "turn", "the hub's word can't be read"
-        if now - at > TURN_MAX_AGE_S:
+        if not on:                                           # (one station: with or without the hub, as ever)
+            return "", ""
+        if not -5 <= now - at <= TURN_MAX_AGE_S:             # (from the future: the clock was set back)
             return "turn", "no word from the hub"
-        if not on or same_build(whose, sha) and now < until:
+        if same_build(whose, sha) and now < until:
             return "", ""
         return "turn", why or "waiting for its turn"
 
@@ -1887,15 +1893,16 @@ class Updater:
             # chased (the staged one goes first); the hub going back (to this station's build) or elsewhere still
             # stops this switch
             w = self.read_want() if not only else ""
-            if w and not same_build(w, want) and not (late and w in ahead):
-                if late and not same_build(w, build) and self.descends(w, sha):
+            chase = phase == "turn"      # (only its turn holds it, for who knows how long: always the newest build then)
+            if w and not same_build(w, want) and (chase or not (late and w in ahead)):
+                if late and not chase and not same_build(w, build) and self.descends(w, sha):
                     ahead.add(w)
                     self.note(f"auto-update: {tag}: the hub moved on to {short(w)}: {_mins(now - behind)} behind, "
                               f"so {short(sha)} (staged) goes first")
                 else:
                     if same_build(w, build):
                         said = f"the hub went back to {short(w)}, the build this station runs: not switching"
-                    elif late:
+                    elif late and not chase:
                         said = f"the hub moved to {short(w)}, not a build after {short(sha)}: not switching to it"
                     else:
                         said = (f"the hub moved on to {short(w)} while this waited: {short(want)} skipped, "
@@ -1917,6 +1924,10 @@ class Updater:
                 if not ph:
                     break
                 why, until = not_yet, now + 3600.0
+                if spent.get("turn", 0.0) >= TURN_WAIT_S:
+                    self.note(f"auto-update: {tag}: still waiting for its turn ({why}): going on at the next check")
+                    self.save(st, state="behind", current=build, hold=None)
+                    return False, {"waited": now - t0}
             # the journal: each reason the first time, then where it stands every NOTE_S (a carrier coming and going
             # every few seconds is not a line each time); state.json: a change of reason, at most every 15 s
             if ph not in noted or now - said >= NOTE_S:
@@ -1924,7 +1935,7 @@ class Updater:
                 noted.add(ph)
                 said = now
             if not saved_ph or (ph != saved_ph and now - saved >= 15) or now - saved >= HOLD_SAVE_S:
-                self.save(st, hold={"phase": ph, "why": public(why)[:200], "since": t0, "until": until})
+                self.save(st, hold={"phase": ph, "why": public(why)[:200], "since": t0, "until": until, "behind": behind})
                 saved_ph, saved = ph, now
             phase = ph
             self.sleep(SETTLE_POLL_S if ph == "settle" else QUIET_POLL_S)
