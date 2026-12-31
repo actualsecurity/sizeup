@@ -1616,12 +1616,11 @@ def on_the_way(hub, inc, behind_first):
     assert shown_places(hub) == [(True, behind_first)]
 
 
-@pytest.mark.parametrize("behind_first", [False, True])
 @pytest.mark.parametrize("end", ["at the scene", "home near the scene"])
-def test_an_ended_way_there_stands_for_that_answer_with_no_mark(tmp_path, behind_first, end):
+def test_an_ended_left_behind_share_stands_for_that_answer_with_no_mark(tmp_path, end):
     hub = All(tmp_path)
     inc = empty(hub)
-    on_the_way(hub, inc, behind_first)
+    on_the_way(hub, inc, True)
     assert hub.f._mark((hub.cy, PC)) is None
     if end == "at the scene":
         assert stands(hub, 100)["share"] is False
@@ -1636,14 +1635,55 @@ def test_an_ended_way_there_stands_for_that_answer_with_no_mark(tmp_path, behind
     assert stands(hub, 3000)["share"] is True
 
 
-@pytest.mark.parametrize("behind_first", [False, True])
-def test_im_in_the_rig_starts_an_ended_way_there_again(tmp_path, behind_first):
+def test_left_behind_and_not_yet_300_m_on_they_are_hidden_not_ended(tmp_path):
     hub = All(tmp_path)
-    inc = empty(hub)
-    on_the_way(hub, inc, behind_first)
+    on_the_way(hub, empty(hub), True)                                       # left behind 2800 m from the call
+    for _ in range(3):
+        assert stands(hub, 2800, minutes=4)["share"] is True
+    assert shown_places(hub) == [(False, True)]
+    stands(hub, 2400)
+    assert shown_places(hub) == [(True, True)]                              # moving again: shown
+    assert stands(hub, 2400, minutes=4)["share"] is True
+    assert stands(hub, 2400, minutes=4)["share"] is False                  # now a stop ends it
+
+
+def test_im_in_the_rig_starts_an_ended_way_there_again(tmp_path):
+    hub = All(tmp_path)
+    on_the_way(hub, empty(hub), True)
     assert stands(hub, 100)["share"] is False
     hub.f.say(hub.cy, PC, True)
     assert hub.f.my_rig(hub.cy, PC)["unit_id"] == str(uid(hub.cad, "E60"))
+
+
+@pytest.mark.parametrize("where", ["at home", "passing the scene"])
+def test_on_the_way_to_the_station_a_stop_or_the_scene_only_hides_the_place(tmp_path, where):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.f.consent(hub.cy, PC, True, 2)
+    hub.answer(inc, to="station", unit="E60", who=hub.cy, phone=PC)
+    if where == "at home":
+        for _ in range(4):                                                   # ten minutes before they leave
+            assert stands(hub, 2000, minutes=2.5)["share"] is True
+        assert shown_places(hub) == [(False, False)]
+        stands(hub, 1500)
+        assert shown_places(hub) == [(True, False)]
+    else:
+        stands(hub, 1500)
+        assert stands(hub, 100)["share"] is True and shown_places(hub) == [(False, False)]
+        stands(hub, 600)
+        assert shown_places(hub) == [(True, False)]
+    hub.clock.t += 120
+    for _ in range(2):                                                       # they arrive: it counts in full
+        hub.near_call(north=20.0)
+        hub.clock.t += 30
+    assert hub.f._mark((hub.cy, PC))["seen"]
+    hub.near_call(north=20.0)
+    assert hub.f.my_rig(hub.cy, PC)["phase"] == "at_firehouse"
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": inc["id"]})
+    hub.near_call(north=400.0)
+    hub.clock.t += 20
+    hub.near_call(north=700.0)
+    assert hub.f.my_rig(hub.cy, PC)["phase"] == "in_rig" and "E60" in hub.cad.positions()
 
 
 @pytest.mark.parametrize("end", ["the sharing taken back and given again", "the hour"])

@@ -1966,7 +1966,8 @@ with anything saying it may be in the rig is never counted.
   firehouse" are the answers as they are), and `left_behind` on their row among the people. Their place stands for no
   rig, never enters `Cad.positions`, moves no status, recommendation or time, and no track is made.
 - It ends with: not coming, the call closed, "arrived", within 150 m of the call, a firehouse reached after leaving one
-  (standing at the first shows no place anyway), stopped within 100 m for 5 minutes away from both, "Not in the rig",
+  (standing at the first shows no place anyway), stopped within 100 m for 5 minutes away from both once 300 m on from
+  where the rig left them, "Not in the rig",
   sharing taken back, any newer answer or pick (a bare "To scene" on this call excepted: that is what they are shown
   doing), or 60 minutes after their "to the station" (below, "The end of the way there"). "I'm in the rig" is taken as
   said at any other time: they are in it.
@@ -1980,18 +1981,20 @@ with anything saying it may be in the rig is never counted.
   asked before: an older app is given no `rig_sharing` for them, so it asks nobody new, and their location is used only
   after a yes with `version` 2. For everybody else nothing changes until their app asks with the new wording.
 
-**The end of the way there.** This goes for somebody left behind and for the ordinary share before a rig is reached
-(nothing yet says they may be in one). It is over:
+**The end of the way there.** Before a rig is reached (nothing yet says they may be in one):
 
-- at the scene (within 150 m of the call);
-- for somebody left behind, on reaching a firehouse after leaving one;
-- once the phone has stayed within 100 m for 5 minutes, away from the call and from every firehouse (a shorter stop
-  ends nothing).
+- **On the way to the station** (a pick, and a tied person in their own car): neither stopping nor passing the scene
+  ends anything. Their place is shown to nobody while the phone has stayed within 100 m for 5 minutes, or is within
+  150 m of the scene, and is shown again when they move on. Reaching the firehouse counts in full, however long they
+  took.
+- **Left behind:** it is over at the scene (150 m), on reaching a firehouse after leaving one, and once the phone has
+  stayed within 100 m for 5 minutes, which counts only after they have moved 300 m from where they were when the rig
+  left without them; before that they are only hidden. It stays over for that answer, also for somebody never seen at
+  the firehouse: only a new answer of their own, or "I'm in the rig", starts anything again. To the person: "until you
+  reach the scene or a firehouse, or stop somewhere for a few minutes."
 
-Somebody waiting at a firehouse isn't touched by it: they show no place there. With no newer fix for 5 minutes no
-place is shown either; it comes back if they move on and the share isn't over. An ended share stands for that answer,
-also for somebody never seen at the firehouse: only a new answer of their own, or "I'm in the rig", starts anything
-again. To the person: "until you reach the scene or a firehouse, or stop somewhere for a few minutes."
+Somebody waiting at a firehouse shows no place there anyway. A chief's own car is a unit of its own and none of this
+touches it.
 
 #### A tied person on their way, in their own car
 

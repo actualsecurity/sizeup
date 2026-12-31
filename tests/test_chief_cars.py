@@ -998,6 +998,17 @@ def test_a_cars_place_is_given_at_once_only_while_allowed_near_and_on_a_call(hub
     assert hub.on(inc) is None
 
 
+def test_a_cars_place_stays_shown_at_the_scene_and_standing_still(hub):
+    """A chief's car is a unit of its own: what hides a person on their way (#1503) is not about it."""
+    hub.cad.rigs.choose_phone(AVA, P1)
+    a_call(hub, CAR)
+    hub.yes()
+    for _ in range(4):
+        hub.clock.t += 180
+        hub.cad.rigs.take({"lat": CALL[0], "lon": CALL[1], "at": hub.clock.t}, AVA, P1)
+        assert CAR in hub.cad.positions()
+
+
 def test_getting_another_rig_their_car_shows_nothing(hub):
     hub.cad.rigs.choose_phone(AVA, P1)
     a_call(hub, CAR)

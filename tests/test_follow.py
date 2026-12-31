@@ -286,9 +286,7 @@ def test_back_in_quarters_with_the_rig_ends_it(hub):
     assert hub.at(5)["share"] is False and hub.mine() is None and hub.f.positions() == {}
 
 
-# (away from the firehouse the same spot twice, so long apart, is a phone that has stopped: #1503)
-@pytest.mark.parametrize("minutes,at,gone", [(4, FAR, False), (44, FAR, True), (46, FAR, True), (46, 5, False),
-                                             (61, 5, True)])
+@pytest.mark.parametrize("minutes,at,gone", [(44, FAR, False), (46, FAR, True), (46, 5, False), (61, 5, True)])
 def test_a_pick_that_never_reaches_the_rig_runs_out(hub, minutes, at, gone):
     started(hub)
     hub.at(at)
