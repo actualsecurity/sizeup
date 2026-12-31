@@ -7,6 +7,9 @@ import pytest
 
 from sizeup.cad import sources as src
 from sizeup.cad.laterpage import Join, Open, Page, own_event, page_call
+from sizeup.cad.laterpage import says as src_says
+from sizeup.cad.store import PERSON
+from sizeup.fence import FencedWrite
 from tests.test_incident_sources import Rig
 from tests.test_page_upgrade import FIRST, MAP, calls, phone_title, worse
 from tests.test_street_only import feed_event
@@ -54,7 +57,7 @@ def test_page_call_leaves_the_rest_alone():
     assert page_call(page(), [call(1)], theirs=True) is None
     assert page_call(page(), [call(1, county=False)]) is None              # a call only we know: asked
     named = call(1, "9 MODELTON ST : @SPECIMEN COURT", names=("SPECIMEN COURT",))
-    assert page_call(page("12 Patternwood Avenue", text="at Specimen Court, building B"), [named]) == Join(1, "same")
+    assert page_call(page("Specimen Court", text="at Specimen Court, building B"), [named]) == Join(1, "same")
     cross = call(1, crosses="Modelton St and Specimen Pl")
     assert page_call(page("7 Modelton Street"), [cross]) == Join(1, "near")
     two = [call(1), call(2, disp=1700.0)]
@@ -113,12 +116,12 @@ def test_a_later_page_at_the_place_joins_and_sounds(tmp_path, where):
     rig.at(1800)
     rig.poll()
     before = phone_title(rig, a).raised
-    got = rig.page("p2", later(where), fresh=True)
+    got = rig.page("p2", later(where, what="commercial alarm" if where.startswith("4 ") else "water condition"), fresh=True)
     assert got["id"] == a and [i["id"] for i in calls(rig)] == [a]
     alert = phone_title(rig, a)
-    assert alert.raised > before and alert.title.startswith("Update: Alarm") and alert.body == "47 Sampleford Ave"
+    assert alert.raised > before and alert.title.startswith("Update: Alarm" if where.startswith("4 ") else "Update: Service") and alert.body == "47 Sampleford Ave"
     assert "L31" in rigs(rig, a)
-    assert worse(rig, a)["label"] == ("Update. Page says 4 Sampleford Avenue" if where[0] == "4" and where[1] == " " else "Update")
+    assert worse(rig, a)["label"] == ("Update. Page says 4 Sampleford Avenue" if where.startswith("4 ") else "Update: Service")
     assert any(x.startswith("Updated ") for x in lines(rig, a))
 
 
@@ -295,20 +298,21 @@ def test_another_number_is_shown_on_the_call_and_its_alert(tmp_path, where, show
 
 def test_a_split_takes_the_rig_that_said_it_is_responding_to_the_pages_address(tmp_path):
     rig, a = scene(tmp_path)
+    rig.cad.store.assign(a, [rig.uid("E59")], "Paging · auto")           # on it, not by the county's list
     rig.at(1800)
     rig.poll()
     rig.page("p2", later("48 Sampleford Avenue", what="commercial alarm"), fresh=True)
-    e60 = rig.uid("E60")
+    e59 = rig.uid("E59")
     rig.at(1830)
     with rig.cad.store.tx() as db:
         db.execute("INSERT INTO radio_traffic (id, start, end, channel, rig, text, updated_at) VALUES (?,?,?,?,?,?,?)",
-                   ("t1", rig.cad.clock(), rig.cad.clock() + 3, "Fire/EMS 15", "E60",
-                    "Engine 60 responding to 48 Sampleford", rig.cad.clock()))
-    rig.cad.store.set_unit_status(e60, rig.cad.lists.status_for("enroute"), "JD")
-    was = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (e60,))
+                   ("t1", rig.cad.clock(), rig.cad.clock() + 3, "Fire/EMS 15", "E59",
+                    "Engine 59 responding to 48 Sampleford", rig.cad.clock()))
+    rig.cad.store.set_unit_status(e59, rig.cad.lists.status_for("enroute"), "Radio · auto", by="radio")
+    was = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (e59,))
     rig.at(1900)
     b = feed_event(rig, "B1", "48 SAMPLEFORD AVE", (), typ="ALARM/COMM", dt=1860)
-    now = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (e60,))
+    now = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (e59,))
     assert (now["incident_id"], now["enroute_at"]) == (b, was["enroute_at"]) and was["incident_id"] == a != b
 
 
@@ -337,7 +341,7 @@ def test_a_split_takes_a_rig_that_is_responding_with_its_times(tmp_path):
     rig.page("p2", later(), fresh=True)
     l31 = rig.uid("L31")
     rig.at(1830)
-    rig.cad.store.set_unit_status(l31, rig.cad.lists.status_for("enroute"), "JD")
+    rig.cad.store.set_unit_status(l31, rig.cad.lists.status_for("enroute"), "Radio · auto", by="radio")
     was = rig.cad.store.one("SELECT * FROM assignments WHERE unit_id = ? AND cleared_at IS NULL", (l31,))
     rig.at(1900)
     b = feed_event(rig, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1860)
@@ -345,3 +349,163 @@ def test_a_split_takes_a_rig_that_is_responding_with_its_times(tmp_path):
     assert now["incident_id"] == b and was["incident_id"] == a
     assert (now["dispatched_at"], now["enroute_at"]) == (was["dispatched_at"], was["enroute_at"]) and was["enroute_at"]
     assert rig.cad.store.unit(l31)["status"] == rig.cad.lists.status_for("enroute")
+
+
+# -- what an independent review found -------------------------------------------------------------------------------------
+
+EMS = frozenset({"ems"})
+
+
+def test_a_named_place_never_outweighs_another_street():
+    ems = call(1, "12 PATTERNWOOD AVE : @SPECIMEN COURT", names=("SPECIMEN COURT",), family=EMS)
+    assert page_call(page("12 Modelton Street", text="structure fire, stage at Specimen Court"), [ems]) is None
+    assert page_call(page("12 Patternwood Avenue", text="at Specimen Court", family=EMS), [ems]) == Join(1, "same")
+
+
+def test_says_compares_the_street_too():
+    cross = call(1, crosses="Modelton St and Specimen Pl")
+    assert src_says(page("44 Modelton Street"), cross) == "44 Modelton Street"
+    assert src_says(page("44 Sampleford Avenue"), cross) == ""
+    assert src_says(page("Sampleford Avenue"), cross) == ""
+
+
+@pytest.mark.parametrize("said,at", [("12 Sampleford Avenue", "2"), ("100 Sampleford Avenue", "10"),
+                                     ("147 Sampleford Avenue", "47")])
+def test_another_number_needs_the_same_family(said, at):
+    other = call(1, f"{at} SAMPLEFORD AVE", family=EMS)
+    assert page_call(page(said), [other]) is None
+    assert page_call(page(said, family=frozenset(), units=()), [call(1, f"{at} SAMPLEFORD AVE")]) is None
+    assert page_call(page(said, family=frozenset(), units=("E60",)), [call(1, f"{at} SAMPLEFORD AVE")]) is not None
+    assert page_call(page(f"{at} Sampleford Avenue"), [other]) == Join(1, "same")     # the address itself: any kind
+
+
+def test_no_type_heard(tmp_path):
+    assert page_call(page(family=frozenset()), [call(1)]) == Join(1, "same")
+    assert page_call(page("48 Sampleford Avenue", family=frozenset(), units=("E60",)), [call(1)]) is None
+
+
+def test_a_notice_that_turns_into_a_call_is_joined(tmp_path):
+    rig, a = scene(tmp_path)
+    for typ in ("NOTIF", "ALARM"):
+        with rig.cad.store.tx() as db:
+            db.execute("UPDATE incidents SET type = ?, subtype = '', emergency = ? WHERE id = ?",
+                       (typ, int(typ != "NOTIF"), a))
+        assert [c.id for c in rig.cad.sources.open_calls()] == ([] if typ == "NOTIF" else [a])
+
+
+def split_scene(tmp_path):
+    """A page brought L31 onto A; the county then shows its own event (b)."""
+    rig, a = scene(tmp_path)
+    rig.at(1800)
+    rig.poll()
+    rig.page("p2", later(), fresh=True)
+    assert "L31" in rigs(rig, a)
+    rig.at(1830)
+    return rig, a, rig.uid("L31")
+
+
+def its_own(rig):
+    rig.at(1900)
+    return feed_event(rig, "B1", "47 SAMPLEFORD AVE", (), typ="SERVICE/WATER", dt=1860)
+
+
+def test_split_leaves_a_rig_a_person_put_back(tmp_path):
+    rig, a, l31 = split_scene(tmp_path)
+    rig.cad.store.set_unit_status(l31, rig.cad.lists.status_for("free"), "JD", by=PERSON)
+    rig.cad.store.assign(a, [l31], "JD", by=PERSON)
+    b = its_own(rig)
+    assert "L31" in rigs(rig, a) and "L31" not in rigs(rig, b)
+
+
+def test_split_leaves_a_rig_a_person_set_on_location(tmp_path):
+    rig, a, l31 = split_scene(tmp_path)
+    rig.cad.store.set_unit_status(l31, rig.cad.lists.status_for("onscene"), "JD", by=PERSON)
+    b = its_own(rig)
+    assert "L31" in rigs(rig, a) and "L31" not in rigs(rig, b)
+
+
+def test_split_leaves_a_rig_the_county_lists_on_the_old_event(tmp_path):
+    rig, a, _ = split_scene(tmp_path)
+    feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60", "L31"), typ="ALARM/COMM")
+    b = its_own(rig)
+    assert "L31" in rigs(rig, a) and "L31" not in rigs(rig, b)
+
+
+def test_no_split_once_pcfd_dispatches(tmp_path):
+    rig, a, _ = split_scene(tmp_path)
+    rig.cad.auto.set_mode("pcfd", "test")
+    b = its_own(rig)
+    assert "L31" in rigs(rig, a) and "L31" not in rigs(rig, b)
+    assert rig.cad.store.one("SELECT split_into FROM page_joins")["split_into"] is None
+
+
+def test_a_split_that_cannot_be_written_moves_nothing_and_is_tried_again(tmp_path):
+    rig, a, _ = split_scene(tmp_path)
+    real = rig.cad.store._event
+
+    def refused(db, iid, kind, text, *x, **k):
+        if "reassigned to another event" in text:
+            raise FencedWrite("not ours")
+        return real(db, iid, kind, text, *x, **k)
+
+    rig.cad.store._event = refused
+    b = its_own(rig)
+    assert "L31" in rigs(rig, a) and "L31" not in rigs(rig, b)
+    assert rig.cad.store.one("SELECT split_into FROM page_joins")["split_into"] is None
+    rig.cad.store._event = real
+    rig.at(1960)
+    feed_event(rig, "B1", "47 SAMPLEFORD AVE", ("E60",), typ="SERVICE/WATER", dt=1860)
+    assert "L31" in rigs(rig, b) and "L31" not in rigs(rig, a)
+
+
+FULL = ("Port Chester Fire Department, a full department response, 47 Sampleford Avenue, commercial alarm. "
+        "Time out 1435.")
+
+
+@pytest.mark.parametrize("text", [FULL, later(what="commercial alarm")])
+def test_a_page_adding_to_the_first_alert_sounds_at_any_age(tmp_path, text):
+    rig, a = scene(tmp_path)                                          # the county: E60 alone
+    rig.at(270)
+    rig.poll()
+    rig.page("p2", text, fresh=True)
+    assert worse(rig, a)["label"].startswith("Up") and phone_title(rig, a).raised > 0
+
+
+def test_a_page_naming_only_who_the_first_alert_named_is_silent(tmp_path):
+    rig, a = scene(tmp_path)
+    rig.at(270)
+    rig.poll()
+    rig.page("p2", later(what="commercial alarm", units="Engine 60, "), fresh=True)
+    assert not worse(rig, a) and phone_title(rig, a).raised == 0
+
+
+@pytest.mark.parametrize("what,kind", [("activated fire alarm", "Alarm"), ("smoke condition", "Investigation")])
+def test_the_alert_says_what_the_page_said_it_is(tmp_path, what, kind):
+    rig = Whole(tmp_path)
+    rig.cad.auto.set_mode("60control", "test")
+    a = feed_event(rig, "A1", "47 SAMPLEFORD AVE", ("E60",), typ="ALS")
+    rig.at(1800)
+    rig.poll()
+    got = rig.page("p2", later(what=what), fresh=True)
+    assert got["id"] == a
+    title = phone_title(rig, a).title
+    assert title.startswith("Update: ") and kind in title and "ALS" not in title
+
+
+def test_a_type_corrected_later_is_the_one_that_counts(tmp_path):
+    rig, a = scene(tmp_path)
+    near = Page("48 Sampleford Avenue", rig.cad.clock(), family=FIRE)
+    for typ, want in (("ALS", None), ("ALARM", Join(a, "near"))):
+        with rig.cad.store.tx() as db:
+            db.execute("UPDATE incidents SET type = ?, subtype = '' WHERE id = ?", (typ, a))
+        assert page_call(near, rig.cad.sources.open_calls()) == want
+
+
+def test_an_update_alone_makes_no_emergency(tmp_path):
+    rig, a = scene(tmp_path)
+    with rig.cad.store.tx() as db:
+        db.execute("UPDATE incidents SET type = 'SERVICE', subtype = '', emergency = 0 WHERE id = ?", (a,))
+    rig.at(270)
+    rig.poll()
+    rig.page("p2", later(), fresh=True)
+    assert worse(rig, a)["label"].startswith("Update") and not rig.cad.store.incident(a)["emergency"]

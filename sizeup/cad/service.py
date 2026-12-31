@@ -28,6 +28,7 @@ from sizeup.logerr import kind as errkind
 from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers, updatenotice
 from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
 from sizeup.cad import profiles as member_profiles
+from sizeup.cad.automode import _key as unit_key
 from sizeup.cad.activity import Activity
 from sizeup.cad.prefs import Prefs
 from sizeup.cad.alarms import Alarms
@@ -3370,7 +3371,7 @@ class Cad:
         upgrade = how == upgrade_mod.UPGRADE or later
         before = self._open_rigs(into) if later else set()
         if later:
-            self._page_again(into, inc, card)
+            self._page_again(into, inc, f, card)
         elif upgrade:
             self._page_upgraded(into, inc, owed, card=card)      # before the merge: what it says is said once
         self._page_worse(into, inc, f, card=card)   # news that makes it worse sounds too ("not breathing"): before the merge
@@ -3396,9 +3397,10 @@ class Cad:
         return {r["unit_id"] for r in self.store.q(
             "SELECT unit_id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (iid,))}
 
-    def _page_again(self, iid: int, inc, card: int) -> None:
-        """A page put on a call by its place (#1665): it always sounds, "Update", or "Upgrade" when it says more is
-        wanted."""
+    def _page_again(self, iid: int, inc, f: dict, card: int) -> None:
+        """A page put on a call by its place (#1665): it sounds "Update", or "Upgrade" when it says more is wanted.
+        Within the first minutes of the county's report, one that says nothing new (no rig, address, type or full
+        department) is silent: the first alert said it."""
         try:
             page, text = str(inc.pages[-1]), str(inc.page_text[-1])
             start = (list(getattr(inc, "page_starts", None) or []) or [inc.opened])[-1]
@@ -3406,8 +3408,17 @@ class Cad:
                 worse_mod.upgrade_seen(self.store, page, iid)
                 return
             full = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
-            says = self.sources.says(iid, self._page_seen(inc))
-            worse_mod.upgraded(self, iid, page, text, "", card, head="Upgrade" if full else "Update", always=True,
+            says, kind = self.sources.says(iid, self._page_seen(inc)), self._page_type(iid, f)
+            first = self.store.one("SELECT MIN(first_seen) AS t FROM source_reports WHERE incident_id = ? AND source != ?",
+                                   (iid, PAGING))["t"]
+            ours = self.auto._ours()
+            named = {u["id"] for n in inc.units if (u := ours.get(unit_key(n)))}
+            if first and start - first <= SAME_CALL_S and not (says or kind or named - self._open_rigs(iid)
+                                                               or full and not self._said_full(iid)):
+                worse_mod.upgrade_seen(self.store, page, iid)     # nothing the first alert didn't say
+                return
+            worse_mod.upgraded(self, iid, page, text, kind, card,
+                               head="Upgrade" if full else "Update", always=True,
                                note=f"Page says {says}" if says else "")
         except FencedWrite:
             raise
@@ -3434,10 +3445,25 @@ class Cad:
         starts = list(getattr(inc, "page_starts", None) or []) or [inc.opened]
         return self.sources.later_page(starts[-1], heard, {"words": inc.page_text, "units": inc.units})
 
-    def _page_news(self, iid: int, inc, before: set[int], began: float) -> None:
-        """A page an older rule put on a county call that brings news (rigs, another address): it sounds "Update"
-        (#1665). A worse kind sounds by itself (_page_worse). The call's first page within the first minutes is part of
-        its first alert. began: when this ran (what sounded since is this page's)."""
+    def _page_type(self, iid: int, f: dict) -> str:
+        """What the page said the call is, in the type lists' words, when that is not the call's type; else ""."""
+        typ, sub = f.get("type") or "", f.get("subtype") or ""
+        cur = self.store.incident(iid)
+        if not typ or (typ == cur["type"] and sub in ("", cur["subtype"])):
+            return ""
+        names = [self.lists.name("event_types", typ), *([self.lists.name("event_subtypes", sub)] if sub else [])]
+        return " · ".join(dict.fromkeys(names))
+
+    def _said_full(self, iid: int) -> bool:
+        """A page on the call has said "full department" outright (a page naming no rigs is not one saying it)."""
+        return any(scope_mod.said_full(e["text"]) for e in self.store.q(
+            "SELECT text FROM events WHERE incident_id = ? AND kind = 'tones'", (iid,)))
+
+    def _page_news(self, iid: int, inc, f: dict, before: set[int], full: bool, began: float) -> None:
+        """A page an older rule put on a county call that brings news (a rig of ours the call didn't have, the full
+        department, another address): it sounds "Update" (#1665). A worse kind sounds by itself (_page_worse). before,
+        full: the call's rigs, and whether a page had said full department. began: when this ran (what sounded since is
+        this page's)."""
         try:
             if self.auto.mode() != "60control" or not self.sources._has_feed(iid):
                 return
@@ -3449,18 +3475,19 @@ class Cad:
             if says and self.store.one("SELECT 1 AS x FROM events WHERE incident_id = ? AND text = ?",
                                        (iid, f"Page says {says}")):
                 says = ""                                  # said already
+            elif says and not self.sources.other_number(iid, self._page_seen(inc)):
+                # the older rules took this street for the call's (misheard): shown, no second sound for it alone
+                with self.store.tx() as db:
+                    self.store._event(db, iid, "tones", f"Page says {says}", "Paging", at=self.clock())
+                says = ""
             if not says:
-                if not self._open_rigs(iid) - before or self.store.one(
+                ours = {u["id"] for u in self.auto._ours().values()}
+                said = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
+                news = not full and (self._open_rigs(iid) - before & ours or said)
+                if not news or self.store.one(
                         "SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND told = 1 AND at >= ?", (iid, began)):
                     return
-                earlier = self.store.one(
-                    "SELECT 1 AS x FROM source_reports r, json_each(r.data, '$.pages') j WHERE r.incident_id = ? AND "
-                    "r.source = 'paging' AND j.value != ?", (iid, page)) or len(inc.pages) > 1
-                first = self.store.one("SELECT MIN(first_seen) AS t FROM source_reports WHERE incident_id = ? AND "
-                                       "source != 'paging'", (iid,))
-                if not earlier and starts[-1] - first["t"] <= SAME_CALL_S:
-                    return
-            worse_mod.upgraded(self, iid, page, text, "", None, head="Update", always=True,
+            worse_mod.upgraded(self, iid, page, text, self._page_type(iid, f), None, head="Update", always=True,
                                note=f"Page says {says}" if says else "")
         except FencedWrite:
             raise
@@ -3469,31 +3496,53 @@ class Cad:
 
     def _split_joined(self, iid: int) -> None:
         """A county event that turns out to be the own event of a page put on another call (#1665): the page and the
-        rigs it brought move to it. It sounds as the new call it is."""
+        rigs it brought move to it. It sounds as the new call it is. 60 Control dispatching only."""
+        if self.auto.mode() != "60control":
+            return
         for r in self.sources.own_events(iid):
-            card, was = r["card_id"], r["into_id"]
-            held = {x["unit_id"]: x for x in self.store.q(
-                "SELECT a.unit_id, a.dispatched_at, a.enroute_at, a.onscene_at, u.status, u.name FROM assignments a "
-                "JOIN units u ON u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at IS NULL", (was,))}
-            d = json.loads(r["page"])
-            moving = self._going_with(r, d, was, held)
-            self.sources.split_join(card, was, iid)
-            still = self._open_rigs(was)
-            for uid in moving:
-                if uid not in held or uid not in still:          # cleared since, by a person or the county
-                    continue
-                try:
-                    self.store.assign(iid, [uid], "Paging · auto", by="page")
-                    if held[uid]["status"] != self.lists.status_for("dispatched") \
-                            and not self.lists.placeholder(held[uid]["name"]):
-                        self.store.set_unit_status(uid, held[uid]["status"], "Paging · auto")
-                    with self.store.tx() as db:                  # its times as they were
-                        db.execute("UPDATE assignments SET dispatched_at = ?, enroute_at = ?, onscene_at = ? WHERE "
-                                   "incident_id = ? AND unit_id = ? AND cleared_at IS NULL",
-                                   (held[uid]["dispatched_at"], held[uid]["enroute_at"], held[uid]["onscene_at"], iid, uid))
-                except CadError as e:
-                    self.log(f"CAD: page split: a rig stays ({type(e).__name__})")
+            card, was, d, moved = r["card_id"], r["into_id"], json.loads(r["page"]), []
+            self.sources.split_join(card, was, iid, lambda db: moved.extend(self._move_rigs(db, r, d, was, iid)))
+            if moved:
+                self.store._unassigned(was)
+                if self.store.on_assigned is not None:
+                    try:
+                        self.store.on_assigned(iid, moved)
+                    except Exception as e:  # noqa: BLE001 - the move stands whatever a listener does
+                        self.log(f"CAD: page split: {type(e).__name__}")
             self.auto.on_page(iid, d["units"], r["at"], named=True)
+
+    def _move_rigs(self, db, r: dict, d: dict, was: int, to: int) -> list[str]:
+        """The split's rigs, moved with their assignment (its times as they were), inside the split's transaction:
+        never off the old call without being on the new one. One a person touched since the page, or one the county
+        lists on the old call, stays there. -> the names moved."""
+        held = {x["unit_id"]: x for x in self.store.q(
+            "SELECT a.id, a.unit_id, a.enroute_at, u.name FROM assignments a JOIN units u ON "
+            "u.id = a.unit_id WHERE a.incident_id = ? AND a.cleared_at IS NULL", (was,))}
+        ours, listed = self.auto._ours(), set()
+        for x in self.store.q("SELECT data FROM source_reports WHERE incident_id = ? AND source != ? AND merged_into = ''",
+                              (was, PAGING)):
+            listed |= {u["id"] for n in json.loads(x["data"] or "{}").get("units") or ()
+                       if (u := ours.get(unit_key(n)))}
+        now, out = self.clock(), []
+        for uid in self._going_with(r, d, was, held):
+            x = held.get(uid)
+            if x is None or uid in listed or any(
+                    not (h["operator"] or "").endswith("· auto") and h["operator"] != "Paging" for h in self.store.q(
+                        "SELECT operator FROM unit_history WHERE unit_id = ? AND at >= ?", (uid, r["at"]))):
+                continue
+            if db.execute("SELECT 1 FROM assignments WHERE incident_id = ? AND unit_id = ? AND cleared_at IS NULL",
+                          (to, uid)).fetchone():                  # there already (a placeholder is on several)
+                db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, x["id"]))
+            else:
+                db.execute("UPDATE assignments SET incident_id = ? WHERE id = ?", (to, x["id"]))
+                if self.lists.response(x["name"]) != "agency":
+                    db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (to,))
+            self.store._event(db, was, "status", f"{x['name']} reassigned to another event", "Paging · auto", uid, now)
+            self.store._event(db, to, "status", f"{x['name']} moved here with its page", "Paging · auto", uid, now)
+            out.append(x["name"])
+        if out:
+            self.store._staffed(db, to, "Paging · auto", now)
+        return out
 
     def _from_monitor(self, inc, notes: list[str]) -> dict | None:
         """A monitor incident (60 Control page) for one of our departments -> a queued CAD event,
@@ -3618,10 +3667,10 @@ class Cad:
             if how == "attached":
                 if self._page_finished_on(got, inc, lines):   # a finished call: its line and clip only
                     return self.store.incident(got)
-                before, began = self._open_rigs(got), self.clock()
+                before, full, began = self._open_rigs(got), self._said_full(got), self.clock()
                 self._page_enrich(got, inc, f, lines)         # its scope too (#370)
                 self.auto.on_page(got, list(inc.units or []), at)   # 60 Control mode: "paged", its units (#311, #365)
-                self._page_news(got, inc, before, began)
+                self._page_news(got, inc, f, before, full, began)
                 return self.store.incident(got)
             if (typ, sub) == (airport.TYPE, "ALERT-1"):  # an HPN Alert 1 is a standby pre-alert, never an incident (#369)
                 if late is not None:                       # ... and an old one is no news: in Radio only
@@ -3655,18 +3704,18 @@ class Cad:
             if how == "attached":
                 if self._page_finished_on(got, inc, lines):
                     return self.store.incident(got)
-                before, began = self._open_rigs(got), self.clock()
+                before, full, began = self._open_rigs(got), self._said_full(got), self.clock()
                 self._page_enrich(got, inc, f, lines)     # its scope too (#370)
                 self.auto.on_page(got, list(inc.units or []), at)
-                self._page_news(got, inc, before, began)
+                self._page_news(got, inc, f, before, full, began)
                 return self.store.incident(got)
         if self._page_finished_on(old["id"], inc, lines):   # a finished call: its line and clip only, nothing else moves
             return self.store.incident(old["id"])
         if self.sources._has_feed(old["id"]) or self.sources.joined_onto(ref, old["id"]):   # a feed's incident: the repeat enriches it (#365), its scope (#370)
-            before, began = self._open_rigs(old["id"]), self.clock()
+            before, full, began = self._open_rigs(old["id"]), self._said_full(old["id"]), self.clock()
             self._page_enrich(old["id"], inc, f, lines)
             self.auto.on_page(old["id"], list(inc.units or []), at)
-            self._page_news(old["id"], inc, before, began)
+            self._page_news(old["id"], inc, f, before, full, began)
         else:
             self._page_scope(old["id"], inc)
             self._page_worse(old["id"], inc, f)        # (before the repeat's words go on the card)

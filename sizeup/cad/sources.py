@@ -3909,12 +3909,18 @@ class Sources:
         self._towns()
         return laterpage.says(page, self._open_call(self.store.incident(iid)))
 
+    def other_number(self, iid: int, page) -> bool:
+        """The page's house number is none of this call's."""
+        from sizeup.cad import laterpage
+        return laterpage.other_number(page, self._open_call(self.store.incident(iid)))
+
     def record_join(self, card: int, into: int, page, rigs: list[int]) -> None:
         with self.store.tx() as db:
             db.execute("INSERT OR REPLACE INTO page_joins (card_id, into_id, at, page, rigs, known) VALUES "
                        "(?, ?, ?, ?, ?, (SELECT MAX(id) FROM incidents))",
                        (card, into, page.at, json.dumps({"said": page.said, "text": page.text, "towns": page.towns,
-                                                         "units": sorted(page.units)}), json.dumps(rigs)))
+                                                         "units": sorted(page.units), "family": sorted(page.family)}),
+                        json.dumps(rigs)))
 
     def own_events(self, iid: int) -> list[dict]:
         """The joined pages that county event iid turns out to be the own event of: their page_joins rows."""
@@ -3929,7 +3935,8 @@ class Sources:
         event, out = self._open_call(event), []
         for r in rows:
             d = json.loads(r["page"])
-            page = laterpage.Page(d["said"], r["at"], d["text"], frozenset(d["units"]), tuple(d.get("towns") or ()))
+            page = laterpage.Page(d["said"], r["at"], d["text"], frozenset(d["units"]), tuple(d.get("towns") or ()),
+                                  frozenset(d.get("family") or ()))
             joined = self.store.incident(r["into_id"])
             if laterpage.own_event(page, self._open_call(joined), event) and self.store.one(
                     "SELECT 1 AS x FROM page_merges WHERE card_id = ? AND into_id = ? AND merged_at IS NOT NULL AND "
@@ -3937,9 +3944,9 @@ class Sources:
                 out.append(r)
         return out
 
-    def split_join(self, card: int, into: int, to: int) -> None:
+    def split_join(self, card: int, into: int, to: int, move=None) -> None:
         """The page's reports and what they did taken off `into` and put on `to`, its own county event: the card stays
-        dismissed, merged into that one. The caller moves the rigs."""
+        dismissed, merged into that one. move(db): the caller's rigs, in the same transaction: all of it or nothing."""
         with self._lock:
             m = self.store.one("SELECT * FROM page_merges WHERE card_id = ? AND into_id = ?", (card, into))
             c, t, new = self.store.incident(card), self.store.incident(into), self.store.incident(to)
@@ -3957,6 +3964,8 @@ class Sources:
                                             scope_before=had, scope_after=had, links=[]), default=str)))
                 db.execute("UPDATE incident_merges SET into_id = ? WHERE incident_id = ?", (to, card))
                 db.execute("UPDATE page_joins SET split_into = ? WHERE card_id = ?", (to, card))
+                if move is not None:
+                    move(db)
                 self.store._event(db, into, "feed", f"Page card {_ref(c)} moved to {_ref(new)}: the county has its own "
                                   "event for it", "Paging", at=now)
                 self.store._event(db, to, "feed", f"Page card {_ref(c)} (first put on {_ref(t)}) is this call's", "Paging",

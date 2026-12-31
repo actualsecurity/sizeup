@@ -3,10 +3,12 @@ and however long it has run; the call sounds again. Never a notice's. Should the
 page moves there (own_event). Pure functions: what joins, and what moves. sizeup/cad/sources.py does it.
 
     page_call   "same" place: the address (a house number doubled, or a digit short or over), the named place or
-                complex, or the street with no number and one call there, begun in the last hour
+                complex (only when the page's own address is no other street), or the street with no number and one
+                call there, begun in the last hour. With another number than the call's: the same family of call, or
+                with no type on either side, rigs the page names that are on it
                 "near": the same street a few numbers away, or a cross street of the call; only the same family of
                 call, and when the page names rigs already on it or nothing else of ours is open
-    says        the page's address when its number is not the call's: the call and its alert show it
+    says        the page's address when its number or street is not the call's: the call and its alert show it
     own_event   the county's later event at the page's place, dispatched around the page"""
 
 from __future__ import annotations
@@ -88,10 +90,12 @@ def _in_town(page: Page, address: str) -> bool:
 
 
 def same_place(page: Page, call: Open) -> bool:
-    """The page's place is the call's: its address (number doubled, or one digit off), or the call's named place."""
+    """The page's place is the call's: its address (number doubled, or one digit off), or the call's named place.
+    With another number than the call's, only the same kind of call."""
     from sizeup.cad.fuzzy import misread
     from sizeup.cad.upgrade import fit
     mine = _key(page.said)
+    there = False
     for address in call.addresses:
         if not address or not _in_town(page, address):
             continue
@@ -100,25 +104,55 @@ def same_place(page: Page, call: Open) -> bool:
         if numbered and not _one_street(mine, theirs):
             continue
         if fit(page.said, address) == "same" or numbered and misread(mine[1], theirs[1]):
-            return True
-    return _named(page, call)
+            there = True
+            break
+    return (there or _named(page, call)) and (not other_number(page, call) or _kin(page, call))
+
+
+def _kin(page: Page, call: Open) -> bool:
+    """The same family of call; with no type on either side, only the rigs the page names being on it says so."""
+    if page.family and call.family:
+        return bool(page.family & call.family)
+    return bool(page.units & call.units)
+
+
+def _in_name(page: Page, call: Open) -> bool:
+    said = f" {_plain(page.said)} "
+    return any(f" {_plain(n)} " in said for n in call.names if len(_plain(n)) >= 6)
+
+
+def _on_a_street(mine: tuple, call: Open) -> bool:
+    return any((k := _key(a)) and k[0] == "addr" and _one_street(mine, k) for a in call.addresses if a)
 
 
 def _named(page: Page, call: Open) -> bool:
+    """The page says the call's named place, and its own address is no other street."""
     words = f" {_plain(page.said)} {_plain(page.text)} "
-    return any(len(n) >= 6 and f" {n} " in words for n in map(_plain, call.names))
+    if not any(len(n) >= 6 and f" {n} " in words for n in map(_plain, call.names)):
+        return False
+    mine = _key(page.said)
+    return not (mine and mine[0] == "addr" and (mine[1] or mine[3])) or _in_name(page, call) or _on_a_street(mine, call)
 
 
-def says(page: Page, call: Open) -> str:
-    """The page's own number and street when its number is not the call's (the call and its alert show it), else ""."""
+def other_number(page: Page, call: Open) -> bool:
+    """The page has a house number and the call has numbers, none of them it (said twice or a range's run together are)."""
     from sizeup.cad import pagematch
     from sizeup.cad.sources import halved
     mine = _key(page.said)
     if not mine or mine[0] != "addr" or not mine[1]:
-        return ""
+        return False
     half = (_key(halved(page.said) or "") or ("", ""))[1]
     numbers = [k[1] for a in call.addresses if a and (k := _key(a)) and k[0] == "addr" and k[1]]
-    if not numbers or any(pagematch.number_fit(mine[1], n, half) in ("exact", "doubled", "range") for n in numbers):
+    return bool(numbers) and not any(
+        pagematch.number_fit(mine[1], n, half) in ("exact", "doubled", "range") for n in numbers)
+
+
+def says(page: Page, call: Open) -> str:
+    """The page's own number and street when either is not the call's (the call and its alert show it), else ""."""
+    mine = _key(page.said)
+    if not mine or mine[0] != "addr" or not (mine[1] or mine[3]) or _in_name(page, call):
+        return ""
+    if _on_a_street(mine, call) and not other_number(page, call):
         return ""
     return page.said.split(",")[0].strip()
 

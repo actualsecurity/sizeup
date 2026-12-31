@@ -506,7 +506,7 @@ def upgraded(cad, iid: int, page_id: str, text: str, what: str, card: int | None
         to = follow(inc["type"], inc["subtype"], found)
         if to:
             fields = {"type": to[0], "subtype": to[1], "type_note": ""}
-        if not inc["emergency"]:
+        if not inc["emergency"] and head == "Upgrade":     # an "Update" alone makes nothing an emergency
             fields["emergency"] = 1
     flip = store.one("SELECT at, card_id, before FROM page_flips WHERE page_id = ?", (str(page_id),))
     if flip:                                               # read again: this page retyped it already
