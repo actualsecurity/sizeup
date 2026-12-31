@@ -3383,7 +3383,7 @@ one rig's list. A pick made before a list or a qualification changed stands.
 | no list, neither | not asked (as today) | none |
 
 Only a list narrows the choice. Without one, a rank or a title changes nothing in what is offered; a pick outside a
-person's kinds is kept and shown, and alone never makes a rig manned.
+person's list is taken only as below, and alone never makes a rig manned.
 
 - **A pick sent again** (a new ETA) keeps the rig of the standing answer on that call, whatever the list says by then.
   A rig no longer on the list is kept only while the standing answer still has it: "To station" said again without a rig
@@ -3576,8 +3576,8 @@ one person's: `manned` with no `by` says, on the website too, that its chief is 
 
 | Flag | When off |
 |---|---|
-| `profiles` | no company, qualification or primary unit: only driver lists and ties count, and `by` has no titles |
-| `driver_lists` | no lists: qualifications and ties count |
+| `profiles` | no company or primary unit: a driver list and the unit counted for still do, and `by` has no titles |
+| `driver_lists` | no lists: only a chief's own car has a driver |
 | `area` | nobody counts as in the area; no `area` number |
 | `rig_choice` | no rig is picked: answers count only by the no-rig row |
 | `response_location` | no phone is seen at a firehouse and nobody is `in_rig`: only "arrived" or duty makes a comer `manned` |
