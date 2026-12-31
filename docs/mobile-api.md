@@ -1266,6 +1266,17 @@ one only once the stream has sent 2 s of sound past them. Analog: the newest to 
 matching can't give stays as the last one said, also when a second radio nothing names speaks in the same stream. The
 hub keeps who has talked for 2 minutes, in memory, from what the station already posts.
 
+#### Who is being paged
+
+While a page goes out on a picked paging channel, a `page` line `{type, id, channel, departments: [{name, ours}], ours,
+ended}` says which departments' tones have been heard so far: the facts of the console's live strip, in its words. Sent
+when the first is heard, when one is added or corrected, and at the page's end; a listen opened in the middle of a page
+is told at once. `name` is the department as the console shows it (`(heard)` dropped, `(est.)` kept, several places as
+`+N`, a pair under two names as `A / B`); a pair nobody knows is `unknown` and its tones. Each name once, in the order
+heard. A channel whose Record is turned off, or that leaves the listen, gets a last line with `ended` and no
+departments. It is read from what the station already posts, in memory, on the listen's own turn: no new wait, no
+database read. It is for the screen only: no alert or push comes from it.
+
 #### When live doesn't reach the phone (#1394, feature `listen_clips`)
 
 Built. A picked channel, or one transmission on it, can be silent in a listen: its receiver isn't there; it
@@ -1988,11 +1999,20 @@ Where this differs from 6.1 and 6.2 above, this holds with the feature on.
    when `rig_choice.scene_rigs` is there: of their driver list (#1393, else of all the apparatus), those available, in
    quarters or already on this call, out or not. No new status or
    destination: older apps and the console show "to scene" with the rig beside it, as the console's list does today.
-   - The answer is saved as any other. **The phone is in the rig** when location is allowed on it (`rig_sharing` `on`;
-     for a tie, the chosen phone) and its first place taken after the tap, reaching the hub within 2 minutes of it, is
-     within 15 km of the call or the district (`FOLLOW_NEAR_M`). Until then `my_rig` has `share` true, so the app sends.
-   - Farther: `share` false, `too_far`. No place in time: `no_place`. Either way the answer stands, the rig is not
-     moved, and they tap again to try again.
+   - The answer is saved and shown as any other. It moves **no rig** and lends the phone's place to **no rig** by
+     itself (#1656): it counts only together with the rig's radio.
+   - **The place,** first, when location is allowed on the phone (`rig_sharing` `on`; for a tie, the chosen phone): its
+     first place taken after the tap, reaching the hub within 2 minutes of it, is within 15 km of the call or the
+     district (`FOLLOW_NEAR_M`). Farther: `share` false, `too_far`. No place in time: `no_place`. Either way the answer
+     stands, the rig is not moved, and they tap again to try again.
+   - **The radio,** before or after: a transmission that counts as [#1482's does](#responding-worked-out-from-the-signs-1482)
+     (any radio the website gives the rig, whatever was said, on a county fire talkgroup or a fireground channel, not a
+     dispatcher's and not a page, in a radio call the rig opened), from when the call came in up to the tap, or after it
+     while that answer stands, the call is open and nobody has said "Not in the rig". Never one from before the call.
+   - **Both: the phone is in the rig,** and the rig goes on as below. Until then `my_rig` has `share` true and no
+     `phase`, so the app sends and says nothing yet. No further place is needed: a transmission minutes later, with the
+     app in the background or gone quiet, counts on the place already seen. The places are asked for 60 minutes from
+     the tap (`FOLLOW_PICK_S`); after that `share` is false (`not_on_call`) and the radio still counts.
 
 **While in it, they go where it goes.** The rig is put on another call (by the county, a page or the console; a rig only
 assumed by the full department rule does not count) while redirected, on scene, returning or just cleared:
@@ -2033,18 +2053,43 @@ county or console: no question comes.
 person's yes to sharing. A duty alone never moves a rig. "Not in the rig" wins. No effect on dispatch beyond the
 rig's place.
 
-**"Responding with the rig" puts the rig on the call when nobody has,** for everyone it is offered to. It is put on
-as Responding once the phone is in it (the yes to sharing and a near, fresh place, as above; never from far away), by
-the app-answer write of #1422 and under its rules ([§10.3](#a-chiefs-answer-puts-a-unit-on-the-call-1422): `by="app"`,
-the `app_units` mark, no dispatch, en route or on scene time, the 2 minutes). So it is app-only until the county, the
-radio or the console confirms it, and holds no call open. A rig already on the call keeps what the board says of it,
-except one the app itself put on as Dispatched (their own or another's pick to the station) with nothing said of it
-since: "with the rig" is their word, and it goes to Responding once their phone is in it, still app-only.
-One only assumed by the full department rule is made firm by that word, and is assumed again if it is taken back before
-anyone else has said the rig is there. "Not in the rig" or a changed answer by hand takes off what the app put on.
+**The pair moves the rig** (#1656), for everyone "Responding with the rig" is offered to; the tap alone never does.
+It is the same while PCFD is dispatching as under 60 Control.
 
-**From one call to the next it is one step.** With the same rig on another call, what the app put on leaves the first
-call in the same write that puts it on the second. If the second doesn't take it (closed, too late, out of service,
+**It lends the phone's place to the rig only if that phone was also seen at that rig's own firehouse for this call**
+(#1482's proofs: one good place within 150 m, the last known one too, or automatic duty having them there), since the
+call came in or at most 5 minutes before (`FOLLOW_BEFORE_S`), as known when the radio is heard. Otherwise the rig is
+moved all the same, their answer stands as any other yes, and nothing says they are in it: `my_rig` has `share` false,
+`reason` `not_at_station` and no `phase`, and arriving afterwards changes nothing until they tap again. A phone that is
+already in the rig when its next call comes is not asked for this again. While the radio is all that is missing,
+`my_rig.waits` is `radio`.
+
+- A rig on no call is put on, and one already on it is moved **forward only**, to Responding, as #1482's step: source
+  `rig`, "App and radio HH:MM", one click to undo, never again for that assignment once a person has undone it.
+- It is **confirmed**, not app-only: a person's word and the radio. Its en route time is the start of the transmission
+  that counted (the latest before the tap, else the first after it), never earlier than when the unit was put on the
+  call, or than when the call came in where the pair puts it on.
+- A rig already en route or Responding by anything else keeps its time and its status; nothing is written again, the
+  unit is only confirmed on the call.
+- One only assumed by the full department rule is made firm by the pair.
+- "Not in the rig" takes back what the pair wrote and no more: the status and its time (not while another phone is in
+  the rig, nor once the county or the radio has it responding), and then what the pair had put on or confirmed comes
+  off or goes back to assumed. A changed answer afterwards takes nothing off.
+- **A tap waiting for the radio is dead once that rig has been on another call since** (put on it since, or cleared
+  from it since): a later key-up, "in quarters" say, is not about the first call. One only assumed by the full
+  department rule, or only the app's, doesn't count, and a card merged into this one is the same call. `my_rig` then has
+  `share` false, `reason` `not_on_call`; a new tap starts again.
+- Known limits: "Not coming" after the pair takes nothing off (it is confirmed; "Not in the rig" does). A phone seen at
+  the rig's firehouse that then drives off alone still lends its place when the radio is heard.
+- A rig out of service is refused (`out_of_service`). One on another call is not moved, and they are asked "In <rig>?"
+  once the radio has been heard.
+- Before the radio, `my_unit` says `waiting` for a rig on no call and `on` for one already on it.
+- An answer the hub wrote for somebody already in a rig (below) is not a tap: it does what it did before.
+
+**From one call to the next.** What the pair wrote is confirmed, so a tap on another call, with its radio, does not
+take that rig off the first (`busy`): the county, a page or the console move it, and the person goes with it. What only
+the app put on (a pick to the station, still Dispatched) does leave the first call in the same write that puts the rig
+on the second. If the second doesn't take it (closed, too late, out of service,
 taken off by a person), nothing changes. A rig out of service or confirmed on another call is not moved and the answer
 stands; its place is then not used until they answer "In <rig>?" (`ask`) with yes.
 
@@ -2053,7 +2098,7 @@ pick to the station writes nothing. With `driver_lists`, `scene_rigs` is of the 
 `rigs` is. `my_unit` says what became of the put under either flag. **Somebody else's standing answer that asks for the
 unit keeps it on:** anybody's, so of two in one rig one may change their answer or say "Not in the rig" and the rig
 stays. A tied person's rig that is on no call yet shares for 2 minutes after their tap, so that their first place can
-put it on. A tied phone whose first place is too far gets `too_far` while the rig is on no call (on one, its tie
+be taken, and for 60 minutes once that place is near, waiting for the radio. A tied phone whose first place is too far gets `too_far` while the rig is on no call (on one, its tie
 shares as before); one found apart from its rig stops feeding it and is asked, as a picked phone is.
 
 ---
@@ -2130,7 +2175,8 @@ up. **A yes is kept and used only once the rig is responding**: it sets no statu
 coming from somewhere else is not asked and never becomes the rig. A phone away from the firehouse that isn't the rig is
 never told it will be shown once it leaves.
 
-**Apart from "Responding with the rig"** (#1401): that tap stays as it is, with its own rules above.
+**Apart from "Responding with the rig"** (#1401): that tap has its own rules above, and takes the radio's part from
+here (the same transmissions).
 
 **"Not in the rig"** takes back the responding their own phone gave (when the last rider says no, whoever's it was),
 not while another phone is in the rig, and not once the county's report has an en route time for the unit or the radio
@@ -2977,8 +3023,8 @@ dispatch, keys no transmitter and raises no push.
   the unit is still on the other. So does a unit On location on no call. A rig only assumed by the full department rule
   may be taken, as by anyone.
 - **Already on this call:** nothing is added. A car goes forward to Responding if it was behind; a picked rig keeps its
-  status until that phone is `in_rig`. A rig the app put on as Dispatched, with nothing said of it since, also goes to
-  Responding on "Responding with the rig" (#1401) once the phone is in it. A status is never set back.
+  status until that phone is `in_rig`. "Responding with the rig" moves it forward only with the rig's radio
+  ([#1401](#in-the-rig-until-they-arent-1401), #1656). A status is never set back.
 - **Out of service** is refused, as for any automatic write (`out_of_service`), with the chronology line.
 - **A person, the radio or the county decide afterwards.** Once any of them has taken it off this call, the app never
   puts it back on this call (`removed`).
@@ -3371,8 +3417,11 @@ full department rule too), and also while it is **unmanned**: its members on dut
 and this is where who is there for it shows. It never changes the status. From Responding on it shows its status only,
 as in every other status and out of service. A rig somebody is in (`in_rig`, or "Responding with the rig", #1401) has
 left with them, whatever its status says yet. A **returning** one has none until it is back: in a free status other
-than the in-quarters one, cleared off a call less than an hour before (as long as
-[6.1](#61-rig-location-from-a-phone-1285) follows a way back), one dispatched again meanwhile included.
+than the in-quarters one, cleared less than an hour before (as long as
+[6.1](#61-rig-location-from-a-phone-1285) follows a way back) off a call it went on (an en route or on location time, or
+staging, out at or cancelled en route; the app's own word stamps none), one dispatched again meanwhile included. It is
+back sooner once it has been in quarters since that clear: not by the status that comes with the clear or the call's
+close, by the app's own word, or one that a later status puts it out again from.
 
 **The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
 backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired
@@ -3433,7 +3482,10 @@ coming" never takes the place of an answer to another call):
   call closes, or when the answer itself runs out, as answers do (2 h after the later of the tap and the ETA). Then
   the rig is back to what duty says. "Not in the rig" (6.1 or 6.2) cancels the pick, and whoever said it does not
   count for that unit in any way until their next answer or change of duty (an automatic one's too, but not its taking
-  over from a duty by hand that ran out, which no person did; an answer an automation sent does not count), or until they say "I'm in the rig". A rig that has left takes its people whatever
+  over from a duty by hand that ran out, which no person did; an answer an automation sent does not count), or until they say "I'm in the rig".
+  **Said while the rig was on a call, it is about that run:** it is over once the rig is off that call (closed, cleared
+  or moved to another), however long ago, and they say it again if it should hold for the next. The way back is as
+  ever: the rig mans nothing until it is back. Said while the rig was on no call, only the above ends it. A rig that has left takes its people whatever
   they said. A station answer is left out a day after the tap; "to the scene" stands as long as the call is open.
   Location that stops arriving ends nothing by itself: that person is then like one who never shared it.
 - **Without location** (never shared, refused, or gone quiet) `coming` becomes `manned` only by their own "arrived" or

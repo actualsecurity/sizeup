@@ -113,14 +113,15 @@ def nearest_stretch(g, lon: float, lat: float, keys: set | None = None, max_m: f
             "ll": [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]}
 
 
-def _walk(g, e: int, forward: bool, pts: list, keys: set, reach: float, going: float) -> list:
+def _walk(g, e: int, forward: bool, pts: list, keys: set, reach: float, going: float, clear: bool = False) -> list:
     """The road on from pts (the rest of edge e, forward = towards its b end; going: the bearing that is, for pts of no
-    length, at a junction): [lon, lat] points, at most reach metres."""
+    length, at a junction): [lon, lat] points, at most reach metres. clear: only while there is no choosing to do (the
+    same street straight on, or one way on at all): else it ends at the junction (a moving rig's way, livespot.py)."""
     out, seen, run = list(pts), {e}, sum(metres(a, b) for a, b in zip(pts, pts[1:]))
     while run < reach:
         node = g.eb[e] if forward else g.ea[e]
         came = next((bearing(a, b) for a, b in zip(out[-2::-1], out[::-1]) if metres(a, b) > 0.5), going)
-        best = None
+        best, ways, straight = None, 0, []
         for code in g.adj[node]:
             n, fwd = code >> 1, not code & 1
             if n in seen or (g.ekind[n] and not g.ekind[e]):
@@ -130,10 +131,15 @@ def _walk(g, e: int, forward: bool, pts: list, keys: set, reach: float, going: f
             same = bool(keys & g.street_keys(n))
             if turned > (TURN_SAME if same else TURN_END) or (not same and g.ecls[n] == roadgraph.SERVICE):
                 continue
+            ways += 1
+            if same and turned <= TURN_OTHER:
+                straight.append((n, fwd, q))
             rank = (not same, turned > TURN_OTHER, turned, n)
             if best is None or rank < best[0]:
                 best = (rank, n, fwd, q)
-        if best is None:
+        if clear and len(straight) == 1:
+            best = (None, *straight[0])
+        elif best is None or (clear and ways > 1):
             break
         _, e, forward, q = best
         seen.add(e)

@@ -557,7 +557,7 @@ Packages:
 | `sizeup/cad/` | The CAD (see [the CAD](#the-cad)) |
 | `sizeup/intel/` | Radio intelligence: `rules`, `engine`, `events`, `model`, `place`, `policy`, `push`, `admin`, `infer`, `listen` |
 | `sizeup/sources/` | The incident-source adapter interface and the station's runner |
-| `sizeup/cloud/` | Hub and station: `hub`, `hubstore`, `stations` (each station's token and who a request is), `stationview` (each station's row on Settings > Station > Stations), `station`, `client`, `outbox`, `autoupdate`, `configupdate`, `health`, `access`, `stationmode`, `adapters`, `adapterssm`, `adapterpass` (the adapter's password written from the hub), `aircraftlink`, `vessellink`, `logread`, `logship`, `cwlogs` |
+| `sizeup/cloud/` | Hub and station: `hub`, `hubstore`, `stations` (each station's token and who a request is), `stationstate` (all the hub knows of one station), `stationview` (each station's row on Settings > Station > Stations), `station`, `client`, `outbox`, `autoupdate`, `configupdate`, `health`, `access`, `stationmode`, `adapters`, `adapterssm`, `adapterpass` (the adapter's password written from the hub), `aircraftlink`, `vessellink`, `logread`, `logship`, `cwlogs` |
 | `sizeup/geo/` | The gazetteer, page location, place and intersection search |
 | `sizeup/web/` | `server.py` (stdlib HTTP, server-sent events) and `static/` (plain JS and CSS, MapLibre vendored) |
 
@@ -580,8 +580,8 @@ The hub image installs numpy plus the `docs` extra (pypdf, pypdfium2, Pillow) an
   them. See the [README](../README.md).
 - `tools/`: data builders (`fetch_addresses.py`, `fetch_places.py`, `fetch_airport.py`, `fetch_train_tracks.py`,
   `learn_trains_points.py`), fixture recorders, deploy helpers (`deploy_check.py`, `taskdef_params.py`), replica tools
-  (`ltx.py`, `reseed_replica.py`), diagnostics (`stt_diag.py`, `stt_cost.py`, `stt_eval.py`, `intel_replay.py`, `startup_bench.py`, `airband_ab.py`,
-  `atc_eval.py`, `mdc_decode.py`, `ny511_probe.py`) and `ui_consistency.py`.
+  (`ltx.py`, `reseed_replica.py`), diagnostics (`stt_diag.py`, `stt_cost.py`, `stt_eval.py`, `stt_cases.py`,
+  `intel_replay.py`, `startup_bench.py`, `airband_ab.py`, `atc_eval.py`, `mdc_decode.py`, `ny511_probe.py`) and `ui_consistency.py`.
 
 ## Known gaps / in flight
 

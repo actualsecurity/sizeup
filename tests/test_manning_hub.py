@@ -290,7 +290,7 @@ def test_a_returning_rig_shows_nothing_for_an_hour_and_one_that_never_set_out_is
             hub.clock.t += 60
         hub.cad.unit_status(e60, {"status": "AV"})
         assert hub.cad.store.unit(e60)["status"] != home
-        assert states(hub) == {}, set_out                      # cleared within the hour, whether or not it set out
+        assert states(hub) == ({} if set_out else {"E60": "manned"})   # only one that went has a way back
         hub.cad.close(inc["id"], {"disposition": "COMPLETE", "operator": "x"})
     hub.clock.t += 3600
     assert states(hub) == {"E60": "manned"}
@@ -437,6 +437,7 @@ def test_a_rig_dispatched_again_on_the_way_back_still_shows_nothing(hub):
     e60 = uid(hub.cad, "E60")
     hub.duty(ava)
     first = call(hub.cad, "E60")
+    hub.cad.unit_status(e60, {"status": "RS"})
     hub.cad.unit_status(e60, {"status": "AV"})
     assert states(hub) == {}
     hub.cad.close(first["id"], {"disposition": "COMPLETE", "operator": "x"})
@@ -781,3 +782,234 @@ def test_the_website_lists_who_is_in_the_area_and_not_on_duty(hub):
     assert hub.service.console()["area"] == []
     hub.flags["area"] = False
     assert "area" not in hub.service.console()
+
+
+# -- the way back ---------------------------------------------------------------------------------------------------
+
+
+def paged(hub, *units):
+    """A call these rigs were put on; nothing has said any of them went."""
+    inc = hub.call()
+    hub.cad.store.assign(inc["id"], [uid(hub.cad, u) for u in units], "x")
+    hub.clock.t += 60
+    return inc
+
+
+def closed(hub, inc):
+    hub.clock.t += 60
+    hub.cad.close(inc["id"], {"disposition": "COMPLETE", "operator": "x"})
+
+
+def went(hub, unit="E60", status="RS"):
+    hub.cad.unit_status(uid(hub.cad, unit), {"status": status})
+
+
+def app_said(hub, who, inc, unit="E60"):
+    """"Responding with the rig": the rig shows Responding, with no time on the assignment."""
+    e = uid(hub.cad, unit)
+    hub.answer(who, inc, to="scene", rig=str(e))
+    hub.cad.store.set_unit_status(e, "RS", "Example \u00b7 app answer", by="app")
+
+
+def crew(hub):
+    hub.r.scene = True                                   # "Responding with the rig" is taken (`rig_follow`)
+    ava, ben = drivers(hub, Ava="E60", Ben="E61")
+    hub.cad.unit_station(uid(hub.cad, "L31"), {"station": HQ})
+    return ava, ben
+
+
+def test_after_a_page_only_the_rig_that_went_is_taken_to_be_on_its_way_back(hub):
+    ava, ben = crew(hub)
+    cy = hub.member("Cy Sample", "L31")
+    inc = paged(hub, "E60", "E61", "L31")
+    went(hub, "L31")                                     # the one heard responding
+    app_said(hub, ava, inc)                              # "responding with the rig": its row has no time
+    row = hub.cad.store.one("SELECT enroute_at, onscene_at FROM assignments WHERE unit_id = ?", (uid(hub.cad, "E60"),))
+    assert row == {"enroute_at": None, "onscene_at": None}
+    closed(hub, inc)
+    for who in (ava, ben, cy):
+        hub.duty(who)
+    assert states(hub) == {"E60": "manned", "E61": "manned"}
+
+
+@pytest.mark.parametrize("home", [False, True])
+def test_two_calls_one_after_the_other(hub, home):
+    ava, ben = crew(hub)
+    hub.duty(ava)
+    first = paged(hub, "E60")
+    went(hub)
+    closed(hub, first)
+    hub.clock.t += 60
+    if home:
+        went(hub, status=hub.cad.eta.quarters_status)
+        went(hub, status="AV")
+    hub.clock.t += 60
+    closed(hub, paged(hub, "E60"))                      # nothing says it went on this one
+    hub.clock.t += 60
+    assert states(hub).get("E60") == ("manned" if home else None)
+    assert states(hub, Manning(hub.r, hub.cad)).get("E60") == ("manned" if home else None)
+
+
+@pytest.mark.parametrize("looks", [True, False])
+def test_once_in_quarters_after_a_clear_it_is_back_until_its_next_call(hub, looks):
+    ava, ben = crew(hub)
+    hub.duty(ava)
+    inc = paged(hub, "E60")
+    went(hub)
+    closed(hub, inc)
+    hub.clock.t += 60
+    assert "E60" not in states(hub)
+    went(hub, status=hub.cad.eta.quarters_status)
+    if looks:
+        assert states(hub)["E60"] == "manned"
+    hub.clock.t += 60
+    went(hub, status="AV")
+    assert states(hub)["E60"] == "manned"
+    assert states(hub, Manning(hub.r, hub.cad))["E60"] == "manned"
+    hub.clock.t += 60
+    inc = paged(hub, "E60")
+    went(hub)
+    closed(hub, inc)
+    hub.clock.t += 60
+    assert "E60" not in states(hub)
+
+
+@pytest.mark.parametrize("release", ["with the clear", "with the close"])
+def test_quarters_set_by_the_release_does_not_bring_back_a_rig_that_went(hub, release):
+    ava, ben = crew(hub)
+    hub.duty(ava)
+    home = hub.cad.eta.quarters_status
+    inc = paged(hub, "E60")
+    went(hub)
+    if release == "with the clear":
+        went(hub, status=home)                           # the county puts it "in service", the close comes after
+        closed(hub, inc)
+    else:
+        went(hub, status="AV")
+        closed(hub, inc)
+        went(hub, status=home)
+    hub.clock.t += 60
+    went(hub, status="AV")                               # "available" on the air, still driving
+    assert "E60" not in states(hub)
+
+
+def test_quarters_set_by_slip_and_corrected_does_not_bring_it_back(hub):
+    ava, ben = crew(hub)
+    hub.duty(ava)
+    inc = paged(hub, "E60")
+    went(hub)
+    closed(hub, inc)
+    for status in (hub.cad.eta.quarters_status, "OL", "AV"):
+        hub.clock.t += 60
+        went(hub, status=status)
+    assert "E60" not in states(hub)
+
+
+def test_the_apps_own_in_quarters_does_not_bring_it_back(hub):
+    ava, ben = crew(hub)
+    hub.duty(ava)
+    inc = paged(hub, "E60")
+    went(hub)
+    closed(hub, inc)
+    hub.clock.t += 60
+    hub.cad.store.set_unit_status(uid(hub.cad, "E60"), hub.cad.eta.quarters_status, "Example \u00b7 app", by="app")
+    hub.clock.t += 60
+    went(hub, status="AV")
+    assert "E60" not in states(hub)
+
+
+# -- "Not in the rig" said on a call ends with that call (#1677) --------------------------------------------------
+
+def said_on_a_call(hub):
+    """Ava counts for E61, which is out on a call, and she says she is not in it."""
+    tied(hub)
+    inc = call(hub.cad, "E61")
+    hub.clock.t += 30
+    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": "RS"})
+    hub.kept.not_in(hub.ava, "E61")
+    assert "E61" not in states(hub)
+    return inc
+
+
+def over(hub, inc):
+    hub.clock.t += 360
+    hub.cad.close(inc["id"], {"disposition": "COMPLETE", "operator": "x"})
+
+
+def in_quarters(hub):
+    hub.clock.t += 600
+    hub.cad.unit_status(uid(hub.cad, "E61"), {"status": hub.cad.eta.quarters_status})
+
+
+def kept_off(hub):
+    return hub.r._rows("SELECT unit FROM responder_not_in")
+
+
+@pytest.mark.parametrize("looked_after", [5, 3 * 3600, 40 * 86400])          # (also the first look after a restart)
+def test_not_in_the_rig_is_over_once_the_rig_is_off_that_call(rode, looked_after):
+    over(rode, said_on_a_call(rode))
+    rode.clock.t += looked_after
+    in_quarters(rode)
+    got = states(rode)
+    assert kept_off(rode) == []
+    assert looked_after > 86400 or got["E61"] == "could_be"       # (her duty by hand has run out by 40 days)
+
+
+def test_the_rig_on_its_way_back_still_mans_nothing(rode):
+    over(rode, said_on_a_call(rode))
+    assert "E61" not in states(rode) and kept_off(rode) == []
+
+
+def test_said_on_a_rig_put_on_no_call_stands(rode):
+    tied(rode)
+    over(rode, call(rode.cad, "E61"))
+    rode.clock.t += 60
+    rode.kept.not_in(rode.ava, "E61")                               # just after the clear: on no call
+    in_quarters(rode)
+    assert "E61" not in states(rode) and kept_off(rode) == [("E61",)]
+
+
+def test_a_rig_moved_to_another_call_is_off_the_one_it_was_said_on(rode):
+    said_on_a_call(rode)
+    rode.clock.t += 60
+    second = call(rode.cad, "L31")
+    rode.cad.store.assign(second["id"], [uid(rode.cad, "E61")], "x")
+    states(rode)
+    assert kept_off(rode) == []
+    over(rode, second)
+    in_quarters(rode)
+    assert states(rode)["E61"] == "could_be"
+
+
+def test_a_clear_undone_before_the_look_keeps_it(rode):
+    over(rode, said_on_a_call(rode))
+    with rode.cad.store.tx() as db:                                 # (as a correction or a reopening leaves it)
+        db.execute("UPDATE assignments SET cleared_at = NULL WHERE unit_id = ?", (uid(rode.cad, "E61"),))
+    states(rode)
+    assert kept_off(rode) == [("E61",)]
+
+
+def test_two_on_one_rig_each_lift_with_the_call(rode):
+    inc = said_on_a_call(rode)
+    rode.kept.not_in("9999", "E61")
+    over(rode, inc)
+    states(rode)
+    assert kept_off(rode) == []
+
+
+def test_a_rig_put_on_and_taken_back_unmoved_is_off_the_call_too(rode):
+    tied(rode)
+    inc = call(rode.cad, "E61")
+    rode.kept.not_in(rode.ava, "E61")
+    rode.clock.t += 60
+    rode.cad.unit_status(uid(rode.cad, "E61"), {"status": rode.cad.eta.quarters_status, "call": inc["id"]})
+    assert states(rode)["E61"] == "could_be" and kept_off(rode) == []
+
+
+def test_no_run_is_read_while_nobody_has_said_it(rode):
+    tied(rode)
+    asked = []
+    real = rode.cad.store.runs_of
+    rode.cad.store.runs_of = lambda *a: asked.append(a) or real(*a)
+    states(rode)
+    assert asked == []

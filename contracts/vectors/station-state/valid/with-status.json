@@ -488,6 +488,7 @@
       "error": ""
     },
     "metrics": {"pending": 0, "dropped": 0, "sent": 0, "rejected": 0, "last_ok": null, "error": ""},
+    "hold": {"hard": [], "unread": []},
     "health": {
       "started": 1794986400.0,
       "boot": 1794903600.0,
