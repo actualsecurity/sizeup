@@ -78,6 +78,8 @@
     background: color-mix(in srgb, var(--accent) 18%, var(--raised)); animation: pa-blink 1.2s steps(1) infinite;
   }
   .pa.test { border-color: var(--info); background: color-mix(in srgb, var(--info) 10%, var(--raised)); animation: none; }
+  .pa.test-page { border-color: var(--line-strong); background: var(--raised); animation: none; }  /* quiet (testnotice.py) */
+  .pa.test-page .pa-t { display: block; white-space: normal; }
   .pa .ico { color: var(--accent-text); }
   .pa.test .ico { color: var(--info); }
   .pa-what { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -714,6 +716,8 @@
   .resp-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-0) var(--s-2); min-block-size: var(--ctl-sm); }
   .resp-who { min-inline-size: 9rem; overflow-wrap: anywhere; }
   .resp-what { min-inline-size: 0; overflow-wrap: anywhere; }
+  .resp-crew { font-weight: 400; }
+  .resp-nodriver { color: var(--warn); }
   .resp-eta { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
   .resp-row.no .resp-who, .resp-row.no .resp-st { color: var(--dim); }
   .resp-stale { color: var(--warn); border-color: var(--warn); }
@@ -1383,6 +1387,7 @@
   .alarm-stuck { color: var(--text-2); }               /* "emergency flag stuck on BUS237 (21237)" (#190) */
   .alarm-card .alarm-window { color: var(--accent-text); }
   .alarm-notice.alarm-window-row b { color: var(--warn); }
+  .alarm-notice.alarm-possible b { color: var(--warn); }
   .alarm-clear { min-inline-size: 12rem; }
   .alarm-chans { inline-size: 22rem; max-inline-size: 100%; }
   .alarm-kw { inline-size: 100%; max-inline-size: 40rem; font-family: var(--mono); }

@@ -162,12 +162,18 @@ def _assignment(a: dict, lists=None) -> dict:
     return {"unit_id": sid(a.get("unit_id")), "name": a.get("name") or "", "status": a.get("status") or "",
             **_status(lists, a.get("status") or "", a.get("name") or ""),
             "dispatched_at": a.get("dispatched_at"), "enroute_at": a.get("enroute_at"),
-            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at"), **_assumed(a)}
+            "onscene_at": a.get("onscene_at"), "cleared_at": a.get("cleared_at"), **_assumed(a), **_unconfirmed(a)}
 
 
 def _assumed(row: dict) -> dict:
     """`assumed: true` as the store says it (store.assumed(), the console's rule), else no key at all."""
     return {"assumed": True} if row.get("assumed") else {}
+
+
+def _unconfirmed(row: dict) -> dict:
+    """`unconfirmed: true` for a status worked out and not said (#1672), or a mayday only one speech model heard
+    (#1664), as the row says it, else no key at all."""
+    return {"unconfirmed": True} if row.get("unconfirmed") else {}
 
 
 def _notices(i: dict) -> dict:
@@ -423,6 +429,10 @@ def unit(u: dict, lists) -> dict:
             **({"status_role": lists.role(u["status"])} if lists.name_if_any("unit_statuses", u.get("status")) else {})}
 
 
+# clear_by on a mayday the hub ended itself: a new transcript took the word from it (#1664; alarms.WORD_GONE).
+ENDED_BY_HUB = "new transcript: no mayday"
+
+
 def alarm(a: dict, state: str) -> dict:
     """An emergency alarm or notice (no rev yet). `who` is the label the console shows (never a separate radio ID).
     state: open | notice | recent."""
@@ -435,4 +445,6 @@ def alarm(a: dict, state: str) -> dict:
             "incident_id": sid(a.get("incident_id")), "incident_number": a.get("incident_number"),
             "has_clip": bool(a.get("has_clip")), "quiet": bool(a.get("quiet")),
             "ack_by": name_of(a.get("ack_by")), "ack_at": a.get("ack_at"),
-            "clear_by": name_of(a.get("clear_by")), "clear_at": a.get("clear_at")}
+            "clear_by": name_of(a.get("clear_by")), "clear_at": a.get("clear_at"),
+            # (an all clear a person gave settles it: only the hub's own ending keeps the mark)
+            **(_unconfirmed(a) if not a.get("clear_at") or a.get("clear_by") == ENDED_BY_HUB else {})}

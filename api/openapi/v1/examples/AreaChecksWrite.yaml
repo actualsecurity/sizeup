@@ -1,0 +1,3 @@
+checks:
+  - {id: 41, age_s: 600, woke: circle, found: firehouse, at: example-engine-1, told: taken, app: "1.0 (7)"}
+  - {id: 42, age_s: 5, woke: opened, found: unknown, told: not_sent, missing: [precise], event: paused, app: "1.0 (7)"}

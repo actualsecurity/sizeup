@@ -182,6 +182,8 @@ def test_the_same_departments_asked_minutes_later_may_be_the_next_call(tmp_path,
 @pytest.mark.parametrize("where", ["47 Modelton Street", "7 Patternwood Landing", "Modelton Street and Sampleford Avenue"])
 def test_another_address_clearly_said_is_another_call(tmp_path, where):
     rig = rig_of(tmp_path)
+    # PCFD dispatching; in 60 Control dispatching a number close by with no other call open is this one (#1665)
+    rig.cad.auto.set_mode("pcfd", "test")
     a = county(rig)
     p = paged(rig, say(where=where), dt=10)
     assert p != a and nested(rig, p) is None and not state_inc(rig, p).get("merge_offer")

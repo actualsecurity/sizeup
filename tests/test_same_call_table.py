@@ -44,6 +44,10 @@ TOWN_PC, TOWN_RB = c(AT), c(RB_AT)
 AIR_CALL = County("WESTCHESTER COUNTY AIRPORT", "AIRPORT ALERT 2", ("E64",))
 AIR_PAGE, DECLARED = Page(PAGE2), Radio(ALERT2)
 
+# 60 Control dispatching (#1665): the county still lists a call at the page's place, so the page is that call's. These are
+# the paths where the page comes second (page first then county, and PCFD dispatching, answer as before)
+HERE = "ab ab:changed ab:closed ab:partial ba:repeat"
+
 ROWS = [
     # -- one call, said two ways
     Row("same_address", "the plain case: the county's address and the page's words for it", CALL, PAGE, "joined"),
@@ -60,7 +64,7 @@ ROWS = [
         pg("12 Sample Road", what="a brush fire"), "joined"),
     Row("same_address_other_kind_no_units_shared", "another type and other rigs at the number", c(units=("E60",)),
         pg("12 Sample Road", what="a brush fire", units="Engine 63"), "noted",
-        but=says(new="ba:update")),
+        but=says(new="ba:update", joined=HERE)),        # (60 Control: the same address, whatever the type)
     # -- range, doubled and misheard numbers and streets
     Row("range_vs_number", "the county gives a range, the page one number in it", c("10-14 SAMPLE RD PORT_CHESTER"), PAGE,
         "joined"),
@@ -84,7 +88,7 @@ ROWS = [
         but=says(noted="ab:partial", new="ba:update")),
     Row("number_doubled", "speech-to-text writes the house number twice", CALL, pg("1212 Sample Road"), "joined"),
     Row("number_misheard", "another house number on the street, the same rigs", CALL, pg("14 Sample Road"), "noted",
-        but=says(new="ba:update")),
+        but=says(new="ba:update", joined=HERE)),        # (60 Control: close by, one kind, its rigs on the call)
     Row("number_far_off", "a number far along the street: another house", CALL, pg("410 Sample Road"), "noted",
         but=says(new="ba:update")),
     Row("street_misheard", "a street on no list, one letter off", CALL, pg("12 Sampler Road"), "joined"),
@@ -110,10 +114,10 @@ ROWS = [
         c("SAMPLE RD PORT_CHESTER"), CALL, "new"),
     Row("place_name_only", "neither says more than the place's name", c("@SAMPLE PLAZA PORT_CHESTER"),
         pg("at the Sample Plaza"), "noted",
-        but=says(new="ba:update")),
+        but=says(new="ba:update", joined=HERE)),        # (60 Control: the same named place)
     Row("place_name_against_address", "the county has number and name, the page the name", c(PLAZA),
         pg("at the Sample Plaza"), "noted",
-        but=says(new="ba:update")),
+        but=says(new="ba:update", joined=HERE)),        # (60 Control: the same named place)
     Row("highway_marker", "a highway call by its mile marker", c("I-999 SB MM 12.6 PORT_CHESTER"),
         pg("I 999 southbound mile marker 12.6"), "joined"),
     # -- the two towns
@@ -168,7 +172,8 @@ ROWS = [
         c(kind="RESCUE", units=("R40",)), "noted",
         but=says(new="ab:update ba:update")),
     Row("one_building_two_kinds_page", "an alarm, then a page for a person trapped there", c(units=("E62",)),
-        pg("12 Sample Road", what="a person trapped in an elevator", units="Rescue 40"), "offered"),
+        pg("12 Sample Road", what="a person trapped in an elevator", units="Rescue 40"), "offered",
+        but=says(joined=HERE)),                         # (60 Control: the same address, whatever the type)
     Row("one_building_same_kind_other_rigs", "two alarms, two ids, no rig on both", c(units=("E62",)),
         c(units=("E64",)), "noted",
         but=says(new="ab:update ba:update")),
@@ -190,7 +195,8 @@ ROWS = [
     Row("page_25_min_after_dispatch", "past the match window", CALL, PAGE, "new", gap=25 * MINUTE),
     Row("county_event_older_than_the_page", "an event the county dispatched 8 min before, listed only now",
         c(ago=8 * MINUTE), PAGE, "offered",
-        but=says(noted="ba ba:changed pcfd:ba pcfd:ba:changed", new="ba:update")),
+        but=says(noted="ba ba:changed pcfd:ba pcfd:ba:changed", new="ba:update",
+                 joined=HERE)),                         # (60 Control: however long the call has run)
     # -- page then page
     Row("page_repeated", "60 Control says it again", PAGE, PAGE, "joined",
         but=says(noted="ab:restart ba:restart")),

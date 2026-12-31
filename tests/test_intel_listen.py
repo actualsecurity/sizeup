@@ -153,13 +153,14 @@ def test_keys_are_random_and_carry_nothing_of_the_event():
     r.add("9211-1790000000.1_0.0-call_5", 1000, 1.0, 500)
     b = FakeBucket()
     lk = listen(r, b, Clock(1001))
+    made, real = [], lk.token
+    lk.token = lambda: made.append(real()) or made[-1]
     lk.link("intel:42", ["p25:mrrs:9211"], ["9211-1790000000.1_0.0-call_5"], 1000, 1000)
     lk.link("intel:43", ["p25:mrrs:9211"], ["9211-1790000000.1_0.0-call_5"], 1000, 1000)
     lk.drain()
-    keys = [k for k, _b, _c in b.puts]
-    assert len(set(keys)) == 2
-    for k in keys:
-        assert re.fullmatch(r"listen/[A-Za-z0-9_-]{32}\.wav", k) and "42" not in k[7:9] and "9211" not in k and "intel" not in k
+    # The whole key is the random token: nothing else in it. (Not "no 42 in it": a random one has that now and then.)
+    assert [k for k, _b, _c in b.puts] == [f"listen/{t}.wav" for t in made]
+    assert len(set(made)) == 2 and all(re.fullmatch(r"[A-Za-z0-9_-]{32}", t) for t in made)
 
 
 def test_the_presigned_url_expires_and_plays_inline_without_metadata(monkeypatch):

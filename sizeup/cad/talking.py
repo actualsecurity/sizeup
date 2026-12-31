@@ -53,7 +53,7 @@ from sizeup.cad.oos import cause as oos_cause
 from sizeup.cad.radiolog import PLACE_STOP, WORD, _ordered, _seq, _tokens, address_hit, place_hit
 from sizeup.cad.sources import ABBR, INTERSECTION, NOISE, PAGING, SUFFIXES, _street, match_address, street_part
 from sizeup.cad.statushints import QUESTION_START, SENTENCE, Phrases, _hms
-from sizeup.cad.store import PERSON, CadError, OosLocked, assumed
+from sizeup.cad.store import PERSON, CadError, OosLocked, assumed, live_guess
 from sizeup.geo.houserange import same_number
 
 ANSWER_S = 20.0             # 60 Control's answer starts within this of the end of the rig's words
@@ -835,7 +835,7 @@ class Talking:
         """The statuses still shown unconfirmed."""
         return self.store.q(f"SELECT t.*, s.status, s.made_at, s.unit, s.at FROM {table} t JOIN auto_steps s ON s.id = "
                             "t.step_id JOIN units u ON u.id = t.unit_id JOIN assignments a ON a.id = t.assignment_id "
-                            "WHERE t.marked = 1 AND s.undone_at IS NULL AND u.status = s.status AND a.cleared_at IS NULL")
+                            f"WHERE {live_guess()}")
 
     def confirm(self, iid: int, uid: int) -> None:
         """Something else says it too: the mark goes."""
@@ -955,8 +955,8 @@ class Talking:
                        (self.clock(), operator, json.dumps(ids)))
 
     def decorate(self, incs: list[dict]) -> None:
-        """inc["auto"]["responding_asks"] = [{id, unit, text}]; an assignment shown unconfirmed: "unconfirmed"."""
-        marked = {m["assignment_id"] for t in ("auto_talking", "auto_onscene") for m in self._live(t)}
+        """inc["auto"]["responding_asks"] = [{id, unit, text}]. (An assignment shown "unconfirmed" comes so from the
+        store: store.live_guess(), the rule _live() reads by too.)"""
         asks = self._open_asks()
         role = self.store.lists.role
         for x in asks:
@@ -964,9 +964,6 @@ class Talking:
         asks = [x for x in asks if role(self.store.unit(x["unit_id"])["status"]) in
                 (("dispatched", "enroute") if x["scene"] else ("dispatched",))]
         for inc in incs:
-            for a in inc.get("assignments") or []:
-                if a.get("id") in marked:
-                    a["unconfirmed"] = True
             if inc.get("auto") is not None:
                 inc["auto"]["responding_asks"] = [
                     {"id": x["id"], "unit": x["unit"], "text": x["text"], "scene": x["scene"]} for x in asks

@@ -2672,6 +2672,13 @@ rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never
 It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
 words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
 
+**Worked out, not confirmed (#1672, #1664).** A unit of a call (`schemas/Assignment.yaml`) carries
+`unconfirmed: true` while its Responding or On scene was worked out and not said, and an alarm
+(`schemas/Alarm.yaml`) while only one speech model heard a mayday; the field is left out otherwise. The API sends what
+the row says, so the work that sets it (#1672 for units, #1676 for alarms) has to put it on the rows the API reads, not
+only on the console's decorated copies. The app shows "not confirmed" and never styles such a status as a firm one; a
+mayday stays as critical as any. An alarm the hub ends itself has its reason in `clear_by` and keeps the mark; a person's all clear drops it.
+
 **Who is dispatching (#1398).** The snapshot has an optional `dispatching` (`schemas/Dispatching.yaml`), behind the
 `[mobile]` feature `dispatching`, off by default: the department-wide mode of
 [#311](https://github.com/actualsecurity/sizeup/issues/311) (`sizeup/cad/automode.py`), for every signed-in person, as
@@ -3203,9 +3210,22 @@ hour at most).
 firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
+**The phone's checks (#1680).** `PUT /api/v1/me/area/checks` takes what the app's checks found, several at once (when,
+what woke it, which firehouse or in the area or outside or not known, what came of telling the hub, the app's version,
+what location or background refresh it lacks, a pause or resume). Never a position. Sent while sharing is on or paused,
+from the phone that reports; at most 20 a request. Kept 7 days, at most 500 a person, in their own table in
+`hub.sqlite`, and deleted at once when sharing is turned off, the phone signs out or is revoked, or the person is
+deactivated (their phones are revoked). The hourly sweep takes the old ones; with `area` and `responders` both off the hub
+runs nothing for them, so they can't be read or added to and go at the next start with either on. Only a known
+firehouse's id and a version are stored, nothing that could hold a position. App admins read them
+(`GET /api/cad/area/checks?person=<id>`), in their activity. It decides nothing: no duty, area or manning reads it. A
+phone that gets no signal, 429 or 503 keeps the batch and sends it at a later wake (never a retry loop); one that gets
+400, 404 or 409 drops it.
+
 **Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival and the firehouse kept beside a duty by hand
 that says none (10.6), is only in the area's overwritten object
-(10.4), as it is now. Nothing of it is in `hub.sqlite`: there is no history of when anyone came or went. Duty set by
+(10.4), as it is now. Nothing of it is in `hub.sqlite`: apart from the phone's checks above (7 days, for admins), there is no history of when
+anyone came or went. Duty set by
 hand is kept 1 year as before. **What others see** of an automatic duty: that the person is on duty and where, with
 `until` null; when it ends is told to that person only (`mine`).
 

@@ -215,7 +215,8 @@ class IncidentStore:
         """Do these tones name one of our departments? '(est.)' / '(heard)' tags don't matter."""
         return any(base_name(x) in self.ours for x in tone_departments)
 
-    def on_page(self, page_id: str, tone_departments: list[str], d: Dispatch, at: float | None = None) -> Incident | None:
+    def on_page(self, page_id: str, tone_departments: list[str], d: Dispatch, at: float | None = None,
+                alone: bool = False) -> Incident | None:
         """A transcribed page. Opens/merges an incident only when its tones name one of our departments
         (#80). Units or departments heard in the text don't count ("60 Control, ..." was read as Engine 60
         on a Valhalla call, 2026-10-08), and neither does the address: the geocoder's town is for the map."""
@@ -226,6 +227,10 @@ class IncidentStore:
         geo = self._geocode(d, tone_departments) if d.location else None
         with self._lock:
             inc, near, another = self._repeat_of(page_id, d, geo, at)
+            # alone (a test notice that turned out a page, sizeup/cad/testnotice.py): its own incident and alert, unless
+            # it says the very address of one
+            if alone and inc is not None and not (d.location and d.location.lower() == (inc.location or "").lower()):
+                inc, another = None, False
             if inc is not None:
                 inc.pages.append(page_id)
                 inc.page_text.append(d.text)

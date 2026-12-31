@@ -191,6 +191,8 @@ def test_two_calls_on_one_street_neither_number_fitting_is_a_persons(tmp_path):
 
 def test_one_engine_in_common_is_not_enough(tmp_path):
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     a = feed_event(rig, "A1", "24 EXAMPLE DR PORT_CHESTER", ("E61",), typ="MVA")
     rig.at(45)
     assert rig.page("p1", page(where="240 Example Drive", units="Engine 61", what="a commercial alarm"))["id"] != a
@@ -265,6 +267,8 @@ def test_another_kind_of_call_at_one_building_with_two_of_our_rigs_stays_apart(t
     """A medical call open at a big building with two of our rigs; a page for an alarm there names those two and two
     more: ours go to every call, so two of them prove nothing against the other kind of call."""
     rig = Rig(tmp_path)
+    # PCFD dispatching asks; in 60 Control dispatching this page is that call's (#1665, tests/test_page_later.py)
+    rig.cad.auto.set_mode("pcfd", "test")
     own = rig.cad.sources._own_units()
     assert {"E61", "E62"} <= own
     a = feed_event(rig, "A1", "24 EXAMPLE DR PORT_CHESTER", ("E61", "E62"), typ="BLS")

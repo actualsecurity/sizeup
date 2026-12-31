@@ -843,6 +843,10 @@ queue):
   are cancelled, it goes on at once with the newest that passed. The run's log says what it waits for and until when.
   Replayed over the last 100 merges (2026-12-26 to 28), with 20 min: 35 restarts instead of 57. It is 30 since a group
   of seven merged within a minute, whose tests ended 21 min apart, restarted the hub twice (2026-12-29).
+* **Only the last of a group is tested.** On main, `test` waits 90 s before its tests begin (job `settle`). If main has a
+  newer commit by then, the run steps aside: it cancels itself, and the newer commit, which holds it, is tested. Once its
+  tests have begun, a run is never cancelled. A red run stands for every merge since the last green one: `git bisect` by
+  hand finds which. To test an older merge anyway: Re-run all jobs on its run.
 * **An urgent fix, now.** Actions → deploy → Run workflow, on main: it deploys main's tip, tested or not. Automatic runs
   ahead of it make way: a waiting one within about half a minute, the others as they start. One already building
   finishes first (about 7 min). If your run fails or you cancel it, start a new one: the runs that made way deployed
@@ -2038,12 +2042,13 @@ flag. It shows "Transcribing on the station (whisper)", and the text fills the s
 - **Never stuck, never shed early:** a row is marked shed (`skipped`, so the catch-up runs it from the hub's clip)
   only on evidence that its text isn't coming. When sizeup on the station starts again (a new `proc` in its state
   post: a crash, a kill, an update, a reboot), the hub asks the new process which waiting clips it still has
-  (`stt_held`, again 2 min later) and sheds the ones it doesn't know. The backstop, for an older station too: a row
-  older than whisper ever keeps a clip waiting (`MAX_WAIT_S`, 3 h) + 15 min. A station that is only offline is never
+  (`stt_held`, again 2 min later) and sheds the ones it doesn't know. One whose text or hand-over to the pool still waits
+  in the station's outbox (queued by the process that stopped) counts as sent, and stays as it is (#1697).
+  The backstop, for an older station too: a row older than whisper ever keeps a clip waiting (`MAX_WAIT_S`, 3 h) + 15 min. A station that is only offline is never
   shed: its queue lives on and its fills come when it is back. Its text still fills a shed row if it comes. A clip
   saved at a stop keeps `landed` in `stt-queue.json`, so after the restart its text is a fill too, and the new
   process says it holds it. The station refuses a catch-up of a clip still waiting for its first text.
-- **Late words still alarm:** a fill whose row has a text already (another engine's, the catch-up's) is a run, not
+- **Late words still alarm:** the catch-up is quiet, except for an alarm phrase in what it reads (#1697). a fill whose row has a text already (another engine's, the catch-up's) is a run, not
   the text, but its words still reach the alarms (deduped by id). Words that come over 2 min after air alarm labelled
   late ("raised N min late", at the transmission's own time); past the alarms' age (30 min + 10 %) they are a notice,
   never pushed.
@@ -2092,6 +2097,10 @@ Each channel has its own speech-to-text model on the GPU workers (`sizeup/sttmod
 - **Context read back:** every phrase of the text a context item, and 3 or more of them, or 2 that are too few words
   for a long clip (8 s or more, under 0.3 a second: a 15 s clip "read" as two names). A real call-up of two names ("60 Control, Engine
   63" in 2 s) is kept (`sttmodels.context_echo`).
+- **No alarm words (#1693):** the alarm phrases (the built-in ones always, and Settings' own) and the airband's distress
+  words never go in a prompt or a context list, whichever source they come from: `sizeup/stt_alarmwords.py`. A model
+  given "Mayday" wrote it over ordinary clips. Amazon Transcribe asked for the second opinion on a heard mayday (#1664)
+  opens its stream without a vocabulary (`transcribe.PLAIN_LANES`): the channels' hold "Mayday".
 - **The workers' LLM (Settings > Station > Health, beside its status):** the hub names it (`stt_models.llm`, an
   `llm_models` id of `models.json`; today's Qwen3-8B by default). Its VRAM priority (`llm_priority`: "yield", speech
   first; "keep", the LLM first) has one source per worker: the worker's own per-worker hub setting (#968's config doc),
@@ -2205,6 +2214,27 @@ the one not used stays on the card as "Also heard" (two at most), on the map or 
 text only, never a pin. The transcript's hover says which and why; `stt_runs` keeps both (role `second`), and
 Health counts the outcomes. Settings > Radios: "2nd reading" on the paging channel (on by default; platform admins). A
 `both` channel already has two readings and is left as it is.
+
+### Test pages: a quiet notice, never a card (#1682)
+
+A page of ours that is only a test ("on a test, test only") makes no card, no alert sound, no push and no "possible
+incoming". The console shows "Test page · Port Chester Fire · 18:12" with the words and Play, at the top of the 60
+Control column (the board: above its feed), for 30 minutes. One department's tests inside that time are one notice. The
+page is in Radio and search like any other. Both dispatch modes. Settings > Dispatch > Test pages, on by default.
+
+- **The rule** (`sizeup/cad/testpage.py`, pure): the words say test ("test only", "only test", "on a test", or "test"
+  twice), there is no call type, address, street, place on the map, cross street or rig, and nothing else is said but
+  the departments on the tones, the time and a count. Up to 2 unknown words (speech-to-text losing the lead-in) pass
+  only with the test said twice or as "test only"; never a word the CAD has for a call or its page rules read as an
+  emergency, a street, place, unit or town, or a word right after a number. In doubt it is a real page.
+- **Every other reading counts** (`sizeup/cad/testnotice.py`): the other engine's, later words, a person's correction.
+  Any of them that is not itself a test makes the card, with its alert (up to 4 hours after the page); empty or garbled
+  words are no reading. That card is its own, never joined to an open call unless it says the same address. A garble
+  that makes a card is the accepted price.
+- **The other way:** a card made from words that now say only a test (and no reading that says otherwise) is dismissed
+  and becomes the notice, unless a person or a feed has touched it. Dismissed as a person's dismissal is: the screens
+  drop it and a phone that was alerted gets the quiet "Cancelled" update, no second sound.
+- The pages taken for tests are kept in `cad.sqlite` (`test_pages`, 7 days), so a restart or takeover keeps them.
 
 ## Phone pre-alert (Tapout)
 
@@ -3895,6 +3925,20 @@ an "Unknown — TG 9211 · MAIN" card, and PD Dispatch stayed as it was. Tests: 
 The owner, 2026-12-25: *"only push pcfd emergency button pushes to the phones or rigs related to our calls"*.
 The rule decides **pushes only**. Every console and wall board shows, sounds, acknowledges and clears an alarm
 as before; one not pushed says **No push: not ours** on its card, the reason in the hover.
+
+**Proof before a heard mayday alarms** (#1664, `sizeup/cad/proof.py`). One alarm word in one model's text raises
+nothing by itself; the button near, the word twice, a second transmission or a drill do at once. Else another speech
+model reads the clip, 8 s at most from the text's arrival. It hears the word: raised. Only two bare texts keep it
+quiet (an Intel entry; for a radio also a silent line on the console). Anything else raises, marked **not confirmed**;
+with no answer, 60 Control saying the word beside only a time or an acknowledgement stays quiet. A check still
+waiting when the hub is back after more than 30 minutes doesn't sound any more; it is shown as such a line.
+
+| what each text may hold | a rig's or an unknown radio | 60 Control's console |
+|---|---|---|
+| the first | the word, a time that fits, closed filler; never the word alone | the word, and only a time, an acknowledgement, closed filler |
+| the second | a time that fits, closed filler | the same, or a bare acknowledgement (not when the first is the word alone) |
+
+"Every alarm" and "always pushed" below are about a mayday that was raised.
 
 **Always pushed, as before:** an aircraft alarm, every alarm in drill mode, and a mayday heard on one of our own
 analog channels (whoever said it).

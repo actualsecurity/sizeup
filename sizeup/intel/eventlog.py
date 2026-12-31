@@ -147,10 +147,12 @@ SUPPRESSED = {
     "rate": ("cap", "Over a push cap (an hour, a day, a category an hour): in the digest instead"),
     "merged": ("merged", "An update within the repush limits of an earlier push"),
     "scrub": ("scrubbed", "Withheld by the PII scrub (PII off)"),
+    "unconfirmed": ("not confirmed", "A mayday heard once by one speech model, with no second proof: nothing sent"),
     "unsent": ("unsent", "Not taken for sending: no pre-alert topic in effect, the queue full, or not the leader"),
     "late": ("late", "Its transcripts reached intel too late (over the pack's late s after the clip ended, a catch-up "
                      "or an outage): kept as context and at log, never pushed"),
 }
+POSSIBLE_MAYDAY = "Possible mayday, not confirmed"       # an "unconfirmed" row's name (#1664)
 # derived when Event.suppressed is empty (HELD_SQL): label, hover
 DERIVED = {
     "mode_pack": ("pack", "Its pack's mode (Settings > Platform > Alerts > Intel) is below push"),
@@ -954,7 +956,8 @@ class IntelLog:
             placed = r["precision"] != "none" and r["lat"] is not None and r["lon"] is not None
             press = {"page": presses[r["id"]]} if r["id"] in presses else {}
             out.append({**press, "id": r["id"], "at": r["first_at"], "status": r["status"], "category": r["category"],
-                        "label": labels[(r["pack"], r["category"])],
+                        "label": POSSIBLE_MAYDAY if held and held["key"] == "unconfirmed" else
+                        labels[(r["pack"], r["category"])],
                         "pack_label": p.label if p else prerows.PACK_LABEL if r["pack"] == prerows.PACK else r["pack"],
                         "level": "push" if pushed else "held" if r["mode"] == "push" else r["mode"], "held": held,
                         "place": r["label_full"] if r["precision"] != "none" else "", "precision": r["precision"],
@@ -1161,7 +1164,8 @@ class IntelLog:
         return {"id": r["id"], "at": r["first_at"], "last_at": r["last_at"], "status": r["status"], "pack": r["pack"],
                 "pack_label": p.label if p else prerows.PACK_LABEL if r["pack"] == prerows.PACK else r["pack"],
                 "category": r["category"],
-                "label": category_label(cat, p.label if p else "", r["category"]), "level": level,
+                "label": POSSIBLE_MAYDAY if key == "unconfirmed" else
+                category_label(cat, p.label if p else "", r["category"]), "level": level,
                 "would": self.would({**r, "rules": rules}, key, decided) if held else "",
                 "what": r["what_score"], "score_level": r["level"],
                 "parts": [[str(x[0]), x[2] if len(x) > 2 else None] for x in rules if x],

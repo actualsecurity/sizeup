@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from sizeup.cad import eta, export
+from sizeup.cad.store import CadError
 from sizeup.cad.talking import Line, Reach, Riding, expected_s, further_exchanges, judge_onscene, says_located
 from tests.test_auto_release import by_hand, control, says, steps, undo
 from tests.test_group_release import ASKS, BACK, back, questions
@@ -307,3 +308,28 @@ def test_dispatched_picked_on_the_same_call_takes_the_on_scene_guess_back(rig):
     rig.at(330)
     rig.cad.unit_status(rig.uid("E61"), {"status": "DP", "incident_id": iid, **WHO})
     assert onscene(rig, iid) == ("DP", False, None)
+
+
+def test_undo_on_the_old_call_after_a_split_leaves_the_rig_and_its_times(rig):
+    """#1665: a rig moved off with its page: its radio statuses stay on the old call's timeline, too late to take back."""
+    iid = call(rig, units=("E62",))                          # E61 came with a page, not with the county
+    rig.cad.store.assign(iid, [rig.uid("E61")], "Paging · auto", by="page")
+    talk(rig, 100)
+    talk(rig, 300, n=3)
+    old = [s for s in steps(rig, iid, "status", "E61")]
+    assert [s["undo"] for s in old] and rig.status("E61") == "OL" and len(old) == 2
+    new = rig.cad.create({"type": "STRU", "address": "800 Sample Road", "operator": "x"})["id"]
+    row = {"at": T0 + 1, "rigs": f"[{rig.uid('E61')}]", "page": "{}"}
+    rig.clock.t += 10
+    with rig.cad.store.tx() as db:
+        assert rig.cad._move_rigs(db, row, {"said": "800 Sample Road"}, iid, new, set())
+
+    def there():
+        return (onscene(rig, new), state(rig, "E61", new),
+                rig.cad.store.q("SELECT * FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (new,)),
+                rig.cad.store.q("SELECT * FROM auto_talking"), rig.cad.store.q("SELECT * FROM auto_onscene"))
+    was = there()
+    for s in reversed(old):
+        with pytest.raises(CadError, match="no longer on this event"):
+            undo(rig, iid, s)
+        assert there() == was

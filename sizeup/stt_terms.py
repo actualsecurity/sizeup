@@ -430,8 +430,12 @@ class TermStore:
     uploaded one after the other are used together, never half of them). loaded: the first read is over."""
 
     def __init__(self, files, log: Callable[[str], None] = print, clock: Callable[[], float] = time.time,
-                 on_read: Callable[[TermStore, bool], None] = lambda store, changed: None):
+                 on_read: Callable[[TermStore, bool], None] = lambda store, changed: None,
+                 keep: Callable[[list[str]], list[str]] | None = None):
         self.files, self.log, self.clock, self.on_read = files, log, clock, on_read
+        # keep: a list's terms -> the ones used (#1693: no alarm words, sizeup/stt_alarmwords.py). Before the sets are
+        # built, so whisper's prompt, the context lists, the station's copy, the AWS vocabularies and the versions agree
+        self.keep = keep or (lambda terms: terms)
         self._lock = threading.Lock()
         self._lists: dict[str, tuple[str, list[str]]] = {}      # name -> (its tag, its terms)
         self._sets: dict[str, TermSet] = {}
@@ -478,7 +482,7 @@ class TermStore:
                     lists[name], secs[name] = (new_tag, parse(text)), sections(text)
                 except UnicodeDecodeError:
                     errors.append(f"{name}: not UTF-8")
-        sets = build_sets({n: t for n, (_tag, t) in lists.items()})
+        sets = build_sets({n: self.keep(t) for n, (_tag, t) in lists.items()})
         v = version(f"{s.own}@{s.v}" for s in sets.values()) if sets else "-"
         with self._lock:
             first = self.read_at is None

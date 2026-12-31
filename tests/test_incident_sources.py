@@ -1829,21 +1829,23 @@ def _possibly(rig, a: int, b: int) -> bool:
             and any(x.startswith(f"Possibly the same as {ref(a)}") for x in rig.feed_lines(b)))
 
 
-def test_one_building_two_calls_the_page_never_joins_the_other_call(tmp_path):
-    """An EMS call in an apartment, then our fire alarm page for the building (other units): the page makes its own
-    incident, noted; the feed's fire event then attaches to the page's, not a silent duplicate."""
+def test_one_building_two_calls_the_page_moves_to_its_own_event(tmp_path):
+    """An EMS call in an apartment, then our fire alarm page for the building. 60 Control dispatching (#1665): the page
+    is that call's until the county shows the fire event, and then it moves there."""
     rig = Rig(tmp_path)
     rig.feed.put("X1", type="EMS", location="12 EXAMPLE AVE APT 7", units=("E62",), times={"dispatched": T0})
     rig.poll()
     [ems] = rig.incidents()
     rig.at(60)
     page = rig.page()                                      # E60, L31 at 12 Example Avenue
-    assert page["id"] != ems["id"] and _possibly(rig, page["id"], ems["id"])
+    assert page["id"] == ems["id"]
     rig.at(90)
     rig.feed.put("F1", type="ALARM/COMM", location="12 EXAMPLE AVE", units=("E60", "L31"), times={"dispatched": T0 + 55})
     rig.poll()
-    assert len(rig.incidents()) == 2
-    assert rig.cad.store.one("SELECT incident_id FROM source_reports WHERE ref = 'F1'")["incident_id"] == page["id"]
+    fire = rig.cad.store.one("SELECT incident_id FROM source_reports WHERE ref = 'F1'")["incident_id"]
+    assert fire != ems["id"]
+    assert [r["incident_id"] for r in rig.cad.store.q("SELECT incident_id FROM source_reports WHERE source = 'paging'")] \
+        == [fire]
 
 
 def test_one_building_two_calls_after_a_feed_outage(tmp_path):

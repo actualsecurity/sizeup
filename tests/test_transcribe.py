@@ -423,3 +423,31 @@ def test_the_vocabulary_is_used_by_new_streams_once_ready_and_respelled():
     finally:
         t.stop()
         fake.close()
+
+
+def test_a_mayday_second_opinion_is_never_told_to_expect_one():
+    """(#1693) its stream opens with no vocabulary; the channel's own keeps its."""
+    from sizeup.app import App
+    fake = FakeTranscribe(phrases={400: "engine sixty on location"})
+    res = Results()
+    kv = {}
+    t = AwsTranscriber(Settings(endpoint=fake.url, pace=50, quiet_s=0.4), Usage(kv.get, kv.__setitem__), res.ok, res.fail,
+                       log=lambda m: None)
+    t.vocabulary = "sizeup-pcfd"
+    real, lanes = t.submit, []
+    t.submit = lambda ch, job, pcm, lane="": (lanes.append(lane), real(ch, "check", pcm, lane=lane))
+
+    class Asks:
+        aws = t
+
+        def _catchup_pcm(self, *a):
+            return tone8k(400, 0.5)
+    try:
+        assert App._mayday_aws(Asks(), "x", {"key": "FG1", "source": "FG1"}) == "aws" and lanes == ["mayday"]
+        assert wait(lambda: "check" in res.done)
+        real("FG1", "own", tone8k(400, 0.5))
+        assert wait(lambda: "own" in res.done)
+        assert [c.query.get("vocabulary-name", "") for c in fake.conns] == ["", "sizeup-pcfd"]
+    finally:
+        t.stop()
+        fake.close()
