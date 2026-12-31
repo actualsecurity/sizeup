@@ -477,7 +477,11 @@ class CadRigs:
 
     def may(self, person: str) -> bool:
         """Is this person asked which rig (see choosing)."""
-        return self.choosing(person)[0]
+        return self.asked(person)[0]
+
+    def asked(self, person: str) -> tuple[bool, set[str] | None]:
+        """choosing() without the company: (are they asked, the codes on their driver list or None)."""
+        return self.choosing(person)[:2]
 
     def choosing(self, person: str) -> tuple[bool, set[str] | None, list[str]]:
         """(are they asked, the codes on their driver list, their company's rigs, main one first). With `driver_lists`

@@ -376,8 +376,9 @@ def test_d_the_rigs_offered_are_their_list_never_their_car(hub, listed):
     choice = hub.go(P1, "GET", f"/api/v1/incidents/{inc['id']}/responders")["rig_choice"]
     ours = {u["name"] for u in hub.r.rigs.ours()}
     assert CAR not in ours and len(ours) > 2
-    for key in ("rigs", "scene_rigs"):
-        assert {u["name"] for u in choice[key]} == (set(listed) or ours), key
+    for key, rest in (("rigs", "others"), ("scene_rigs", "scene_others")):
+        assert {u["name"] for u in choice[key]} == set(listed), key
+        assert {u["name"] for u in [*choice[key], *choice[rest]]} == ours, rest
 
 
 def test_d_their_tied_car_is_not_offered_even_on_a_list(hub):
