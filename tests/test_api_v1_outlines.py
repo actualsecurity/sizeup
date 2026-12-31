@@ -349,3 +349,80 @@ def test_the_size_ups_carry_outline_ids_only_with_the_feature(on):
     assert status == 200 and ("outline_ids" in body) == on
     if on:
         fits("SizeUp", body)
+
+
+# -- no house number: never from the pin ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("inc", [{"address": "Example St & Sample Ave", "place": "Example Diner"},
+                                 {"address": "@EXAMPLE DINER"},
+                                 {"address": "Example St", "place": "Example Diner"}])
+@pytest.mark.parametrize("pin", [(230, 25), (400, 60)])                    # in a house; on the campus's lot
+def test_an_unknown_place_with_no_number_names_nothing_from_the_pin(cad, inc, pin):
+    lat, lon = ll(*pin)
+    inc = {**inc, "lat": lat, "lon": lon}
+    assert cad.footprints.for_incident(inc) is not None                   # (the website still lights it)
+    assert cad.footprints.sure_refs(inc) == []
+
+
+def test_a_known_places_own_points_are_named_and_never_the_pins(cad):
+    lat, lon = ll(400, 60)                                                 # in H1, on the campus
+    cad.local_places = lambda: [{"name": "Sample Works", "key": "sample-works", "lat": lat, "lon": lon}]
+    pin = ll(230, 25)                                                      # the pin is in another house
+    inc = {"address": "@SAMPLE WORKS", "lat": pin[0], "lon": pin[1]}
+    refs = lambda *keys: {cad.footprints.ref_of(BUILDINGS[k]) for k in keys}
+    assert set(cad.footprints.sure_refs(inc)) == refs("H1", "H2", "H3")
+    web = {f["ref"] for f in cad.footprints.for_incident(inc)["footprints"]}
+    assert refs("K") <= web                                                # the website's lighting is as it was
+
+
+def test_an_own_buildings_name_names_it_and_only_one_of_that_name(cad):
+    town = make_cad(geocoder=fake_geocode)
+    town.gis = town_gis()
+    town.footprints.gaz = None
+
+    def name(number):
+        out = town.own_buildings.act("edit", {"ref": f"buildings/{number}", "name": "Sample Hall", "operator": "Chief Sample"})
+        town.own_buildings.settle()
+        return f"buildings/own-{out['buildings'][-1]['id']}"
+    mine = name(7100)
+    assert town.footprints.sure_refs({"address": "@SAMPLE HALL"}) == [mine]
+    name(7102)
+    assert town.footprints.sure_refs({"address": "@SAMPLE HALL"}) == []   # two of that name: not sure which
+
+
+# -- a failed build is tried again ------------------------------------------------------------------------------------
+
+def test_a_failed_build_is_tried_again_after_a_growing_wait(cad, monkeypatch):
+    now, tries, said = [1000.0], [], []
+    v1 = hub(cad)
+    o = v1.outlines
+    o.clock, o.log = lambda: now[0], said.append
+    real = om.build
+
+    def fail(*a, **k):
+        tries.append(now[0])
+        raise MemoryError("17 Private Text St")
+
+    def look(after):
+        now[0] += after
+        o.current()
+        o.wait()
+        return len(tries)
+    monkeypatch.setattr(om, "build", fail)
+    assert look(0) == 1 and look(om.RETRY_FIRST_S - 1) == 1 and look(1) == 2
+    assert look(om.RETRY_FIRST_S) == 2 and look(om.RETRY_FIRST_S) == 3       # twice as long the second time
+    for _ in range(8):
+        look(om.RETRY_MAX_S)
+    n = len(tries)
+    assert look(om.RETRY_MAX_S - 1) == n and look(1) == n + 1               # never longer than an hour
+    assert said and all("MemoryError" in line and "Private" not in line for line in said)
+    monkeypatch.setattr(om, "build", real)
+    look(om.RETRY_MAX_S)
+    assert get(v1, LIST)[0] == 200
+    good = o.current()
+    set_layer(cad.gis, "buildings", [with_owner(BUILDINGS["A"])])            # new data that fails: the old copy serves
+    monkeypatch.setattr(om, "build", fail)
+    look(0)
+    assert o.current() is good and get(v1, LIST)[0] == 200
+    n = len(tries)
+    assert look(om.RETRY_FIRST_S) == n + 1                                   # a success started the wait over

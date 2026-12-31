@@ -44,6 +44,7 @@ TILE_BYTES_MAX = 768 * 1024        # a tile's JSON at most; over it whole kinds 
 DROP = ("walls", "parking", "driveways")
 CACHE = "private, max-age=3600"
 RETRY_S = 10
+RETRY_FIRST_S, RETRY_MAX_S = 180.0, 3600.0   # a build that failed: again after this, doubling while it fails
 PACE_WORK_S, PACE_REST_S = 0.02, 0.01   # the build: 20 ms of work, then 10 ms for the requests
 JSON = "application/json"
 GZIP = "application/gzip"
@@ -228,7 +229,8 @@ class Outlines:
         self._lock = threading.Lock()
         self._built: tuple | None = None          # (key, index, tiles, whole): replaced whole, never edited
         self._building: threading.Thread | None = None
-        self._failed = None
+        self._failed: tuple | None = None         # (key, failures in a row, not again before)
+        self.clock = time.monotonic
 
     def _gis(self):
         g = getattr(self.cad, "gis", None)
@@ -249,7 +251,9 @@ class Outlines:
         """(key, index, tiles, whole) as last built, at once; a build is started when the data has moved on."""
         key = self._key()
         built = self._built
-        if key is not None and (built is None or built[0] != key) and key != self._failed:
+        failed = self._failed
+        waiting = failed is not None and failed[0] == key and self.clock() < failed[2]
+        if key is not None and (built is None or built[0] != key) and not waiting:
             with self._lock:
                 if self._building is None or not self._building.is_alive():
                     self._building = threading.Thread(target=self._build, name="outlines", daemon=True)
@@ -275,6 +279,7 @@ class Outlines:
     def _build(self) -> None:
         key = None
         try:
+            key = self._key()                               # (what a failure before the next line is filed under)
             own = self.cad.own_buildings
             own.settle()                                    # ours as they are now, over the county's
             key = self._key()
@@ -290,10 +295,13 @@ class Outlines:
                                  datetime.fromtimestamp(at, timezone.utc).date().isoformat(),
                                  prints.ref_of, pace=pace)
             self._built = (key, index, tiles, whole)
+            self._failed = None
             self.log(f"api v1: outlines: {len(tiles)} tiles, {sum(len(t[1]) for t in tiles.values()) / 1e6:.2f} MB")
         except Exception as e:  # noqa: BLE001 - the last good one serves on; the class only, never an address
-            self._failed = key
-            self.log(f"api v1: outlines not built ({type(e).__name__})")
+            n = self._failed[1] + 1 if self._failed is not None else 1
+            wait = min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** min(n - 1, 10))
+            self._failed = (key, n, self.clock() + wait)
+            self.log(f"api v1: outlines not built ({type(e).__name__}); next try in {wait / 60:.0f} min")
 
 
 def _not_ready() -> tuple:

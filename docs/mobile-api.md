@@ -1715,7 +1715,9 @@ layers the hub already holds, the department's own buildings over the county's. 
   an ETag and Range as a document is (its own cap on downloads). Once, in the background; then the list (one `304`
   settles it) and only the tiles whose version changed.
 - **The call's building:** `outline_ids` on a call's size-up and on a looked-up place's: the ids the website's highlight
-  match (`sizeup/cad/footprints.py`) gives, without whatever would rest on a pin alone. Empty when not sure.
+  match (`sizeup/cad/footprints.py`) gives, without whatever would rest on a pin alone. With no house number: only the
+  buildings holding the department's own points for the place's name (and their lot's), else the one building of the
+  department's with that name. Empty when not sure. The website's highlight is not changed by this.
 - **House numbers** are the ones a call's address lights the building for (the address points in it, the nearest good one
   for a point in none, its lot's other large buildings), with the point's place where the number is that building's own:
   `["25", x, y]`, else `["25"]`. At most 24, by street, then number.
@@ -1727,7 +1729,8 @@ layers the hub already holds, the department's own buildings over the county's. 
 - **The copy:** a tile's version and ETag are made from its content, so only a changed tile is read again. `date` is the
   day the hub read the county's data. Keep the copy on any error.
 - **Cost:** every tile is made and gzipped ahead, off the request threads, once per version of the data; a request reads
-  from memory. `503 unavailable` until the first is made after a start; `404 not_found` for a tile with nothing. A tile
+  from memory. A failed build is tried again after 3 minutes, doubling
+  to an hour, the old copy serving. `503 unavailable` until the first is made after a start; `404 not_found` for a tile with nothing. A tile
   over 768 KB of JSON leaves whole kinds out (walls first) and names them in `left_out`.
 
 ---
