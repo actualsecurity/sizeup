@@ -524,12 +524,11 @@ def test_buildings_are_kept_where_the_hub_has_no_outline(server, tmp_path):
     make(server, tmp_path / "f", outlines=[outline_over(z, x, y, HOUSE_A)])
     kept, raw = houses(tmp_path / "f", z, x, y)
     assert kept == [HOUSE_B[0]] and b"render_height" not in raw
-    for other in ((13, *one_tile(13)[1:]),):
-        assert len(houses(tmp_path / "f", *other)[0]) == 2          # nothing of ours over that tile's houses
-    assert houses(tmp_path / "f", *one_tile(12))[0] == []           # only the zooms 13 and 14
+    for low in (13, 12):                                            # zoom 14 alone, which serves 15 and closer
+        assert houses(tmp_path / "f", *one_tile(low))[0] == []
     a, _, f = read_back(tmp_path / "f")
     with f:
-        assert "building" in [v["id"] for v in a.metadata()["vector_layers"]]
+        assert [v["minzoom"] for v in a.metadata()["vector_layers"] if v["id"] == "building"] == [14]
 
 
 @pytest.mark.parametrize("shift_m, kept", [(0, 1), (1.5, 1), (-1.5, 1), (60, 2)])
@@ -610,5 +609,33 @@ def test_it_waits_for_the_countys_buildings_and_is_made_again_when_they_change(s
 def test_a_hub_with_no_buildings_layer_keeps_them_all():
     gis = FakeGis()
     gis.layers = {}
-    assert bm.Outlines(gis).ready() and bm.Outlines(gis).rings() == []
+    assert bm.Outlines(gis).ready() and list(bm.Outlines(gis).rings()) == []
     assert not bm.Outlines(FakeGis()).ready()                  # a layer with nothing in it is not loaded
+
+
+def test_the_outlines_are_written_a_ring_at_a_time_with_rests(tmp_path, monkeypatch):
+    z, x, y = one_tile(14)
+    one, two = outline_over(z, x, y, HOUSE_A), outline_over(z, x, y, HOUSE_B)
+    outlines = bm.Outlines(FakeGis([one, two, one], own=[two]))
+    rests, dumped = [], []
+    real = bm.json.dumps
+    monkeypatch.setattr(bm, "PACE_WORK_S", 0.0)
+    monkeypatch.setattr(bm.time, "sleep", rests.append)
+    monkeypatch.setattr(bm.json, "dumps", lambda o, **kw: (dumped.append(o), real(o, **kw))[1])
+    outlines.write(tmp_path / "o.gz")
+    monkeypatch.undo()
+    assert bm.read_outlines(tmp_path / "o.gz") == [[[round(v, 7) for v in p] for p in r] for r in (one, two)]
+    assert rests and set(rests) == {bm.PACE_REST_S}
+    assert all(not isinstance(o, list) or isinstance(o[0][0], float) for o in dumped)      # never all of them in one
+
+
+@pytest.mark.parametrize("features", [("auth", "map_base"), ()])
+def test_what_a_hard_crash_left_is_removed_at_start(tmp_path, features):
+    from types import SimpleNamespace
+    folder = tmp_path / "basemap"
+    folder.mkdir()
+    for name in ("outlines.tmp", "base.new", "state.tmp", "base.pmtiles", "state.json"):
+        (folder / name).write_bytes(b"x")
+    bm.BaseMap.from_config(SimpleNamespace(cad_db=str(tmp_path / "cad.sqlite"), cloud_role="hub", mobile_enabled=True,
+                                           mobile_features=features, mobile_map_box=()))
+    assert sorted(p.name for p in folder.iterdir()) == ["base.pmtiles", "state.json"]

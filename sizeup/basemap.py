@@ -3,7 +3,7 @@ from OpenFreeMap's weekly planet PMTiles for one box, zoom 0 to 14, without the 
 (sizeup/api/v1/basemap.py); the phone keeps it and draws it with no signal.
 
 BUILDINGS. The app draws the hub's own outlines (the county's and the department's, sizeup/gis.py "buildings"). The
-file's `building` layer (zoom 13 and 14) holds only the OpenStreetMap buildings the hub has no outline of, so that
+file's `building` layer (zoom 14 alone, which serves 15 and closer: the app draws it from 15) holds only the OpenStreetMap buildings the hub has no outline of, so that
 streets outside that area aren't bare: each is decided by its shape, and one that comes within TOLERANCE_M of an outline
 (or lies in one, or holds one) is left out. Plain geometry, no attributes. The build waits until the county's buildings
 are loaded, and runs again when they change.
@@ -53,15 +53,16 @@ SOURCE, LINK = "OpenFreeMap", "https://openfreemap.org/"
 CREDIT = "© OpenMapTiles © OpenStreetMap contributors"
 CACHE_NAME = "basemap/base.pmtiles"         # in the state dir (sizeup/cachesync.py FILES)
 BOX_ENV = "SIZEUP_MAP_BOX"
-FORMAT = 2                                  # raise it when what is written changes: the file is built again
+FORMAT = 3                                  # raise it when what is written changes: the file is built again
 MAX_ZOOM = 14
 DROP = frozenset({"poi"})
-BUILDING, BUILDING_ZOOM = "building", 13    # the source has them at 13 and 14
+BUILDING, BUILDING_ZOOM = "building", 14    # the app draws them from 15, so only the closest tiles keep them
 TOLERANCE_M = 2.0                           # the two sources are a metre or two apart
 MAX_OUTLINE_POINTS = 1_000_000             # (about what MEMORY_MB holds)
 CELL_M = 100.0                              # the outlines' index
 STATE_NAME = "state.json"                   # beside the file: the last failure
 OUTLINES_NAME = "outlines.tmp"              # beside the file while it is built
+PACE_WORK_S, PACE_REST_S = 0.02, 0.01       # the outlines in the hub's own process: 20 ms of work, 10 ms for the rest
 REQUIRED = frozenset({"transportation"})    # a file without streets is a bad one
 
 MAX_TILES = 3000                            # OpenFreeMap's limit for an offline download, and ...
@@ -546,6 +547,18 @@ def cut_tile(tile: bytes, place: tuple, shapes: Shapes | None) -> bytes:
     return b"".join(out)
 
 
+class _Pace:
+    """Called often; rests when it has been working for PACE_WORK_S (the hub relays live audio meanwhile)."""
+
+    def __init__(self):
+        self.since = time.monotonic()
+
+    def __call__(self) -> None:
+        if time.monotonic() - self.since >= PACE_WORK_S:
+            time.sleep(PACE_REST_S)
+            self.since = time.monotonic()
+
+
 class Outlines:
     """The building outlines the hub holds (sizeup/gis.py "buildings": the county's, and the department's over them)."""
     KEY = "buildings"
@@ -571,25 +584,39 @@ class Outlines:
             return "none"
         rev = self.gis.status[self.KEY]["rev"]
         if self._version[0] != rev:
-            h = hashlib.sha256()
-            for one in sorted(json.dumps(f["geometry"], sort_keys=True) for f in list(self.gis.data[self.KEY])):
-                h.update(one.encode())
-            self._version = (rev, h.hexdigest()[:16])
+            pace, each = _Pace(), []
+            for f in list(self.gis.data[self.KEY]):
+                each.append(hashlib.sha256(json.dumps(f["geometry"], sort_keys=True).encode()).digest())
+                pace()
+            each.sort()                                     # (the county's order is not part of it)
+            self._version = (rev, hashlib.sha256(b"".join(each)).hexdigest()[:16])
         return self._version[1]
 
-    def rings(self) -> list:
-        """Every outline's outer ring: the county's as fetched, and as served (the department's own with them)."""
+    def rings(self):
+        """Every outline's outer ring, once: the county's as fetched, and as served (the department's own with them)."""
         if not self._layer():
-            return []
-        out: dict = {}
-        for f in list(self.gis.data[self.KEY]) + list(self.gis.features(self.KEY)):
-            g = f.get("geometry") or {}
-            parts = {"Polygon": [g.get("coordinates")], "MultiPolygon": g.get("coordinates")}.get(g.get("type"))
-            for part in parts or []:
-                if part:
-                    ring = [[round(p[0], 7), round(p[1], 7)] for p in part[0]]
-                    out[json.dumps(ring)] = ring
-        return list(out.values())
+            return
+        for features in (list(self.gis.data[self.KEY]), self.gis.features(self.KEY)):
+            for f in features:
+                g = f.get("geometry") or {}
+                parts = {"Polygon": [g.get("coordinates")], "MultiPolygon": g.get("coordinates")}.get(g.get("type"))
+                for part in parts or []:
+                    if part:
+                        yield [[round(p[0], 7), round(p[1], 7)] for p in part[0]]
+
+    def write(self, path) -> None:
+        """The rings into a gzipped JSON file one at a time, with rests: never all of them in one piece."""
+        pace, seen = _Pace(), set()
+        with gzip.open(path, "wb", compresslevel=1) as f:
+            f.write(b"[")
+            for ring in self.rings():
+                one = json.dumps(ring, separators=(",", ":")).encode()
+                mark = hashlib.sha1(one, usedforsecurity=False).digest()
+                if mark not in seen:
+                    f.write((b"," if seen else b"") + one)
+                    seen.add(mark)
+                pace()
+            f.write(b"]")
 
 
 def read_outlines(path) -> list:
@@ -897,7 +924,19 @@ class BaseMap:
         path = Path(cfg.cad_db).parent / CACHE_NAME if cfg.cad_db else None
         on = (path is not None and cfg.cloud_role != "station" and cfg.mobile_enabled
               and "map_base" in cfg.mobile_features)
-        return cls(path, cfg.mobile_map_box or None, on, may_write=may_write, outlines=Outlines(gis))
+        out = cls(path, cfg.mobile_map_box or None, on, may_write=may_write, outlines=Outlines(gis))
+        out.clean()                             # (whether the feature is on or not)
+        return out
+
+    def clean(self) -> None:
+        """What a build that was killed with the hub left behind."""
+        if self.path is None:
+            return
+        for p in (self.path.parent / OUTLINES_NAME, self.path.with_suffix(".new"), self._state().with_suffix(".tmp")):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def info(self) -> dict | None:
         """The file in use, read again only when it changed."""
@@ -968,8 +1007,7 @@ class BaseMap:
             if self.outlines is None:
                 self.builder(self.box, new, self.path)
             else:
-                with gzip.open(shapes, "wb", compresslevel=1) as f:
-                    f.write(json.dumps(self.outlines.rings(), separators=(",", ":")).encode())
+                self.outlines.write(shapes)
                 self.builder(self.box, new, self.path, shapes, version)
             made = describe(new)
             if made is None or made["bounds"] != _e7(self.box):

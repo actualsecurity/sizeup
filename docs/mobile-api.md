@@ -1661,8 +1661,8 @@ default). A signed-in device, role `read`.
 - **The file** is one PMTiles v3 file of gzipped vector tiles in the OpenMapTiles schema, zoom 0 to 14 (higher zooms
   are drawn from 14), without the `poi` layer (`housenumber` stays).
 - **Buildings.** The app draws the hub's own outlines (the county's and the department's). The file's `building` layer
-  (zoom 13 and 14, plain shapes, no attributes) holds only the OpenStreetMap buildings the hub has **no** outline of, so
-  that streets outside that area aren't bare. Each shape is decided by itself: one that overlaps an outline, lies in one,
+  (zoom 14 tiles only, plain shapes, no attributes; draw it from zoom 15, as the outlines) holds only the OpenStreetMap
+  buildings the hub has **no** outline of, so that streets outside that area aren't bare. Each shape is decided by itself: one that overlaps an outline, lies in one,
   holds one or comes within 2 m of one is left out (the two sources are a metre or two apart: better one house missing
   than one drawn twice). A shape cut by a tile's edge is decided part by part. A building the department adds is taken
   into account at the next build (monthly, or Refresh now), not at once.
