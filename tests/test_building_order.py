@@ -137,10 +137,17 @@ def test_the_call_lists_high_first_then_hazards_then_notes(browser, full, width)
 
 
 def looks(pg, sel, text):
-    """A row's box as it is drawn: its frame and its fill."""
-    return pg.locator(f"{sel} >> text={text}").first.evaluate(
-        """(e) => { const s = getComputedStyle(e.closest('.pn, .pp-row'));
-                    return [s.borderTopStyle, s.borderTopColor, s.borderLeftWidth, s.backgroundColor]; }""")
+    """A row's box as it is drawn: its frame and its fill. A list drawn again just then leaves a row that is no longer on
+    the page, whose every look is empty: the new one is asked for."""
+    for _ in range(50):
+        look = pg.locator(f"{sel} >> text={text}").first.evaluate(
+            """(e) => { const r = e.closest('.pn, .pp-row'); if (!r || !r.isConnected) return null;
+                        const s = getComputedStyle(r);
+                        return [s.borderTopStyle, s.borderTopColor, s.borderLeftWidth, s.backgroundColor]; }""")
+        if look:
+            return look
+        pg.wait_for_timeout(50)
+    raise AssertionError(f"{text}: never on the page")
 
 
 @pytest.mark.parametrize("width", [1400, 390])
