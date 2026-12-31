@@ -1,0 +1,64 @@
+type: object
+description: >
+  Checks of automatic duty, and nothing else. The hub refuses any other field (400), so a position or an accuracy can
+  never be accepted, stored or logged. This is an exception to "unknown fields are ignored". At most 4096 bytes: more
+  checks go in further requests.
+required: [checks]
+additionalProperties: false
+properties:
+  checks:
+    type: array
+    minItems: 1
+    maxItems: 20
+    items:
+      type: object
+      required: [id, age_s, woke, found, told, app]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          description: This phone's own count of its checks; the same id again replaces the earlier one.
+        age_s:
+          type: number
+          minimum: 0
+          description: Seconds from when the check was made to this send. Over 604800 (7 days) is not kept.
+        woke:
+          type: string
+          enum: [circle, record, moved, alert, refresh, opened]
+          description: >
+            What had the app running: an event of a circle, the system's record of one, a significant move, an alert,
+            background refresh, or the person opening the app.
+        found:
+          type: string
+          enum: [firehouse, area, outside, unknown]
+        at:
+          type: string
+          maxLength: 64
+          description: >
+            The firehouse's id; with `found` firehouse, and only then. An id the hub does not know is kept as empty.
+        told:
+          type: string
+          enum: [taken, unchanged, failed, refused, not_sent]
+          description: "What came of telling the hub; unchanged: not sent, the hub already has just that."
+        answer:
+          type: string
+          pattern: "^[a-z_]{1,40}$"
+          description: The hub's error code, or offline.
+        missing:
+          type: array
+          uniqueItems: true
+          items: {type: string, enum: [always, precise, "off", refresh, low_power]}
+          description: >
+            What the app lacks: location not Always, not precise or off; Background App Refresh off (refresh); Low Power
+            Mode holding refresh back (low_power). The last two pause nothing.
+        event:
+          type: string
+          enum: [paused, resumed]
+          description: Automatic duty paused or went on again at this check; `missing` says why.
+        app:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: "^[0-9]{1,4}(\\.[0-9]{1,4}){0,3}( ?[(\\[][0-9A-Za-z]{0,16}[)\\]])?([ -][A-Za-z]{1,12})?$"
+          description: 'The app''s version, with its build in brackets: "1.0.2 (45)".'
