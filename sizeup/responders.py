@@ -1145,7 +1145,8 @@ class Responders:
     def _crew(self, scope: Scope, items: list[dict], since: dict[str, float]) -> None:
         """`crew` (#1678): this answer isn't the rig's driver as far as is known. With `driver_lists`: the rig isn't on
         their driver list, or another driver of it had it on this call before them. Without lists: anybody who had it
-        first. One who said "Not in the rig" for this call has it no more."""
+        first. One who said "Not in the rig" for this call has it no more, and is crew too, so that "an answer with
+        this rig and no `crew`" is always its driver."""
         held: dict[str, list] = {}
         for x in items:
             if x.get("rig"):
@@ -1161,6 +1162,9 @@ class Responders:
         marks = ",".join("?" * len(cards))
         out = set(self._rows(f"SELECT person, unit FROM responder_follow_no WHERE incident IN ({marks})", cards))
         for rig_id, those in held.items():
+            for x in those:
+                if (x["person"]["id"], rig_id) in out:
+                    x["crew"] = True
             those = [x for x in those if (x["person"]["id"], rig_id) not in out]
             those.sort(key=lambda x: (since[x["person"]["id"]], x["person"]["id"]))
             driving = [x for x in those if lists is None or x["rig"]["name"] in lists.get(x["person"]["id"], ())]

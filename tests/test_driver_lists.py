@@ -418,3 +418,17 @@ def test_without_driver_lists_the_second_is_crew(on):
     assert "crew" not in pick(on, iid, "E91")
     on.hub.clock.t += 30
     assert pick(on, iid, "E91", who=JORDAN)["crew"] is True
+
+
+def test_one_who_said_not_in_the_rig_is_crew_and_the_next_driver_is_the_driver(on):
+    iid = on.hub.call()
+    give(on, "val", "E91")
+    give(on, "jordan", "E91")
+    pick(on, iid, "E91")
+    on.hub.clock.t += 30
+    pick(on, iid, "E91", who=JORDAN)
+    unit = str(next(u["id"] for u in on.cad.store.units() if u["name"] == "E91"))
+    with on.hub.r._tx() as db:
+        db.execute("INSERT INTO responder_follow_no (person, unit, incident) VALUES (?, ?, ?)",
+                   (on.hub.id["val"], unit, int(iid)))
+    assert crew(on, iid) == {"Val": True, "Jordan": False}

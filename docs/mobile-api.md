@@ -2937,7 +2937,8 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
   the rig isn't on the person's driver list (also when they are the only one with it), or another of its drivers named
   it on this call before them and still does. Without it: somebody else named it first. "Before" is when each first
   named that rig on the call, so an answer sent again keeps its turn. One who stops coming, takes another rig or said
-  "Not in the rig" no longer has it. It can still be picked, and it changes nothing about the rig's place.
+  "Not in the rig" no longer has it, and is `crew` itself: an answer naming the rig without `crew` is always its driver's.
+  It can still be picked, and it changes nothing about the rig's place.
 
 #### A chief's answer puts a unit on the call (#1422)
 
