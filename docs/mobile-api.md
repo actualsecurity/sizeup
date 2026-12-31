@@ -750,8 +750,8 @@ for a time only):
 | alert | severity | holds while |
 |---|---|---|
 | `tapout:detector` | critical | the detector can't see a ring: the line is stuck, or not armed. A heartbeat ends it only when it says `armed: true` and the line isn't stuck (#608) |
-| `tapout:ntfy` | critical | ntfy refuses the crew page: from any event whose `status.ntfy` is `refused` until one says `ok` |
-| `tapout:page` | warning | 15 minutes after a ring the crew was not paged for (`page_failed`) |
+| `tapout:ntfy` | critical | ntfy refuses the crew page: from any event whose `status.ntfy` is `refused` until one says `ok`. Once the device has been silent on the hub path for 15 minutes it is worded as last reported, with the time |
+| `tapout:page:<ring>` | warning | 15 minutes after the first report of a real ring the crew was not paged for, one alert a ring: `page_failed`, or by title "Pre-alert NOT sent", "Undelivered call before restart", "ntfy quota exceeded -- CREW PAGE LOST", "ALERT DELIVERY FAILED" (not of a simulated ring). The ring is told apart by the time its report names, else by the report's words; told again, or by the other path, it is not pushed again. Never "Recovered" |
 | `tapout:silent` | warning | nothing heard by either path for 15 minutes, counted from no earlier than the hub's start; one already open stays open across a restart |
 | `tapout:fault` | warning | the newest other fault, or an unexpected restart: the next heartbeat ends it. The restart report (a `fault`, `restart_unexpected`) counts as ntfy's "Tapout restarted UNEXPECTEDLY" does, and so for its crash report |
 

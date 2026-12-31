@@ -78,7 +78,7 @@ notice when it clears:
     replication_checks  the hub runs with SIZEUP_HANDOFF_SKIP_REPLICATION_CHECKS=1 (docs/cloud.md: an       warning
                   operator's override for a false positive, to be removed)
     tapout:<what> the ring detector posting to the hub (sizeup/prealert.py health_alert): detector (stuck or   critical
-                  not armed) and ntfy (the crew page refused) are critical; page (a ring not paged), silent and fault are warnings
+                  not armed) and ntfy (the crew page refused) are critical; page:<ring> (a ring not paged), silent and fault are warnings
 
 While the station is silent (or before it first reports) the other conditions keep the state they had:
 nothing starts or clears on old data.
@@ -2180,7 +2180,7 @@ class StationHealth:
         and it left the config: Use it, a group saved without it), not because it came back: said as such, pushed when
         the alert was, and never "Recovered"."""
         kind, _, serial = key.partition(":")
-        if key == "tapout:page":                         # a ring the crew wasn't paged for is over, never "Recovered"
+        if key.startswith("tapout:page:"):               # a ring the crew wasn't paged for is over, never "Recovered"
             a["removed"] = True
             return True
         if kind == "tapout":                             # gone because its key is, not because the fault is

@@ -66,6 +66,7 @@ off or on starts or stops it (App.prealert_sync).
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -101,8 +102,13 @@ HUB_SEEN = 64                  # this many event ids kept (not rings: theirs are
 ZONES = {"EDT": -4, "EST": -5, "UTC": 0, "GMT": 0}
 NAMED_TIME = re.compile(r"\bat (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ([A-Z]{2,5})\b")
 DETECTOR_CODES = ("line_stuck", "not_armed")
-# the firmware's titles for a ring the crew was not paged for (by ntfy: no code)
-PAGE_FAILED = re.compile(r"\b(?:alert delivery failed|pre-alert not sent|undelivered call)\b", re.I)
+# The firmware's titles for a ring the crew was not paged for (by ntfy: no code). "ALERT DELIVERY FAILED" is also, and
+# today only, what it says of a SIMULATED ring: that one is never a lost page.
+PAGE_FAILED = re.compile(r"\b(?:alert delivery failed|pre-alert not sent|undelivered call|crew page lost)\b", re.I)
+PAGE_SIMULATED = re.compile(r"\bsimulated ring\b", re.I)
+PAGE_ADDED = re.compile(r"\(\d+ older log messages? [^)]*\)|\[logged [^\]]*\]")     # what the ntfy copy of a report adds
+PAGE_RANG = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d|\b[A-Z][a-z]{2} \d\d \d\d:\d\d\b")      # the ring time it names
+PAGE_KEEP_S = 24 * 3600        # a lost ring is remembered this long: told again, it is not a new one
 CODE_WORDS = {"line_stuck": "Detector line stuck", "not_armed": "Ring detector not armed", "low_memory": "Low memory",
               "page_failed": "Crew page failed", "page_late": "Crew page late", "ntfy_refused": "ntfy refused the page",
               "restart_unexpected": "Tapout restarted unexpectedly", "update": "Update"}
@@ -435,6 +441,25 @@ def parse_status(msg: dict) -> dict:
 def _detector_like(f: dict) -> bool:
     """A status message about the detector not being able to see a ring (stuck, not armed)."""
     return f.get("code") in DETECTOR_CODES or any(fault.search(f.get("title") or "") for fault, _ in RECOVERIES)
+
+
+def _lost_page(s: dict) -> bool:
+    """A status message saying the crew was not paged for a real ring."""
+    return (not PAGE_SIMULATED.search(s["message"])
+            and (s.get("code") == "page_failed" or bool(PAGE_FAILED.search(s["title"]))))
+
+
+def _note_page(h: dict, s: dict) -> None:
+    """Remember a lost ring into the health (h): one entry a ring, by the ring time the report names (else its words),
+    whichever path tells it and however often; the first report's `at` stands."""
+    if not _lost_page(s):
+        return
+    text = " ".join(PAGE_ADDED.sub(" ", s["message"]).split())
+    rang = PAGE_RANG.search(text)
+    ring = re.sub(r"\W", "", rang.group()) if rang else hashlib.sha256(f"{s['title']}\n{text}".encode()).hexdigest()[:12]
+    pages = {k: v for k, v in (h.get("pages") or {}).items() if s["at"] - v["at"] < PAGE_KEEP_S}
+    pages.setdefault(ring, s)
+    h["pages"] = dict(sorted(pages.items(), key=lambda x: x[1]["at"])[-32:])
 
 
 def named_time(text: str) -> float | None:
@@ -780,9 +805,9 @@ class PreAlerts:
                              "title": CODE_WORDS[raised], "message": ev["text"]}
         if kind == "fault" and code not in DETECTOR_CODES and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}") and at >= (w or {}).get("at", 0):
             h["warning"] = s
-            if code == "page_failed":
-                h["page"] = s
-        elif kind == "recovered":
+        if kind == "fault":
+            _note_page(h, s)                # (whatever the newest warning is: a late report is still a lost ring)
+        if kind == "recovered":
             if w and at > w["at"] and ((code not in ("", "other") and w.get("code") == code)
                                        or _recovers(s["title"], w["title"])):
                 h["recovered"] = dict(s, of=w.get("id"))
@@ -792,7 +817,7 @@ class PreAlerts:
     def hub_forget(self) -> None:
         """The key revoked: what the device said on the hub path stops counting, the health is ntfy's alone again."""
         with self._lock:
-            h = {k: v for k, v in self.health.items() if k not in ("hub", "detector", "detector_ok", "seen", "ntfy_refused", "ntfy_ok", "page")}
+            h = {k: v for k, v in self.health.items() if k not in ("hub", "detector", "detector_ok", "seen", "ntfy_refused", "ntfy_ok", "pages")}
             if h != self.health:
                 self._save_health(h)
         self.on_change()
@@ -829,7 +854,7 @@ class PreAlerts:
     def health_alert(self, now: float | None = None, on: frozenset = frozenset()) -> dict | None:
         """For station health (sizeup/cloud/health.py, pushed to our own status topic): {key: alert} while the hub path
         is in use ({}: all well; None: not in use). A key each, so one already open or just cleared never hides another:
-        tapout:detector and tapout:ntfy (the crew is NOT paged: critical), tapout:page (a ring the crew wasn't paged for),
+        tapout:detector and tapout:ntfy (the crew is NOT paged: critical), tapout:page:<ring> (a ring the crew wasn't paged for),
         tapout:silent and tapout:fault (warnings).
         on: the keys open now: "silent" stays on across a hub restart, which alone would start its 15 min again."""
         now = self.clock() if now is None else now
@@ -846,14 +871,13 @@ class PreAlerts:
         detector = self.health.get("detector")
         if reported and _detector_like(reported):     # (the hub didn't take it: it came by ntfy)
             detector, reported = detector or reported, None
-        page = self.health.get("page")
-        if page and reported and reported.get("id") == page["id"]:
+        if reported and _lost_page(reported):         # (said by its own ring's alert, never "Recovered")
             reported = None
-        if page and now - page["at"] > PAGE_HOLD_S:
-            page = None
+        pages = [(f"tapout:page:{ring}", "warning", p) for ring, p in (self.health.get("pages") or {}).items()
+                 if now - p["at"] <= PAGE_HOLD_S]     # a key a ring: each is pushed once, whatever the others did
         for key, severity, f in (("tapout:detector", "critical", detector),
-                                 ("tapout:ntfy", "critical", self._refused()),
-                                 ("tapout:page", "warning", page),
+                                 ("tapout:ntfy", "critical", self._refused(now)),
+                                 *pages,
                                  ("tapout:fault", "warning", reported)):
             if f:
                 title = _short(f["title"]) or "warning"
@@ -862,11 +886,19 @@ class PreAlerts:
                             "since": f.get("since", f["at"])}
         return out
 
-    def _refused(self) -> dict | None:
-        """ntfy refusing the crew page, as a fault."""
+    def _refused(self, now: float) -> dict | None:
+        """ntfy refusing the crew page, as a fault. It holds until the device says "ok"; once the device has been silent
+        on the hub path past the limit, it is only what was last reported, and says so."""
         r = self.health.get("ntfy_refused")
-        return r and {"kind": "other", "code": "ntfy_refused", "at": r["at"], "since": r["since"],
-                      "title": "ntfy is refusing the crew page", "message": "The crew is NOT being paged by ntfy."}
+        if not r:
+            return None
+        title, message = "ntfy is refusing the crew page", "The crew is NOT being paged by ntfy."
+        if now - (self.health.get("hub") or {}).get("at", 0) > HUB_STALE_S:
+            title = f"ntfy was refusing the crew page (last reported {_hms(r['at'])})"
+            message = (f"As last reported at {_hms(r['at'])}; nothing from the device on the hub path since. "
+                       "The crew may not be being paged.")
+        return {"kind": "other", "code": "ntfy_refused", "at": r["at"], "since": r["since"], "title": title,
+                "message": message}
 
     def device_row(self) -> dict:
         """Settings > Platform > Health's row for the device itself."""
@@ -1015,8 +1047,8 @@ class PreAlerts:
                     and not NOT_A_FAULT.search(f"{s['title']}\n{s['message']}")
                     and (not w or s["at"] >= w.get("at", 0))):
                 h["warning"] = s                    # the firmware's "high" status: a device fault (fault())
-                if PAGE_FAILED.search(s["title"]):
-                    h["page"] = s
+            if s["kind"] == "other" and s["priority"] >= 4:
+                _note_page(h, s)
             self._save_health(h)
         self.on_change()
 
@@ -1037,7 +1069,7 @@ class PreAlerts:
         if self.hub_heard() is not None:
             if det := self.health.get("detector"):
                 return det          # only the device's own "armed, line free" ends it (#608)
-            if refused := self._refused():
+            if refused := self._refused(now):
                 return refused
         return self._reported(now)
 
@@ -1049,6 +1081,8 @@ class PreAlerts:
         if w and rec and rec.get("of") == w.get("id"):
             ends.append(rec["at"])
         if w and now - w["at"] <= self.stale_s and not any(t > w["at"] for t in ends):
+            if PAGE_FAILED.search(w["title"]) and PAGE_SIMULATED.search(w["message"]):
+                return dict(w, title="Test ring could not be sent")
             return w
         if (boot and boot.get("unexpected") and now - boot["at"] <= self.stale_s
                 and (not hb or boot["at"] > hb["at"])):
