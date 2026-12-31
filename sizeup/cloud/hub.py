@@ -111,6 +111,7 @@ from typing import Callable
 from sizeup import channels, sourcekeys, stt_quality, stt_terms, tiers
 from sizeup import tz, updatenotice
 from sizeup import app as app_mod
+from sizeup.cad import alarms, proof
 from sizeup import fence as fence_mod
 from sizeup.app import (AIRBAND_FIRST, CLIP_ID, PENDING_CAP, RENAMED, STATION_AWS, STATION_WHISPER, STT_FIRST,
                         WHISPER_FALLBACK_STATION, App, AwsJob, channels_model, traffic_key)
@@ -2039,7 +2040,7 @@ class HubApp(SecondReading, App):
                   if x.id == cid), None)
         before = None
         if t is None:
-            before = self.cad.store.one("SELECT text, status, end FROM radio_traffic WHERE id = ?", (cid,))
+            before = self.cad.store.one("SELECT text, status, end, model FROM radio_traffic WHERE id = ?", (cid,))
         mine = t is not None and "late_fill" not in t.__dict__ and not str(t.text or "").strip()
         if mine:                                  # (its first words: late when long after air)
             t.late_fill = self._late_fill(t.end)  # type: ignore[attr-defined]
@@ -2059,9 +2060,9 @@ class HubApp(SecondReading, App):
                 first = not str(before.get("text") or "").strip()
                 tr.late_fill = first and self._late_fill(row.get("end"))      # type: ignore[attr-defined]
                 if quiet:                                 # (#1697: the catch-up's: an alarm phrase only)
-                    self._alarm_quiet(tr, words)
+                    self._alarm_quiet(tr, words, model, (str(before.get("text") or ""), str(before.get("model") or "")))
                 else:
-                    self._alarm(tr, words)
+                    self._alarm(tr, words, model, replaced=bool(new))
                 if not late and new and not quiet:
                     self._atc(tr, new)
         return changed
@@ -2222,7 +2223,7 @@ class HubApp(SecondReading, App):
                 tr = t if t is not None else self._traffic_of_row(row)
                 tr.late_fill = late_fill                      # type: ignore[attr-defined]
                 try:
-                    self._alarm(tr, text)
+                    self._alarm(tr, text, model)
                 finally:
                     tr.__dict__.pop("late_fill", None)
             self.hub.log(f"hub: the station's text for {pid}: another engine's first: kept as a run, not the text")
@@ -2283,6 +2284,9 @@ class HubApp(SecondReading, App):
         super()._aws_start(item, pcm, key)
 
     def _aws_done(self, job, text: str, conf) -> None:
+        if job.proof:
+            self._mayday_heard(job.id, text, channels_model(), "aws")
+            return self.sync()
         if job.second:
             self._second_got(job.id, text, conf, "aws", channels_model(), job.vocab_v)
             return self.sync()
@@ -2365,6 +2369,8 @@ class HubApp(SecondReading, App):
                 self._unclear_station.discard(cid)
 
     def _aws_late(self, job, text: str, conf) -> None:
+        if job.proof:
+            return super()._aws_late(job, text, conf)
         if job.second:
             return                                     # (given up on: the page keeps its one reading)
         self._stt_ran(job.id, "aws", channels_model(), text, "done" if text else "no_speech", conf, key=job.channel,
@@ -2396,6 +2402,8 @@ class HubApp(SecondReading, App):
         """Amazon Transcribe couldn't: the station's whisper does it (retranscribe, the text comes back as
         a retext event); a station that can't: "transcription failed", said on the transmission. Timed out on a
         channel that isn't a priority one: AWS's late answer is awaited instead (_whisper_fallback)."""
+        if job.proof:
+            return self._mayday_next(job.id, "aws")
         if job.second:
             return self._second_aws_failed(job.id, why)
         if job.catchup:                            # a shed clip caught up: still skipped, a failed try on its row
@@ -3088,6 +3096,46 @@ class HubApp(SecondReading, App):
         except Exception:  # noqa: BLE001 - none
             word = {"ready": 0, "max_s": 0.0, "gpu_idle": False, "gpu_idle_n": 0}
         return {"on": reg.enabled(sttpool.LOW), "worker": reg.stations_on(sid), **word}
+
+    # -- a heard mayday's second model (#1664): the other model on the GPU, else AWS ----------------------------------
+
+    def _mayday_steps(self, tid: str, info: dict) -> list:
+        return [self._mayday_gpu, *super()._mayday_steps(tid, info)]
+
+    def _mayday_gpu(self, tid: str, info: dict):
+        """A model a ready GPU worker has loaded and that didn't write the text, ahead of the queue (URGENT). A GPU
+        busy with a background clip refuses it for a moment: tried again, briefly, before AWS."""
+        writer = sttpool.model_id(info["model"].split(" (")[0])
+        loaded = [m for w in list(self.sttpool.workers.values()) if w.kind == "gpu" for m in w.models]
+        model = next((m for m in loaded if sttpool.model_id(m) != writer
+                      and not alarms.WEAK_MODEL.search(sttpool.model_id(m))), "")
+        item = self._find(tid)[0]
+        pcm = self._catchup_pcm(tid, info["key"], info["source"]) if model and item is not None else None
+        if pcm is None:
+            return False
+
+        def done(job: sttpool.Job, res: dict) -> None:
+            if self._model_id(res.get("model")) == writer:      # (the model is a preference: the first again is no
+                self._mayday_next(tid, "gpu")                   # second opinion)
+            else:
+                self._mayday_heard(tid, str(res.get("text") or ""),
+                                   sttpool.model_label(str(res.get("model") or ""), job.worker, "gpu"), "gpu")
+            self.sync()
+        job = sttpool.Job(f"{tid}~alarm", URGENT, info["key"], "traffic", len(pcm) / 8000.0, audio_wait=True,
+                          audio=self._pool_audio_of(tid, None, pcm), on_done=done,
+                          on_fallback=lambda job, why: self._mayday_next(tid, "gpu"), forced=True, gpu_only=True,
+                          avoid=frozenset(self._guard_avoid()), extra={"clip": tid})
+        self._pool_models(job, item, info["key"])
+        job.model = model
+        for again in range(4):
+            if self.sttpool.submit(job):
+                silent = threading.Timer(proof.GPU_WAIT_S, self._mayday_next, (tid,))   # (AWS beside it then)
+                silent.daemon = True
+                silent.start()
+                return "gpu"
+            if again == 3 or self._stopping.wait(0.5):
+                break
+        return False
 
     def _pool_clip(self, item, key: str, wav: bytes | None, cls_name=None, fresh: bool = True) -> None:
         """A clip a station handed to the pool (#639 phase 2: its whisper too busy to keep it, or the station stopping):

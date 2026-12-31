@@ -3203,9 +3203,22 @@ hour at most).
 firehouse (#1273, [§10.5](#105-profiles-and-titles-1273): their company's `home`) if it is one of them; else none, and no automatic duty. A stay already counted is kept while it could
 still be that one.
 
+**The phone's checks (#1680).** `PUT /api/v1/me/area/checks` takes what the app's checks found, several at once (when,
+what woke it, which firehouse or in the area or outside or not known, what came of telling the hub, the app's version,
+what location or background refresh it lacks, a pause or resume). Never a position. Sent while sharing is on or paused,
+from the phone that reports; at most 20 a request. Kept 7 days, at most 500 a person, in their own table in
+`hub.sqlite`, and deleted at once when sharing is turned off, the phone signs out or is revoked, or the person is
+deactivated (their phones are revoked). The hourly sweep takes the old ones; with `area` and `responders` both off the hub
+runs nothing for them, so they can't be read or added to and go at the next start with either on. Only a known
+firehouse's id and a version are stored, nothing that could hold a position. App admins read them
+(`GET /api/cad/area/checks?person=<id>`), in their activity. It decides nothing: no duty, area or manning reads it. A
+phone that gets no signal, 429 or 503 keeps the batch and sends it at a later wake (never a retry loop); one that gets
+400, 404 or 409 drops it.
+
 **Kept (changed 2026-12-26).** An automatic duty, like a waiting arrival and the firehouse kept beside a duty by hand
 that says none (10.6), is only in the area's overwritten object
-(10.4), as it is now. Nothing of it is in `hub.sqlite`: there is no history of when anyone came or went. Duty set by
+(10.4), as it is now. Nothing of it is in `hub.sqlite`: apart from the phone's checks above (7 days, for admins), there is no history of when
+anyone came or went. Duty set by
 hand is kept 1 year as before. **What others see** of an automatic duty: that the person is on duty and where, with
 `until` null; when it ends is told to that person only (`mine`).
 

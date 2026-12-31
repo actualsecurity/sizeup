@@ -1,6 +1,7 @@
 """tools/deploy_check.py: the deploy waits for the station to run the new build (#79)."""
 import importlib.util
 import json
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -693,3 +694,49 @@ def test_main_test_runs_are_never_cancelled_only_a_prs():
     ci = (ROOT / ".github" / "workflows" / "test.yml").read_text()
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in ci
     assert "format('test-{0}-{1}', github.ref, github.run_id)" in ci                # main: a group per run
+
+
+def test_only_the_last_merge_of_a_group_is_tested_and_a_test_under_way_is_never_cancelled():
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "test.yml").read_text())["jobs"]
+    settle = jobs.pop("settle")
+    assert settle["if"] == "github.event_name == 'push'" and "needs" not in settle        # a pull request never waits
+    assert settle["permissions"] == {"actions": "write", "contents": "read"}
+    assert [list(s) for s in settle["steps"]] == [["if", "env", "run"]]                   # no code of the repo with that token
+    assert not any("permissions" in j for j in jobs.values())
+    assert not any("concurrency" in j for j in (settle, *jobs.values()))   # it ends its own run, never another's
+    needs = {k: [j["needs"]] if isinstance(j.get("needs"), str) else j.get("needs") or [] for k, j in jobs.items()}
+    through = "!cancelled() && (needs.settle.result == 'success' || needs.settle.result == 'skipped')"
+    for k, j in jobs.items():                                              # nothing takes a runner for a merge that steps aside
+        if k == "pytest":
+            assert j["if"] == "always() && needs.settle.result != 'cancelled'" and set(needs[k]) == {"settle", *jobs} - {k}
+        elif needs[k] == ["settle"]:
+            assert through in j["if"], k                                   # (skipped on a pull request: not a reason to skip)
+        else:
+            assert needs[k] == ["shard"] and "!cancelled() && needs.shard.result == 'success'" in j["if"], k
+
+
+@pytest.mark.parametrize("tips, out, cancelled", [
+    (["me", "me"], 0, False),              # still main's tip after the wait
+    (["me", "newer"], 1, True),            # a newer merge came meanwhile (1: the stub's cancel ends nothing: never green)
+    (["newer", "newer"], 1, True),         # before it even had a runner: no wait
+    (["", ""], 0, False),                  # GitHub doesn't say: tested
+])
+def test_a_merge_steps_aside_only_for_a_newer_tip(tmp_path, tips, out, cancelled):
+    import yaml
+    run = yaml.safe_load((ROOT / ".github" / "workflows" / "test.yml").read_text())["jobs"]["settle"]["steps"][0]["run"]
+    sha = {"me": "a" * 40, "newer": "b" * 40, "": ""}
+    (tmp_path / "tips").write_text("".join(sha[t] + "\n" for t in tips))
+    (tmp_path / "gh").write_text('#!/bin/bash\ncd "$(dirname "$0")"\nif [ "$1" = api ]; then t=$(head -1 tips); '
+                                 'sed 1d tips > rest; mv rest tips; echo "$t"; [ -n "$t" ]; else echo "$@" > cancel; fi\n')
+    (tmp_path / "sleep").write_text('#!/bin/bash\necho "$1" >> "$(dirname "$0")/slept"\n')
+    for f in ("gh", "sleep"):
+        (tmp_path / f).chmod(0o755)
+    r = subprocess.run(["bash", "-e", "-c", run], capture_output=True, text=True, timeout=20, env={
+        "PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "main", "GITHUB_SHA": "a" * 40,
+        "GITHUB_RUN_ID": "7"})
+    assert r.returncode == out, r.stderr
+    assert (tmp_path / "cancel").exists() is cancelled
+    assert not cancelled or (tmp_path / "cancel").read_text().split() == ["run", "cancel", "7", "-R", "o/r"]
+    slept = (tmp_path / "slept").read_text().split() if (tmp_path / "slept").exists() else []
+    assert ("90" in slept) is (tips[0] != "newer")

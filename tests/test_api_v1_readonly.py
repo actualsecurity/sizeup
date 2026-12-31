@@ -52,6 +52,8 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
         "the person's own yes to in-the-area (#1223), in hub.sqlite and the area object: nothing of the CAD changes",
     ("PUT", "/api/v1/me/area"):
         "whether the person's own phone is in the area, and at which firehouse (#1275): nothing of the CAD changes",
+    ("PUT", "/api/v1/me/area/checks"):
+        "what the person's own phone's automatic duty checks found, no position, its own table in hub.sqlite (#1680)",
     ("PUT", "/api/v1/me/profile"):
         "the person's own company, one column of their own row on the user list, audited (#1273): no call, unit or role",
     ("PUT", "/api/v1/me/rig/position"):
