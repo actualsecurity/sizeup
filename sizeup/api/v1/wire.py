@@ -116,5 +116,6 @@ def make_responders(cfg, app, switches, auth=None, log=print) -> ResponderServic
                                                 switches.allows("response_location") else None, area=area, log=log)
     if auth is not None and area:
         auth.add_revoke_hook(lambda d: responders.device_revoked(d["id"]))
+        auth.add_revoke_hook(lambda d: service.checks.forget_device(d["id"]))     # (#1680: at once, not at the sweep)
     threading.Thread(target=service.run, args=(app._stopping,), name="responders", daemon=True).start()
     return service

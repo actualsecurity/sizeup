@@ -1383,6 +1383,7 @@
   .alarm-stuck { color: var(--text-2); }               /* "emergency flag stuck on BUS237 (21237)" (#190) */
   .alarm-card .alarm-window { color: var(--accent-text); }
   .alarm-notice.alarm-window-row b { color: var(--warn); }
+  .alarm-notice.alarm-possible b { color: var(--warn); }
   .alarm-clear { min-inline-size: 12rem; }
   .alarm-chans { inline-size: 22rem; max-inline-size: 100%; }
   .alarm-kw { inline-size: 100%; max-inline-size: 40rem; font-family: var(--mono); }
