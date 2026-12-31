@@ -17,6 +17,9 @@ properties:
   lon: {type: [number, "null"]}
   at: {type: [number, "null"], description: "When the place was true, hub clock; null with no place."}
   stale: {type: boolean, description: "A place over 60 s old."}
+  spot:
+    description: "With a place only: where to draw it (#1661). Never drawn as a rig."
+    $ref: ./RigSpot.yaml
 allOf:
   - if:
       properties:

@@ -54,6 +54,15 @@ PLACES_AGE_S = 2.0                    # the map's places: a fix moves no counter
 #                                       render, radio rows) costs one rebuild a second, not one per poll (#446)
 
 
+def _drawn(m: dict) -> dict:
+    """`spot`, where the maps draw it (#1661), as the CAD's map worked it out; lat / lon stay the place. No key without
+    one: a place that isn't served has none."""
+    spot = m.get("spot")
+    if not spot or m.get("lat") is None:
+        return {}
+    return {"spot": {k: spot[k] for k in ("ll", "heading", "on", "off_m", "held", "ahead") if k in spot}}
+
+
 class Unavailable(Exception):
     """The CAD could not answer (a fault the CAD itself swallowed): 503, never an empty list the app would trust."""
 
@@ -241,7 +250,8 @@ class Reads:
             live = m["place"] == "position"
             out.append({"unit_id": str(m["id"]), "name": m["unit"], "lat": m["lat"], "lon": m["lon"], "live": live,
                         "at": m["at"] if live else None, "stale": bool(live and m.get("stale")),
-                        "heading": m.get("heading") if live else None})
+                        "heading": m.get("heading") if live else None,
+                        **({"run": True} if m.get("run") else {}), **_drawn(m)})
         out.sort(key=lambda p: (p["name"], p["unit_id"]))
         return out
 
@@ -254,7 +264,8 @@ class Reads:
     def rig_places(self, headers) -> tuple:
         items = self._places.get(self._cad.store.state_rev)
         follow = getattr(self._cad, "follow", None)
-        more = {} if follow is None else {"people": follow.people()}      # (never among the units)
+        more = {} if follow is None else {"people": [                     # (never among the units)
+            {**{k: v for k, v in p.items() if k != "spot"}, **_drawn(p)} for p in self._cad.street_people(follow.people())]}
         rev = rev_of([*items, *more.get("people", ())])
         return paging.answer(headers, {"items": items, **more, "server_time": self.clock(), "rev": rev}, rev)
 
