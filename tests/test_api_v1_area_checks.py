@@ -2,14 +2,26 @@
 kept and for how long, and that the area's own writes are not touched. Invented people."""
 from __future__ import annotations
 
+import itertools
+import json
 from types import SimpleNamespace
 
 import pytest
 
+from sizeup.api.v1.handler import V1
+from sizeup.api.v1.limits import Limits
+from sizeup.api.v1.principal import Principal
+from sizeup.api.v1.switches import Switches
+from sizeup.api.v1.wire import make_responders
 from sizeup.areachecks import BATCH, KEEP, KEEP_S, AreaChecks
 from sizeup.cloud.hubstore import MonitorDb
 from sizeup.responders import AreaOff, Invalid, OtherDevice
+from tests.test_access import hub, jwks, keys  # noqa: F401 - fixtures
 from tests.test_api_v1_responders_spec import errors, load
+from tests.test_cloud import hub_cfg
+from tests.test_console_responders import Console
+from tests.test_responders import Blob
+from tests.test_roles import AMY, CASEY, DEE, JORDAN, VAL
 
 
 class Responders:
@@ -135,3 +147,67 @@ def test_off_for_good_or_deactivated_takes_them(kept, how):
 def test_forget_before_anything_was_written(kept):
     kept.forget("1")
     assert kept.of("1") == []
+
+
+# -- through the real hub: the v1 write, turning sharing off, and the website's read --------------------------------
+
+
+class Hub(Console):
+    """A real hub with `area` on; the phone's requests go through /api/v1."""
+
+    def __init__(self, keys, hub, tmp_path):
+        super().__init__(keys, hub, tmp_path, feature=False)
+        self.flags = {"reads": True, "responders": True, "area": True}
+        make_responders(hub_cfg(tmp_path), hub.app, Switches(lambda: True, lambda: self.flags), log=lambda m: None)
+        self.service = self.cad.responders
+        self.service.responders.blob = Blob()
+        self.ticks = itertools.count(1, 100)
+
+    def phone(self, method, path, body):
+        v1 = V1(switches=Switches(lambda: True, lambda: self.flags), cad=self.cad,
+                resolver=lambda h: Principal("phone-Val", VAL), limits=Limits(clock=lambda: float(next(self.ticks))))
+        raw = json.dumps(body).encode()
+        status, out, _, _ = v1.respond(method, path, "", {}, read=lambda n: raw if len(raw) <= n else None)
+        return status, json.loads(out)
+
+    def share(self, sharing):
+        status, out = self.phone("PUT", "/api/v1/me/area/sharing",
+                                 {"sharing": sharing, "seq": next(self.ticks), "age_s": 0})
+        assert status == 200, out
+
+    def checks(self, email):
+        return self.get(email, f"/api/cad/area/checks?person={self.ids['Val']}")
+
+
+@pytest.fixture
+def real(keys, hub, tmp_path):  # noqa: F811
+    return Hub(keys, hub, tmp_path)
+
+
+def test_admins_read_them_others_do_not_and_the_reading_is_in_their_activity(real):
+    real.share("on")
+    assert real.phone("PUT", "/api/v1/me/area/checks", {"checks": [check()]})[0] == 200
+    for email in (VAL, JORDAN, DEE, "nobody@example.org", None):
+        code, raw, _ = real.checks(email)
+        assert code in (401, 403) and b"circle" not in raw, email
+    for email in (AMY, CASEY):
+        code, raw, headers = real.checks(email)
+        assert code == 200 and headers["Cache-Control"] == "no-store", email
+        out = json.loads(raw)
+        assert out["person"] == real.ids["Val"] and [c["woke"] for c in out["checks"]] == ["circle"]
+    seen = real.read(AMY, "/api/cad/activity?kind=search")
+    assert f"Automatic duty checks of person {real.ids['Val']}: 1" in json.dumps(seen)
+    assert real.get(AMY, "/api/cad/area/checks?person=x")[0] == 400
+
+
+def test_turning_sharing_off_through_the_hub_deletes_the_persons_checks(real):
+    real.share("on")
+    real.phone("PUT", "/api/v1/me/area/checks", {"checks": [check()]})
+    real.share("paused")
+    assert real.phone("PUT", "/api/v1/me/area/checks", {"checks": [check(2)]})[0] == 200
+    rows = lambda: real.service.responders._rows("SELECT id FROM area_checks ORDER BY id")   # noqa: E731
+    assert rows() == [(1,), (2,)]
+    real.share("off")
+    assert rows() == []                                           # at once, not at the hourly sweep
+    status, out = real.phone("PUT", "/api/v1/me/area/checks", {"checks": [check(3)]})
+    assert (status, out["error"]["code"]) == (409, "area_off")
