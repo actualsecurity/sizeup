@@ -2747,7 +2747,7 @@ class App:
         """The page into the monitor's incidents and, through it, the CAD's queue: only when its tones
         name one of ours (IncidentStore.on_page). Returns the incident, or None. A page that is only a test goes no
         further than its notice (sizeup/cad/testnotice.py, #1682)."""
-        if self.store.is_ours(depts) and not any(page.id in i.pages for i in self.store.incidents) \
+        if self.store.is_ours(depts) and not any(page.id in i.pages and i.status == "active" for i in self.store.incidents) \
                 and self.cad.tests.take(page, depts, d, lambda: self.store._geocode(d, depts)):
             return None
         inc = self.store.on_page(page.id, depts, d, at=page.start)
