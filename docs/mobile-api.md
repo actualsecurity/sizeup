@@ -1681,6 +1681,33 @@ Behind `map_objects` (off by default; it needs `reads`). Signed-in app users onl
   buildings. Hydrants are built and serialized once for each change.
 - **The county's hydrant data does not cover every town:** no hydrant on the map is not proof there is none.
 
+### 5.6 Outlines for the map (#1709)
+
+Building outlines with house numbers, driveways, parking lots and walls (`sizeup/api/v1/outlines.py`), from the county GIS
+layers the hub already holds, the department's own buildings over the county's. Behind the `map_outlines` flag, off by default.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/map/outlines` | every tile that has outlines: x, y, version, gzipped bytes, bbox; date and credit (`schemas/OutlineIndex.yaml`) |
+| `GET /api/v1/map/outlines/15/{x}/{y}` | one tile (`schemas/OutlineTile.yaml`) |
+
+- **Tiles:** Web Mercator, zoom 15 only: about 0.9 km a side here, so a call's surroundings are one to four tiles and our
+  area about 200. Zoom 16 would be four times the requests and list entries for little saved; zoom 14 sends far more than
+  a call needs. A shape is in one tile only, by the middle of its box: read every listed tile whose `bbox` touches the view.
+- **Format `delta-1`:** each ring or line is a flat list of integers, the first point and then the steps, in 1/200000
+  degree from the tile's `origin` (the county's shapes are simplified to 0.3 m). Rings are closed by the app.
+- **Size**, measured on invented data (10,000 buildings, 7,000 driveways, 1,100 parking lots, 2,500 walls), gzipped, the
+  whole area: `delta-1` 0.47 MB; GeoJSON at 5 decimals 0.69 MB, at 6 decimals 0.97 MB (6.6 MB of JSON against 1.75 MB).
+- **House numbers** are the ones a call's address lights the building for (`sizeup/cad/footprints.py`: the address points
+  in it, the nearest good one for a point in none, its lot's other large buildings): at most 24, by street, then number.
+- **A building's id** is the hub's ref for it, `buildings/<id>` (the county's object id, else one made from its first corner;
+  `buildings/own-<n>` for the department's): the name the other map reads use. Other shapes' ids are made from their geometry.
+- **Only** the outline, an id and the numbers: no county property is copied, so no owner's name can be.
+- **The copy:** a tile's version and ETag are made from its content, so only a changed tile is read again. `date` is the day the hub read the county's data. Keep the copy on any error.
+- **Cost:** every tile is made and gzipped ahead, off the request threads, once per version of the data; a request reads
+  one from memory. `503 unavailable` until the first is made after a start; `404 not_found` for a tile with nothing.
+  A tile over 768 KB of JSON leaves whole kinds out (walls first) and names them in `left_out`.
+
 ---
 
 ## 6. Location from phones
@@ -2332,7 +2359,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects, map_outlines (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

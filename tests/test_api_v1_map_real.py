@@ -183,3 +183,26 @@ def test_a_point_just_outside_its_outline_opens_its_own_building(cad, tmp_path, 
     opened = get(v1, "/api/v1/site", f"lat={entry['lat']}&lon={entry['lon']}")[1]
     assert opened["building"]["match"] == "inside"
     assert [p["id"] for p in opened["points"]] == [got["point"]["id"]]
+
+
+@pytest.mark.parametrize("ids", [True, False])
+def test_every_sites_building_is_one_of_the_outlines(cad, tmp_path, ids):
+    """The county's buildings have no object id: the site list and the outline tiles still name each the same."""
+    from tests.test_api_v1_outlines import ready, tiles
+    with_places(cad, tmp_path / "gaz.sqlite")
+    cad.site_info = True
+    for who in (CASEY, JORDAN):
+        allow(cad, who)
+    cad.gis = fake_gis()
+    if not ids:
+        for f in cad.gis.data["buildings"]:
+            del f["id"]
+    v1 = v1_of(cad, **NOW_ON)
+    status, got = add_point(v1, site={"lat": lat_of(100), "lon": LON}, lat=lat_of(100), lon=LON)     # a stored ref
+    assert status == 200, got
+    with cad.store.tx() as db:                                                  # and a note, which stores none
+        db.execute("INSERT INTO premise_notes (bldg_key, label, lat, lon, category, text, created_at, updated_at) "
+                   "VALUES ('@n', '', ?, ?, 'access', 'Side door', 0, 0)", (lat_of(102), LON))
+    drawn = {b["id"] for t in tiles(ready(cad)) for b in t["buildings"]}
+    named = [e["building"] for e in read(cad, SITES, who="val")[1]["sites"]]
+    assert len(named) == 2 and set(named) == drawn and all(("@" in b) != ids for b in named)

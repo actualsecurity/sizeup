@@ -15,6 +15,7 @@ from sizeup import roadprojects as rp
 from sizeup.gis import contains
 from sizeup.cad import atbuilding
 from sizeup.cad.hydrants import LAYER as HYDRANTS
+from sizeup.cad.footprints import Footprints
 from sizeup.cad.lookup import in_area
 from sizeup.cad.preplan import LAYER as BUILDINGS
 from sizeup.cad.preplan import samples
@@ -117,25 +118,37 @@ class MapObjects:
         return rows
 
     def _footprints(self, lat: float, lon: float, m: float = 100.0) -> dict[str, dict]:
-        """{ref: geometry} of the outlines within about m metres (the county's, and ours over them)."""
+        """{ref: geometry} of the outlines within about m metres (the county's, and ours over them), each under the
+        name the map's outlines give it (Footprints.ref_of)."""
         gis = self._cad.gis
         if gis is None or BUILDINGS not in getattr(gis, "layers", {}):
             return {}
         dlat, dlon = m / 110_574.0, m / 80_000.0
-        return {f"{BUILDINGS}/{f['id']}": f["geometry"]
-                for f in gis.features_in(BUILDINGS, (lon - dlon, lat - dlat, lon + dlon, lat + dlat))
-                if f.get("id") is not None and f.get("geometry")}
+        return {Footprints.ref_of(f): f["geometry"]
+                for f in gis.features_in(BUILDINGS, (lon - dlon, lat - dlat, lon + dlon, lat + dlat)) if f.get("geometry")}
+
+    def _named(self, ref: str, g: dict | None, lat: float, lon: float) -> tuple[str | None, dict | None]:
+        """A ref as a row or an index writes it, as the map's outlines name that building: a county building with no
+        object id is stored by its first corner, and listed with its corner count after that."""
+        if not ref.startswith(f"{BUILDINGS}/@"):
+            return ref, g or self._footprints(lat, lon).get(ref)
+        if g:
+            return Footprints.ref_of({"geometry": g}), g
+        same = [(full, x) for full, x in self._footprints(lat, lon).items() if atbuilding._ref(full) == atbuilding._ref(ref)]
+        return next((x for x in same if contains(x[1], lat, lon)), same[0] if same else (None, None))
 
     def _outline(self, r: dict) -> tuple[str | None, dict | None]:
         """(ref, geometry) of the outline this row belongs to; (None, None) when it can't be said."""
         cad = self._cad
         lat, lon = r["lat"], r["lon"]
+        if lat is None:
+            return None, None
         if r["building_ref"] and (ref := cad.own_buildings.ref_of(r)):
-            return ref, self._footprints(lat, lon).get(ref) if lat is not None else None
+            return self._named(ref, None, lat, lon)
         found = atbuilding.outlines(cad, r["bldg_key"], lat, lon, atbuilding.pin_alone(r["label"]))
         if found:
-            return next(iter(found.items()))
-        if lat is None or not r["bldg_key"][:1].isdigit():
+            return self._named(*next(iter(found.items())), lat, lon)
+        if not r["bldg_key"][:1].isdigit():
             return None, None
         # no address point for its number: the nearby outline that is keyed as this address (its parcel)
         for ref, g in self._footprints(lat, lon).items():
@@ -149,7 +162,7 @@ class MapObjects:
         the point is this building and not the one next door."""
         try:
             ref, g = self._outline(r)
-            if g and r["lat"] is not None and not contains(g, r["lat"], r["lon"]):
+            if g and not contains(g, r["lat"], r["lon"]):
                 inside = samples(g)
                 if inside:
                     cy, cx = (sum(p[i] for p in inside) / len(inside) for i in (0, 1))

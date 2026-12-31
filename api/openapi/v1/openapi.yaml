@@ -40,6 +40,10 @@ paths:
     $ref: ./paths/layers.yaml
   /api/v1/layers/{key}:
     $ref: ./paths/layer.yaml
+  /api/v1/map/outlines:
+    $ref: ./paths/outlines.yaml
+  /api/v1/map/outlines/{z}/{x}/{y}:
+    $ref: ./paths/outline-tile.yaml
   /api/v1/map/roads:
     $ref: ./paths/map-roads.yaml
   /api/v1/map/hydrants:
