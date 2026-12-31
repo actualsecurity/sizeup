@@ -59,9 +59,10 @@ effect at the next request too. Last used: in memory, written at most every TOUC
 execute-command): every change refuses unless this task holds the leader's lease now (leader_problem: the supervisor's
 <SIZEUP_RUN_DIR>/lease.json; --no-lease only on a hub without the supervisor), and writes the Settings audit too.
 
-Until multi-station (#1071 H3) the hub takes ONE station, the primary
-(primary_id): another station's events, state, jobs, aircraft and vessels are refused (409, reason
-"multi_station_off") and shown on Health. Its hello, status and logs (its own stream) still go through. The record is
+The hub takes ONE station's word, the primary's (primary_id). Another station's events, state, jobs, aircraft and vessels
+are refused (409, reason "multi_station_off") and shown on Health, unless an admin let it in to LISTEN (#1071 H3b, act
+"listen" / "stop"): then its posts are taken and nothing it hears changes anything (sizeup/cloud/listen.py). Kept in
+hub.sqlite meta "station_listen", {id: {at, by}}; none by default, never the primary, gone with a revoke or a delete. Its hello, status and logs (its own stream) still go through. The record is
 hub.sqlite meta "station_legacy_id" (the key's name is from the shared token this hub once had, and an older build
 reads it after a rollback). With none, the primary is the station added first among those whose token isn't revoked,
 whichever posts first; the leader writes it down as soon as it is known (record_primary). Deleting the
@@ -115,6 +116,7 @@ ALIAS_DROP_S = 3600.0       # the station posting as the current id, from its co
 META_LEGACY = "station_legacy_id"
 META_ALIASES = "station_legacy_aliases"
 META_RENAMES = "station_renames"
+META_LISTEN = "station_listen"       # the stations let in to listen: id -> {at, by} (listening())
 META_DELETED = "station_deleted"     # deleted stations: id -> {at, by, hash} (its token still refused as revoked)
 DELETED_MAX = 32                     # ... the newest kept
 _DUMMY = hashlib.sha256(b"sizeup: no such station").hexdigest()
@@ -223,6 +225,7 @@ class StationRegistry:
         self.on_delete: Callable[[str], None] | None = None        # the hub's: drop what it keeps per station id
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
+        self._letting = threading.Lock()          # station_listen's read-modify-writes
         self._deleting = threading.Lock()         # station_deleted's read-modify-writes (delete, add, deletion_done)
 
     # -- the database -------------------------------------------------------------------------------------------
@@ -274,6 +277,7 @@ class StationRegistry:
                 try:
                     self.mdb.put(META_LEGACY, cur)
                     self.log(f"stations: {cur} is the hub's station")
+                    self._listen(cur, None)
                 except Exception as e:  # noqa: BLE001 - the same answer without it; the next post records it
                     self.log(f"stations: the hub's station not saved: {type(e).__name__}")
             return cur
@@ -477,6 +481,59 @@ class StationRegistry:
         db = (row or self.row(sid) or {}).get("last_used")
         return max(x for x in (mem, db) if x is not None) if (mem or db) else None
 
+    # -- the stations let in to listen (#1071 H3b, sizeup/cloud/listen.py) -----------------------------------------------
+
+    def listening(self) -> dict[str, dict]:
+        """The stations an admin let in to listen: id -> {at: when, by}; never the primary. Read from hub.sqlite each
+        time (a takeover keeps it)."""
+        try:
+            d = json.loads(self.mdb.get(META_LISTEN, "") or "{}")
+        except ValueError:
+            return {}
+        if not d or not isinstance(d, dict):
+            return {}
+        primary = self.primary_id()
+        return {k: {"at": float(v["at"]), "by": str(v.get("by") or "")} for k, v in d.items()
+                if k != primary and isinstance(v, dict) and isinstance(v.get("at"), (int, float))}
+
+    def _listen(self, sid: str, entry: dict | None) -> bool:
+        """Its entry set, or (None) gone. False: there was none to drop."""
+        with self._letting:
+            try:
+                d = json.loads(self.mdb.get(META_LISTEN, "") or "{}")
+            except ValueError:
+                d = {}
+            d = d if isinstance(d, dict) else {}
+            if entry is None and sid not in d:
+                return False
+            d = {**{k: v for k, v in d.items() if k != sid}, **({sid: entry} if entry is not None else {})}
+            if d:
+                self.mdb.put(META_LISTEN, json.dumps(d, separators=(",", ":")))
+            else:
+                self.forget_meta(META_LISTEN)
+            return True
+
+    def listen(self, sid, by: str = "") -> None:
+        sid = self._id(sid)
+        row = self.row(sid)
+        if row is None:
+            raise StationError(f"no station {sid}")
+        if row["revoked"] is not None:
+            raise StationError(f"{sid} is revoked: Rotate issues it a new token")
+        if sid == self.primary_id():
+            raise StationError(f"{sid} is the hub's station")
+        if sid in self.listening():
+            raise StationError(f"{sid} listens already")
+        self._listen(sid, {"at": self.clock(), "by": by or ""})
+        self.forget(sid)                          # (its refusals are over)
+        self.log(f"stations: {sid} let in to listen by {by or 'someone'}")
+
+    def stop(self, sid, by: str = "") -> None:
+        sid = self._id(sid)
+        if not self._listen(sid, None):
+            raise StationError(f"{sid} doesn't listen")
+        self.log(f"stations: {sid} stopped by {by or 'someone'}: refused again")
+
     # -- an admin's ----------------------------------------------------------------------------------------------
 
     @staticmethod
@@ -545,6 +602,7 @@ class StationRegistry:
             raise StationError(f"no station {sid}")
         if row["revoked"] is not None:
             raise StationError(f"{sid} is revoked already")
+        self._listen(sid, None)
         self._w("UPDATE stations SET revoked = ?, prev_hash = NULL, prev_status_hash = NULL, prev_until = NULL "
                 "WHERE id = ?", (self.clock(), sid))
         self.log(f"stations: {sid} revoked by {by or 'someone'}")
@@ -590,6 +648,7 @@ class StationRegistry:
             raise StationError(f"no station {sid}")
         if row["revoked"] is None:
             raise StationError(f"{sid} is active: revoke it first")
+        self._listen(sid, None)
         with self._deleting:             # (the janitor's deletion_done meanwhile must not drop this entry)
             self._w("DELETE FROM stations WHERE id = ?", (sid,))
             self._set_deleted({**self.deleted(), sid: {"at": self.clock(), "by": by or "", "hash": row["hash"],
@@ -671,7 +730,7 @@ class StationRegistry:
 
     def act(self, body: dict, by: str = "", note: Callable[[str, object, object], None] | None = None) -> dict:
         """POST /api/cad/stations {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
-        delete {id}}. The answer of add / rotate carries the token and its status token: the only time they exist outside the station. note(key, old, new): the Settings audit (never a token)."""
+        delete {id} | listen {id} | stop {id}}. The answer of add / rotate carries the token and its status token: the only time they exist outside the station. note(key, old, new): the Settings audit (never a token)."""
         a = str(body.get("action") or "")
         note = note or (lambda k, o, n: None)
         if a == "add":
@@ -704,7 +763,12 @@ class StationRegistry:
             old, new = self.rename(sid, body.get("name"), by)
             note(f"stations/{sid}/name", old, new)
             return {"ok": True, "id": sid}
-        raise StationError("action: add, rename, rotate, revoke or delete")
+        if a in ("listen", "stop"):
+            sid = self._id(body.get("id"))
+            (self.listen if a == "listen" else self.stop)(sid, by)
+            note(f"stations/{sid}", *(("refused", "listening") if a == "listen" else ("listening", "refused")))
+            return {"ok": True, "id": sid}
+        raise StationError("action: add, rename, rotate, revoke, delete, listen or stop")
 
 
 # -- the CLI (an emergency, inside the hub task) ----------------------------------------------------------------------

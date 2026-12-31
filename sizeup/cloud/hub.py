@@ -125,6 +125,7 @@ from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
+from sizeup.cloud.listen import COMPARED, Listen
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
 from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
@@ -422,6 +423,8 @@ class Hub:
         self._primary.epoch, self._primary.seq = self._load_cursor(self._primary.id)
         self._others: dict[str, StationState] = {}
         self._taking = threading.Lock()          # another station becoming the primary, one at a time
+        self.listen = Listen(self)               # the stations let in to listen (#1071 H3b, sizeup/cloud/listen.py)
+        self.copies = None                       # ... what compares their copies with the primary's: note(...)
         self._restore_talkgroups()
         self._wrong_results: set[tuple[str, str]] = set()     # (job, key) said once (_wrong_result)
         # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
@@ -510,6 +513,24 @@ class Hub:
     def taken(self) -> list[StationState]:
         """The stations whose posts the hub takes and that it gives work to: the primary, until multi-station."""
         return [self._primary]
+
+    def listening(self) -> list[StationState]:
+        """The stations let in to listen: posts taken, nothing applied, no work given."""
+        return self.listen.states()
+
+    def compare(self, me: StationState, kind: str, data: dict, audio: bytes | None) -> None:
+        """A copy of a transmission or page, for self.copies: a listening station's, and the primary's while one listens.
+        On a thread of its own (listen.py Lane): never in the way of the ingest."""
+        c = self.copies
+        if c is None or kind not in COMPARED:
+            return
+        try:
+            mine = self.is_primary(me)
+            if not mine or self.stations.listening():
+                self.listen.lane.put(c.note, {"station": me.id, "primary": mine, "kind": kind, "data": dict(data),
+                                              "audio": audio, "skew": me.skew, "now": time.time()})
+        except Exception as e:  # noqa: BLE001 - the event is applied: never counted as failed for this
+            self.log(f"hub: copies: an event not handed on: {type(e).__name__}")
 
     def _state_of(self, p: Principal | None) -> StationState:
         """Whose state a request is about (None: a caller in this process, the primary's)."""
@@ -874,7 +895,8 @@ class Hub:
         """A refused station's post into its own state, in memory (st: its status, when the hub can read it)."""
         me, now, at = self._state_of(Principal(sid, "own")), time.time(), d.get("at")
         me.last_state = now
-        me.skew = now - float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else 0.0
+        me.skew_known = isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
+        me.skew = now - float(at) if me.skew_known else 0.0
         for k in ("boot_id", "proc"):
             if isinstance(d.get(k), str) and d[k]:
                 setattr(me, k, d[k][:64])
@@ -910,6 +932,8 @@ class Hub:
         rf = self.stations.refusals().get(sid)
         if rf is not None:
             out["refusal"] = rf
+        if (on := self.listen.row(sid)) is not None:
+            out["listening"] = on
         out["state"] = "online" if up else "refused" if rf is not None or (
             recent and out.get("accepted") is False) else "offline" if out.get("seen") else "never"
         return out
@@ -932,6 +956,7 @@ class Hub:
         goes too, all but its outbox's cursor: added again with the outbox it had, nothing of it is applied twice (one
         with a new outbox has a new epoch)."""
         self.view.forget(sid)
+        self.listen.forget(sid)
         with self._lock:
             me = self._primary if self._primary.id == sid else self._others.get(sid)
         if me is not None:
@@ -970,7 +995,9 @@ class Hub:
             # not the leader (#501): nothing the station sends is taken here, and no job is handed out whose result
             # couldn't be kept: 503 + Retry-After (sizeup/web/server.py); its outbox sends it again, to the leader
             fence_mod.refuse(f"{method} {path}")
-        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary():
+        listens = False
+        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary() \
+                and not (listens := p.id in self.stations.listening()):
             # one station until multi-station (#1071 H3): a second one's copies would be applied and pushed again.
             # Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
@@ -980,13 +1007,15 @@ class Hub:
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
             # link works, so a second station or a wedged primary never keeps "connected" up)
-            me = self._take(p.id) if p.id else self._primary
+            me = self.listen.take(p.id) if listens else self._take(p.id) if p.id else self._primary
             self._seen(me)
             self.view.seen(p.id, p.via)
             if p.replaces and path in ("/api/station/state", "/api/station/events", "/api/station/jobs"):
                 self.stations.settle(p)          # the station itself is on its new token: the rotated-out one ends
         self.stations.touch(p)
         try:
+            if listens and (out := self.listen.answer(method, path, headers, body, p, me)) is not None:
+                return out
             if method == "GET" and path == "/api/station/jobs":
                 return self._jobs(query, me)
             if method == "GET" and path == "/api/station/builds":
@@ -1068,7 +1097,8 @@ class Hub:
             p = self.stations.resolve(bearer)
         except Refused:
             return None
-        return p.id if p.id and not p.read_only else None
+        # (the primary's alone: another's whisper would write the texts of clips it has no part in)
+        return p.id if p.id and not p.read_only and p.id == self.stations.primary_id() else None
 
     def _jobs(self, query: str, me: StationState) -> tuple[int, bytes, str]:
         from urllib.parse import parse_qs
@@ -1122,6 +1152,7 @@ class Hub:
         me.last_state = now
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
             me.skew = now - float(d["at"])       # (never NaN: wire.loads reads a bare NaN as None)
+            me.skew_known = True
         try:
             me.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post
@@ -1437,38 +1468,13 @@ class Hub:
         in the batch and its seq), so the station keeps it (sizeup/cloud/outbox.py quarantine). A batch it can't read
         at all: 413 {reason: too_large, max_bytes} / 400 {reason: bad_json | bad_batch}. A station from before this
         ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it)."""
-        if raw is None:
-            return self._refused_batch(413, "too_large", f"too large ({MAX_EVENTS_BODY // 1024 // 1024} MB max): "
-                                                         "send smaller batches", what=self._batch_what(None),
-                                         max_bytes=MAX_EVENTS_BODY)
-        try:
-            d = wire.loads(raw or b"{}")
-        except (ValueError, RecursionError) as e:
-            return self._refused_batch(400, "bad_json", f"bad request: not JSON ({type(e).__name__})",
-                                       what=self._batch_what(raw))
-        if not isinstance(d, dict) or not isinstance(d.get("events"), list):
-            return self._refused_batch(400, "bad_batch", "bad request: {epoch, events: [...]}",
-                                       what=self._batch_what(raw, d))
-        if p is not None:
-            self._claim(p, d.get("station"))
+        got = self._batch(raw, p)
+        if isinstance(got[0], int):
+            return got
+        epoch, events, rejected = got
         me = me or self._state_of(p)             # (its own cursor; _ingest: one station's batch at a time, as ever)
-        epoch = str(d.get("epoch") or "")[:40]
-        rejected: list[dict] = []
-        events: list[tuple[int, int, dict]] = []
-        for i, ev in enumerate(d["events"]):
-            seq = ev.get("seq") if isinstance(ev, dict) else None
-            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
-                # can't be acked or skipped by its seq: listed by its index, never moving the cursor
-                rejected.append({"i": i, "seq": seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
-                                 "type": str(ev.get("type"))[:40] if isinstance(ev, dict) else "",
-                                 "reason": "malformed", "error": "an event needs a seq (an integer from 1)"})
-                continue
-            events.append((seq, i, ev))
         with self._ingest:
-            if epoch != me.epoch:
-                if me.epoch:
-                    self.log(f"hub: the station's outbox is new (epoch {epoch}): counting its events from the start")
-                me.epoch, me.seq = epoch, 0
+            self._epoch(me, epoch)
             n = 0
             for seq, i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                 if seq <= me.seq:
@@ -1493,6 +1499,7 @@ class Hub:
                         data = {**data, "resent": isinstance(ev.get("qid"), int) and not isinstance(ev["qid"], bool)}
                     self.app.apply(kind, data, audio)
                     n += 1
+                    self.compare(me, kind, data, audio)
                 except Exception as e:  # one bad event must not block the ones behind it
                     if isinstance(e, fence_mod.FencedWrite) or fence_mod.refused() != refused:
                         raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked") from e
@@ -1523,6 +1530,43 @@ class Hub:
                 self.app.sync()
                 me.live.on_change()         # push the display now, not on its next second
             return _json(200, {"ok": True, "acked": me.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
+
+    def _epoch(self, me: StationState, epoch: str) -> None:
+        """(_ingest held) A batch of this epoch comes."""
+        if epoch != me.epoch:
+            if me.epoch:
+                self.log(f"hub: the station's outbox is new (epoch {epoch}): counting its events from the start")
+            me.epoch, me.seq = epoch, 0
+
+    def _batch(self, raw: bytes | None, p: Principal | None) -> tuple:
+        """A post's (epoch, [(seq, i, event)], the ones without a seq), or the refusal (its code first)."""
+        if raw is None:
+            return self._refused_batch(413, "too_large", f"too large ({MAX_EVENTS_BODY // 1024 // 1024} MB max): "
+                                                         "send smaller batches", what=self._batch_what(None),
+                                         max_bytes=MAX_EVENTS_BODY)
+        try:
+            d = wire.loads(raw or b"{}")
+        except (ValueError, RecursionError) as e:
+            return self._refused_batch(400, "bad_json", f"bad request: not JSON ({type(e).__name__})",
+                                       what=self._batch_what(raw))
+        if not isinstance(d, dict) or not isinstance(d.get("events"), list):
+            return self._refused_batch(400, "bad_batch", "bad request: {epoch, events: [...]}",
+                                       what=self._batch_what(raw, d))
+        if p is not None:
+            self._claim(p, d.get("station"))
+        epoch = str(d.get("epoch") or "")[:40]
+        rejected: list[dict] = []
+        events: list[tuple[int, int, dict]] = []
+        for i, ev in enumerate(d["events"]):
+            seq = ev.get("seq") if isinstance(ev, dict) else None
+            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+                # can't be acked or skipped by its seq: listed by its index, never moving the cursor
+                rejected.append({"i": i, "seq": seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
+                                 "type": str(ev.get("type"))[:40] if isinstance(ev, dict) else "",
+                                 "reason": "malformed", "error": "an event needs a seq (an integer from 1)"})
+                continue
+            events.append((seq, i, ev))
+        return epoch, events, rejected
 
 
 SOURCE_KINDS = ("source_event", "source_health", "source_seen")   # an external incident source's (#297)

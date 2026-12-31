@@ -972,6 +972,15 @@ is named) and only that one can answer it. It still takes one station, its **pri
 with `409` reason `multi_station_off`, logged once an hour, and shown on Settings > Platform > Health and the Stations
 card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more.
 
+**A second station that listens.** An admin can let such a station in with **Listen** on its row (Settings > Platform >
+Stations, audited; **Stop** refuses it again). The hub then takes its posts and nothing it hears changes anything: no
+page, call, push, transcript, live sound or map layer (`sizeup/cloud/listen.py`). Its row shows it online with the word
+"listening". Its events are acked under a cursor of its own and counted per type. What began before it was let in is
+dropped, since a refused station keeps everything and would send it all at once. It is answered with `role: "listening"`,
+the hub's build, so it updates, and without the caps for speech-to-text inputs, the pool and live audio. If its incident
+adapter runs, its reports are dropped and Health raises a critical alert. Kept in `hub.sqlite` meta `station_listen`
+(`{id: {at, by}}`, none by default); a revoke or a delete ends it, and so does becoming the primary.
+
 `Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
 coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never
 "working" or "idle".

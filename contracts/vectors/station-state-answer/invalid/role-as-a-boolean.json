@@ -1,0 +1,26 @@
+{
+  "ok": true,
+  "build": "3f9c2ab71d04e5a6b7c8d9e0f1a2b3c4d5e6f708",
+  "caps": [
+    "p25_systems",
+    "traffic_pending"
+  ],
+  "pool": {
+    "on": false,
+    "worker": false,
+    "ready": 0,
+    "max_s": 0.0,
+    "gpu_idle": false,
+    "gpu_idle_n": 0,
+    "gpu_ready": 0,
+    "gpu_bg": false
+  },
+  "services": {},
+  "station": "st-south",
+  "role": true,
+  "live_want": {
+    "rev": 7,
+    "lease_s": 8.0,
+    "channels": []
+  }
+}
