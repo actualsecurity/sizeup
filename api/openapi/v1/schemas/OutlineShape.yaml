@@ -1,19 +1,35 @@
 type: object
 required: [id, p]
 properties:
-  id: {type: string, description: "A building: the hub's ref for it (buildings/<id>). Anything else: made from its geometry, so a changed shape has a new one."}
+  id:
+    type: string
+    description: >
+      A building: the hub's ref for it (buildings/<id>, with ~ and a mark of its shape where two buildings share a ref), the same name a size-up's `outline_ids` gives. Anything else: made
+      from its geometry, so a changed shape has a new one.
   p:
+    $ref: ./OutlinePath.yaml
+  more:
     type: array
     description: >
-      A building, driveway or parking lot: its rings (the outer one first, then holes), each a flat list
-      [x0, y0, dx1, dy1, ...] with the closing point left out. A wall: one such flat list, a line.
-      lon = origin[0] + x / scale, lat = origin[1] + y / scale.
+      The further parts of a shape made of several, each like `p` (a building of several pieces, or two county features
+      under one ref). Left out for a shape of one part. Draw and highlight them all under the one id.
+    minItems: 1
     items:
-      oneOf:
-        - {type: integer}
-        - {type: array, items: {type: integer}, minItems: 6}
+      $ref: ./OutlinePath.yaml
   n:
     type: array
-    description: A building's house numbers, ordered; only on buildings that have any.
-    items: {type: string}
+    description: >
+      A building's house numbers, by street, then number; only on buildings that have any. Each is [label, x, y] when the
+      number's address point is this building's (x, y in the tile's steps from `origin`, not from the point before; it may
+      lie just outside the outline or the tile), else [label]: the app places those itself.
     maxItems: 24
+    items:
+      oneOf:
+        - type: array
+          prefixItems: [{type: string}]
+          minItems: 1
+          maxItems: 1
+        - type: array
+          prefixItems: [{type: string}, {type: integer}, {type: integer}]
+          minItems: 3
+          maxItems: 3

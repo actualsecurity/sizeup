@@ -172,7 +172,7 @@ def all_gets(cad, tmp_path, monkeypatch):
              "/api/v1/places": "q=example+school",
              "/api/v1/changes": "", "/api/v1/stream": "", "/api/v1/rigs": "",
              "/api/v1/site": "lat=41.0&lon=-73.66",
-             "/api/v1/layers": "", "/api/v1/map/outlines": ""}
+             "/api/v1/layers": "", "/api/v1/map/outlines": "", "/api/v1/map/outlines/all": ""}
     # a recording to read (#564): a row on a channel with Record on, and its audio
     link_radio(cad, cad.ids[0], "FG1-clip", "", "On scene")
     cad.channel_record, cad.has_clip = lambda label: True, lambda cid: cid == "FG1-clip"

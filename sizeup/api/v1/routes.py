@@ -127,6 +127,7 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/layers/{key}", layers.get_layer, "device", "reads", "read"),
     # the map's outlines by tile (#1709): the "map_outlines" flag
     Route("GET", "/api/v1/map/outlines", outlines.get_index, "device", "map_outlines", "read"),
+    Route("GET", "/api/v1/map/outlines/all", outlines.get_all, "device", "map_outlines", "read"),
     Route("GET", "/api/v1/map/outlines/{z}/{x}/{y}", outlines.get_tile, "device", "map_outlines", "read"),
     Route("GET", "/api/v1/me", me, "device", "auth", "read"),
     # radio recordings (#564): the "media" flag, off until proven

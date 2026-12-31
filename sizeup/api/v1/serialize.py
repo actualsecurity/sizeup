@@ -393,7 +393,8 @@ def _around(parts: dict, lists=None) -> dict:
 def size_up(inc: dict, parts: dict, failed: list[str], lists=None) -> dict:
     """What is around a call (no rev yet)."""
     documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
-    return {"incident_id": sid(inc["id"]), **_around(parts, lists), **documents, "failed": failed}
+    outlines = {"outline_ids": parts["outline_ids"]} if "outline_ids" in parts else {}
+    return {"incident_id": sid(inc["id"]), **_around(parts, lists), **documents, **outlines, "failed": failed}
 
 
 def place(p: dict, pid: str) -> dict:
