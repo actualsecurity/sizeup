@@ -1060,7 +1060,8 @@ class Follow:
         out = {}
         if located or (said == "on" and has >= NEW_WORDING):
             out["rig_sharing"] = said
-        # (an older no stands: it isn't asked again)
+        if said == "off":
+            has = NEW_WORDING                   # (a no, to whichever wording, is not asked again)
         if not located or said == "unasked" or (said == "on" and has < NEW_WORDING):
             out["sharing_wording"] = {"asks": NEW_WORDING, "has": has}
         return out

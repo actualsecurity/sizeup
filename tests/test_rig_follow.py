@@ -1575,6 +1575,29 @@ def test_somebody_never_asked_before_is_asked_only_by_the_new_app(tmp_path):
     assert (old_app(hub), new_app(hub)) == ("on", (2, 2))
     hub.f.consent(hub.cy, PC, False, 2)
     assert (old_app(hub), new_app(hub)) == (None, (2, 2))               # said no to it: not asked again
+    hub.f.consent(hub.cy, PC, True)
+    hub.f.consent(hub.cy, PC, False)                                    # ... nor after a no to the old words
+    assert (old_app(hub), new_app(hub)) == (None, (2, 2))
+
+
+def test_an_old_yes_that_stays_goes_on_covering_what_it_said(tmp_path):
+    """The app lets them keep sharing as it was and sends nothing: the way to the firehouse and the rig's place."""
+    hub = All(tmp_path)
+    inc = empty(hub)
+    hub.f.consent(hub.cy, PC, True)
+    hub.answer(inc, to="station", unit="E60", who=hub.cy, phone=PC)
+    assert hub.near_call(north=2000.0)["share"] is True
+    assert [x["lat"] is not None for x in hub.f.people()] == [True]
+    hub.clock.t += 120
+    for _ in range(2):
+        hub.near_call(north=20.0)
+        hub.clock.t += 30
+    hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": inc["id"]})
+    hub.near_call(north=400.0)
+    hub.clock.t += 20
+    hub.near_call(north=700.0)
+    assert hub.f.my_rig(hub.cy, PC)["phase"] == "in_rig" and "E60" in hub.cad.positions()
+    assert (old_app(hub), new_app(hub)) == ("on", (2, 1))
 
 
 def test_crews_with_the_rig_is_never_noted_as_having_put_it_on(tmp_path):

@@ -1979,7 +1979,9 @@ with anything saying it may be in the rig is never counted.
 - **Asking, and older apps.** The snapshot's `sharing_wording: {asks: 2, has: 0|1|2}` is read by an app that knows the
   new wording, which asks when `has` < `asks`. Somebody who is no driver or officer and has no drivers list was never
   asked before: an older app is given no `rig_sharing` for them, so it asks nobody new, and their location is used only
-  after a yes with `version` 2. For everybody else nothing changes until their app asks with the new wording.
+  after a yes with `version` 2. For everybody else nothing changes until their app asks with the new wording. A yes to
+  the old words that stays goes on covering all it said, however long `has` stays 1. After a no, to either wording,
+  nobody is asked again (`has` = `asks`, or the field left out).
 
 **The end of the way there.** Before a rig is reached (nothing yet says they may be in one):
 
