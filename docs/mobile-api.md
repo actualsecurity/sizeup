@@ -2107,6 +2107,21 @@ assumed by the full department rule does not count) while redirected, on scene, 
 - **How the phone learns of it:** each position answer says which call the rig is on (`incident_id`, null for none);
   when that changes the app reads the board once.
 
+**Everyone else who said that rig** (#1689; with `rig_follow`): when a person moves a rig from one call to another on
+the console, or a page's split does, the answers naming it go too, driver and crew, whether or not their phone is in it.
+
+- What goes: "responding" with that rig, and "arrived" at the station (responding, to the scene, once the rig is out).
+  "Arrived" at the scene, "Not in the rig" for it and an answer without a rig stay.
+- It stays their own answer: the same `updated_at` and no new `by_hub`; the first driver is still the driver.
+- An answer they gave on the new call by hand wins, however late it arrives. One tapped on the old call after the
+  move stays there, unless it came within 3 minutes (a screen not yet updated) with the rig on the new call and not on
+  the old one, and they answered the new call with nothing by hand.
+- The old call closing right after the move loses nothing. "Arrived" made "responding" lasts from then, and its
+  `updated_at` is that moment.
+- They are never on neither call or on both, also after a failure or a hub handover. Nothing pushes or sounds for it.
+  The app sees it as any change to the answers.
+- A rig moved by an app answer or by the county's reports takes only the phones in it, as above.
+
 **How long, and the location between calls.** As long as the rig's share goes on, which is no longer than today: on the
 call, then back until the in-quarters status, two fixes at its station, the estimated drive home or 60 minutes after
 clearing (6.1). The phone goes on sending meanwhile, so a call in that time takes them with no gap. When the share

@@ -140,6 +140,10 @@ FULL_TRIGGER = ("CREATE TRIGGER IF NOT EXISTS full_rigs_gone AFTER DELETE ON ass
                 "DELETE FROM hand_rigs WHERE assignment_id = old.id; END")
 
 
+# A rig moved from one call to another whose answers are to follow it (note_move, sizeup/follow.py)
+MOVES_SCHEMA = ("CREATE TABLE IF NOT EXISTS rig_moves (unit INTEGER NOT NULL, was INTEGER NOT NULL, into_id INTEGER NOT "
+                "NULL, at REAL NOT NULL, PRIMARY KEY (unit, was))")
+
 # A unit the app put on a call by a chief's own answer (sizeup/chiefcars.py, docs/mobile-api.md section 10.3). It is
 # "app-only" while nothing else has said it is on the call: confirmed_at is set, once, by exactly what makes an assumed
 # rig firm (Store._firm) and by the person's own word that they are in it. The row stays after the unit is released.
@@ -664,6 +668,7 @@ class Store:
         self.commit_listeners: list = []
         self.migrated: list[str] = []      # what a migration did, for the log
         self.on_assigned = None            # fn(incident id, [unit names]): units just put on it (assign); never raises here
+        self.keeps_moves = False           # `rig_follow`: moved rigs are written down for their answers (note_move)
         self.on_unassigned = None          # fn(incident id): a unit just taken off it (cleared, moved); never raises here
         self.quarters_status = lambda: ""  # fn() -> the "in quarters" status (Settings > Dispatch): a released placeholder's
         self.back_s = lambda: 3600.0      # fn() -> seconds after a release a rig is at quarters by itself (0: off)
@@ -721,6 +726,7 @@ class Store:
         self.db.execute(RETAG_SCHEMA)                     # a source's rows still to re-tag (settings radio_services)
         self.db.execute(FULL_SCHEMA)                      # full department rigs not yet heard from (fulldept.py)
         self.db.execute(HAND_SCHEMA)
+        self.db.execute(MOVES_SCHEMA)
         self.db.execute(FULL_TRIGGER)
         self.db.execute(APP_SCHEMA)                       # units only the app has put on (chiefcars.py)
         self.db.execute(APP_TRIGGER)
@@ -2762,6 +2768,8 @@ class Store:
                     if app is not None:
                         app.setdefault("cleared", []).append(a["id"])
                     db.execute("UPDATE assignments SET cleared_at = ? WHERE id = ?", (now, a["id"]))
+                    if by == PERSON and not self.lists.placeholder(u["name"]):
+                        self.note_move(db, uid, a["incident_id"], iid, now)
                     if was is None:
                         self._event(db, a["incident_id"], "status", f"{u['name']} reassigned to another event", operator, uid, now)
                     else:
@@ -2834,6 +2842,17 @@ class Store:
             except Exception:  # noqa: BLE001 - the assignment stands whatever a listener does
                 pass
         return moved
+
+    def note_move(self, db, uid: int, was: int, to: int, at: float) -> None:
+        """A rig moved from one call to another, by a person or a page's split: the answers naming it are to follow
+        (follow.py, #1689), in the move's own write. An earlier move of it leads on to where it is now. None without
+        `rig_follow`, or off a call that was over already."""
+        if not self.keeps_moves or db.execute("SELECT COUNT(*) FROM incidents WHERE id IN (?, ?) AND status NOT IN "
+                                              "('closed', 'dismissed')", (was, to)).fetchone()[0] < 2:
+            return
+        db.execute("DELETE FROM rig_moves WHERE unit = ? AND was IN (?, ?)", (uid, was, to))
+        db.execute("UPDATE rig_moves SET into_id = ? WHERE unit = ? AND into_id = ?", (to, uid, was))
+        db.execute("INSERT INTO rig_moves (unit, was, into_id, at) VALUES (?, ?, ?, ?)", (uid, was, to, at))
 
     def _app_refused(self, db, iid: int, uid: int, a, app: dict) -> str | None:
         """Why the app may not put this unit on the call (assign(app=...)), in the write's own transaction; a: the

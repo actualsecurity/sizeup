@@ -35,7 +35,10 @@ from sizeup import area_circles
 from sizeup.cad import eta, mapview, rigradio
 from sizeup.cad import rigs as rig
 from sizeup.cad.store import CadError, app_only, assumed
+from sizeup.fence import FencedWrite
 
+
+MOVES_KEPT_S = 2 * 3600.0          # a moved rig's answers are looked after as long as "responding" lasts (#1689)
 
 class Stand(NamedTuple):
     """One sharing phone, as things are now."""
@@ -103,10 +106,19 @@ def _into_rig(mark: dict, why: str, now: float) -> None:
 class Follow:
     Refused = rig.FixRefused
 
+    @property
+    def following(self) -> bool:
+        return self._following
+
+    @following.setter
+    def following(self, on: bool) -> None:
+        self._following = self.cad.store.keeps_moves = on      # (off: no move is written down to follow, #1689)
+
     def __init__(self, responders, cad):
         self.responders, self.cad, self.rigs = responders, cad, cad.rigs
         self.cars = None                               # chiefcars.ChiefCars, with `chief_cars`
         self._lock = threading.RLock()                 # the writes: a fix, a tap, a yes or no, one at a time
+        self._moved_seen: tuple | None = None          # what _moved_answers last looked at, all of it done
         self._mem = threading.Lock()                   # the places: never held over a database read
         self._here: dict[tuple[str, str], tuple[dict, float]] = {}      # (person, device) -> (fix, when it arrived)
         self._jump: dict[tuple, dict] = {}
@@ -1495,6 +1507,7 @@ class Follow:
         if not self.following or not self.responders.mdb.may_write():
             return
         with self._lock:
+            self._moved_answers()                 # first: an answer of their own goes as their own (#1689)
             self._paired(only)
             for person, device, doc in self.responders._rows("SELECT person, device, doc FROM responder_follow"):
                 mark = _doc(doc)
@@ -1505,6 +1518,100 @@ class Follow:
                     self._along((person, device), st)
             if only is None and self.cad.may_write():       # (what was followed is noted in the CAD)
                 self._along_tied()
+
+    def moved_now(self) -> None:
+        """A person just moved a rig: the answers follow at once. Another look under way does it instead; never waited
+        for, as the caller may hold what it wants."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self.follow_rigs()
+            finally:
+                self._lock.release()
+
+    def _moved_answers(self) -> None:
+        """Rigs a person, or a page's split, moved to another call (rig_moves): the answers naming them go too, whether
+        or not a phone is in the rig (#1689). Looked at again while an answer tapped before the move may still arrive;
+        the move is written with the rig's, so a failure, or a task that takes over, finds it still owed."""
+        if not self.cad.may_write():
+            return
+        now = self.cad.clock()
+        # (nothing to do until a call or an answer changes; a minute on, for the moves that are now too old)
+        key = (self.cad.store.rev, self.responders.version(), int(now // 60))
+        if key == self._moved_seen:
+            return
+        failed = False
+        for m in self.cad.store.q("SELECT * FROM rig_moves ORDER BY at, unit"):
+            unit, was, to = m["unit"], m["was"], m["into_id"]
+            try:                        # (the call left may be over by now: it was open when the rig moved)
+                if now - m["at"] > MOVES_KEPT_S or not self._open(to):
+                    with self.cad.store.tx() as db:
+                        db.execute("DELETE FROM rig_moves WHERE unit = ? AND was = ? AND at = ?", (unit, was, m["at"]))
+                    continue
+                # (only while the rig is on the new call, or has been since the move)
+                people = self.responders.answering(was) if self._on(unit, to, since=m["at"]) else []
+            except FencedWrite:
+                raise
+            except Exception as e:  # noqa: BLE001 - owed: the next look tries again, and the other moves go on
+                failed = True
+                self._warn(e)
+                continue
+            for person in people:
+                try:
+                    self._carry(person, unit, was, to, m["at"])
+                except FencedWrite:
+                    raise
+                except Exception as e:  # noqa: BLE001 - owed, and nobody else's is held up
+                    failed = True
+                    self._warn(e)
+        self._moved_seen = None if failed else key
+
+    def _on(self, unit: int, call: int, since: float | None = None) -> bool:
+        """Is the rig on this call, on any of its cards; since: or has it been at any time after then."""
+        cards = self._family(call)
+        return self.cad.store.one(
+            f"SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id IN ({','.join('?' * len(cards))}) AND "
+            "(cleared_at IS NULL OR cleared_at > ?)", (unit, *cards, math.inf if since is None else since)) is not None
+
+    def _open(self, card: int) -> bool:
+        """Is the call this card is part of still open."""
+        return self.cad.store.one("SELECT 1 AS x FROM incidents WHERE id = ? AND status NOT IN ('closed', 'dismissed')",
+                                  (self.responders.calls.family(card)[0],)) is not None
+
+    def _carry(self, person: str, unit: int, was: int, to: int, at: float) -> None:
+        """One person's answer with a moved rig, and what their phones have shared for it: the new call's."""
+        out = self.cad.store.one("SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id = ? AND (enroute_at "
+                                 "IS NOT NULL OR onscene_at IS NOT NULL)", (unit, to)) is not None
+        ours = self._family(was)
+        marks = [(device, mark) for device, doc in
+                 self.responders._rows("SELECT device, doc FROM responder_follow WHERE person = ?", (person,))
+                 if (mark := _doc(doc)) and mark["unit"] == unit and mark["call"] in ours]
+        ridden = any(m.get("in_rig") for _, m in marks) or self._is_the_rig(person, unit)
+        # (one in a rig that got there: "arrived" at that call and on the way to the next, as _along has it)
+        if ridden and self.cad.store.one(
+                "SELECT 1 AS x FROM assignments WHERE unit_id = ? AND incident_id = ? AND onscene_at IS NOT NULL",
+                (unit, was)) is not None:
+            return
+        stale = self._on(unit, to) and not self._on(unit, was)      # a tap after the move may be a screen not yet updated
+        if not self.responders.hub_move(person, was, to, str(unit), at, out, ridden, stale):
+            return
+        for device, mark in marks:
+            new = {**mark, "pick": to, "call": to}
+            if "ended" not in mark:
+                new = {k: v for k, v in new.items() if k not in ("ok", "disputed", "asked", "row")}
+                new["moved_at"] = at
+                if mark.get("in_rig"):
+                    new["followed"] = True
+            self._save((person, device), new)
+            self._stay.pop((person, device), None)
+
+    def _is_the_rig(self, person: str, unit: int) -> bool:
+        """Is this person's tied phone counting as that rig."""
+        for name, (email, phone, out) in self.rigs._tied().items():
+            row = self.rigs._row(email) if phone and not out else None
+            u = self._unit(str(unit))
+            if row and str(row["id"]) == person and u and u["name"] == name:
+                return (self.rigs._mark(name, row["id"], phone) or {}).get("counts") is True
+        return False
 
     def _along(self, key, st: Stand) -> None:
         person, unit, mark = key[0], st.unit, st.mark
@@ -1533,6 +1640,8 @@ class Follow:
         # their tap moves the rig first, in one step; if the new call doesn't take it, nothing here changes
         if tapped and self.put_on is not None and self.put_on(person, unit["id"], to[0]):
             return
+        if there is None and not tapped:   # (moved since the look at rig_moves: their place in the rig's order goes too)
+            self.responders.hub_move(person, old, to[0], str(unit["id"]), to[1], False, ridden=True)
         self.responders.hub_leave(person, old, str(unit["id"]), arrived=there is not None)
         self.responders.hub_answer(person, to[0], {"id": str(unit["id"]), "name": unit["name"]})
         new = {k: v for k, v in mark.items() if k not in ("ok", "disputed", "asked", "row")}
