@@ -211,7 +211,7 @@ class Manning:
 
     def not_in(self, person, unit: str) -> None:
         """Said by Follow.say(False) and Rigs.not_in_rig: they don't count for this unit until their next answer or duty
-        change. Never fails what they were doing, a standby's fence included."""
+        change, or, said while it was on a call, until it is off that call. Never fails what they were doing, a standby's fence included."""
         r = self.responders
         try:
             now = r.clock()
@@ -234,7 +234,8 @@ class Manning:
             self.log(f"manning: in the rig: {type(e).__name__}")
 
     def _not_in(self) -> dict[str, set]:
-        """person -> units. One lifted by a later answer or duty change is taken out for good."""
+        """person -> units. One lifted (by a later answer or duty change, or by the unit coming off the call it was said
+        on) is taken out for good."""
         r = self.responders
         rows = r._rows("SELECT person, unit, at FROM responder_not_in")
         if not rows:
@@ -247,9 +248,14 @@ class Manning:
         auto = r._cache[0]["auto"] if r._cache else {}
         out: dict = {}
         lifted = []
+        # (the CAD's own rows, however old: nothing has to have been seen happen)
+        runs = self.store.runs_of(sorted({u for _p, u, _at in rows}), min(at for _p, _u, at in rows))
         for person, unit, at in rows:
             own = auto.get(person) or {}
-            if last.get(person, 0.0) > at or own.get("changed", 0.0) > at and own["changed"] != own.get("quiet"):
+            on = [x["cleared_at"] for x in runs
+                  if x["unit"] == unit and x["assigned_at"] <= at and (x["cleared_at"] is None or x["cleared_at"] > at)]
+            if on and None not in on \
+                    or last.get(person, 0.0) > at or own.get("changed", 0.0) > at and own["changed"] != own.get("quiet"):
                 lifted.append((person, unit))
             else:
                 out.setdefault(person, set()).add(unit)
