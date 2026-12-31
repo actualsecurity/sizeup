@@ -308,15 +308,6 @@ def test_an_edit_without_kinds_leaves_them_and_an_empty_list_clears_them(on):
     assert ecc()["kinds"] == []
 
 
-def test_a_kind_only_an_unticked_qualification_names_is_open(on):
-    set_kinds(on, "ecc", "engine")
-    set_kinds(on, "lcc", "utility")
-    on.cad.settings.post("profiles", {"action": "edit", "list": "quals", "id": "lcc", "driver": False, "operator": "Casey"})
-    quals = on.cad.settings.profile_lists()["quals"]
-    got = driverlists.by_quals(quals, {"ecc"}, on.hub.r.rigs.ours())
-    assert {"E91", "U93"} <= got and "L92" in got                             # (nothing that drives names these)
-
-
 def test_a_pick_sent_again_keeps_the_rig_their_list_no_longer_has(on):
     iid = on.hub.call()
     assert pick(on, iid, "L92")["rig"]["name"] == "L92"
@@ -382,21 +373,102 @@ def test_off_their_list_it_is_not_taken_and_their_companys_come_first(on):
     assert got.get("my_unit") is None
 
 
-@pytest.mark.parametrize("qual,manned", [("lcc", True), ("ecc", False)])
-def test_without_a_list_only_the_kinds_they_are_qualified_for_are_manned(tmp_path, qual, manned):
-    hub = ManningHub(tmp_path)
-    hub.cad.profiles = True
-    set_kinds(hub, "ecc", "engine")
-    set_kinds(hub, "lcc", "ladder", "tower")
-    ava = hub.member("Ava Sample")
-    hub.cad.settings.post("profiles", {"action": "add", "list": "companies", "name": "Example Co.",
-                                       "firehouse": hub.house, "operator": "x"})
-    company = hub.cad.settings.profile_lists()["companies"][-1]["id"]
-    hub.cad.settings.post("profiles", {"action": "add_rig", "list": "companies", "id": company, "rig": "L31",
-                                       "operator": "x"})
-    with hub.cad.store.tx() as db:
-        db.execute("UPDATE operators SET company = ?, quals = ? WHERE id = ?", (company, qual, int(ava.id)))
-        hub.cad.store.rev += 1
-    hub.duty(ava)
-    hub.turn()
-    assert (hub.units(ava)["L31"].get("manning", {}).get("state") == "manned") is manned
+# -- crew: not the rig's driver as far as is known (#1678) --------------------------------------------------------------
+
+
+def crew(api, iid):
+    return {x["person"]["name"]: x.get("crew", False) for x in listed(api, iid)["items"]}
+
+
+def test_crew_is_whoever_does_not_drive_it_and_the_second_driver(on):
+    iid = on.hub.call()
+    give(on, "val", "E91", "L92")
+    give(on, "jordan", "E91")
+    assert "crew" not in pick(on, iid, "E91")
+    on.hub.clock.t += 30
+    assert pick(on, iid, "E91", who=JORDAN)["crew"] is True             # a second driver
+    assert crew(on, iid) == {"Val": False, "Jordan": True}
+    on.hub.clock.t += 30
+    pick(on, iid, "E91", seq=2)                            # sent again (a new ETA): still the first
+    assert crew(on, iid) == {"Val": False, "Jordan": True}
+    assert "crew" not in pick(on, iid, "L92", seq=3)       # another rig: the next driver is no longer crew
+    assert crew(on, iid) == {"Val": False, "Jordan": False}
+    on.hub.clock.t += 30
+    assert pick(on, iid, "E91", seq=4)["crew"] is True     # and the other way round now
+    assert crew(on, iid) == {"Val": True, "Jordan": False}
+    status, got, _ = on.call("PUT", f"/api/v1/me/incidents/{iid}/response", JORDAN,
+                             answer(5, status="not_coming", to=None))
+    assert status == 200 and crew(on, iid) == {"Val": False, "Jordan": False}
+
+
+def test_somebody_without_the_rig_on_their_list_is_crew_also_when_first(on):
+    iid = on.hub.call()
+    profile(on, "jordan", rank="lieutenant")               # offered every rig, drives none
+    give(on, "val", "E91")
+    assert pick(on, iid, "E91", who=JORDAN)["crew"] is True
+    on.hub.clock.t += 30
+    assert "crew" not in pick(on, iid, "E91")              # its driver, though second
+    assert crew(on, iid) == {"Val": False, "Jordan": True}
+
+
+def test_without_driver_lists_the_second_is_crew(on):
+    on.cad.driver_lists = False
+    profile(on, "jordan", rank="lieutenant")
+    iid = on.hub.call()
+    assert "crew" not in pick(on, iid, "E91")
+    on.hub.clock.t += 30
+    assert pick(on, iid, "E91", who=JORDAN)["crew"] is True
+
+
+def test_one_who_said_not_in_the_rig_is_crew_and_the_next_driver_is_the_driver(on):
+    iid = on.hub.call()
+    give(on, "val", "E91")
+    give(on, "jordan", "E91")
+    pick(on, iid, "E91")
+    on.hub.clock.t += 30
+    pick(on, iid, "E91", who=JORDAN)
+    unit = str(next(u["id"] for u in on.cad.store.units() if u["name"] == "E91"))
+    with on.hub.r._tx() as db:
+        db.execute("INSERT INTO responder_follow_no (person, unit, incident) VALUES (?, ?, ?)",
+                   (on.hub.id["val"], unit, int(iid)))
+    assert crew(on, iid) == {"Val": True, "Jordan": False}
+
+
+def test_a_chief_is_the_driver_of_their_own_car(on):
+    with on.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rig_unit = 'X2999' WHERE id = ?", (on.hub.id["val"],))
+    got = CadRigs(on.cad).drivers([str(on.hub.id["val"]), str(on.hub.id["jordan"])])
+    assert got == {str(on.hub.id["val"]): {"X2999"}, str(on.hub.id["jordan"]): set()}
+
+
+def test_crew_reaches_the_website(on):
+    from sizeup.cad.api import CadApi
+    iid = on.hub.call()
+    pick(on, iid, "L92")                                          # on no list of theirs: crew
+
+    class Who:
+        email, name = "val@example.org", ""
+    status, body, *_ = CadApi(on.cad).get("/api/cad/responders", "", Who())
+    assert status == 200 and json.loads(body)["calls"][str(iid)]["items"][0]["crew"] is True
+
+
+def test_a_driver_the_hub_wrote_an_answer_for_keeps_their_turn(on):
+    iid = on.hub.call()
+    give(on, "val", "L92")
+    give(on, "jordan", "L92")
+    rig = on.unit("L92")
+    val = str(on.hub.id["val"])
+    on.hub.r.hub_answer(val, iid, {"id": rig, "name": "L92"})                 # taken along in it
+    on.hub.clock.t += 10
+    pick(on, iid, "L92", who=JORDAN)
+    on.hub.clock.t += 10
+    on.hub.r.hub_leave(val, iid, rig, arrived=True)                           # ... and there
+    assert crew(on, iid) == {"Val": False, "Jordan": True}
+
+
+def test_taking_back_an_automatic_answer_says_crew(on):
+    iid = on.hub.call()
+    pick(on, iid, "L92")                                          # on no list of theirs: crew
+    got = on.hub.r.set_response(str(on.hub.id["val"]), "any-phone", iid, {"status": "withdrawn", "seq": 2, "age_s": 0},
+                                True)
+    assert got["current"]["crew"] is True
