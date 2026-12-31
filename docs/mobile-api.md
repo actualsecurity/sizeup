@@ -1966,10 +1966,10 @@ with anything saying it may be in the rig is never counted.
   firehouse" are the answers as they are), and `left_behind` on their row among the people. Their place stands for no
   rig, never enters `Cad.positions`, moves no status, recommendation or time, and no track is made.
 - It ends with: not coming, the call closed, "arrived", within 150 m of the call, a firehouse reached after leaving one
-  (standing at the first shows no place anyway), much further (800 m) from the call and from every firehouse than they
-  have been, "Not in the rig", sharing taken back, any newer answer or pick (a bare "To scene" on this call
-  excepted: that is what they are shown doing), or 60 minutes after their "to the station". "I'm in the rig" takes it
-  back: they stand as before.
+  (standing at the first shows no place anyway), stopped within 100 m for 5 minutes away from both, "Not in the rig",
+  sharing taken back, any newer answer or pick (a bare "To scene" on this call excepted: that is what they are shown
+  doing), or 60 minutes after their "to the station" (below, "The end of the way there"). "I'm in the rig" is taken as
+  said at any other time: they are in it.
 - **The wording of the yes.** `PUT /api/v1/me/rig/sharing` takes optional `version`: left out 1, the wording from
   before, which every stored yes is; 2 says they may be shown after their rig has left, and that routes and the crew
   list may be kept (#1643, #1669). Only a yes with 2 is shown away from the firehouse. An older hub answers 400 to
@@ -1979,6 +1979,19 @@ with anything saying it may be in the rig is never counted.
   new wording, which asks when `has` < `asks`. Somebody who is no driver or officer and has no drivers list was never
   asked before: an older app is given no `rig_sharing` for them, so it asks nobody new, and their location is used only
   after a yes with `version` 2. For everybody else nothing changes until their app asks with the new wording.
+
+**The end of the way there.** This goes for somebody left behind and for the ordinary share before a rig is reached
+(nothing yet says they may be in one). It is over:
+
+- at the scene (within 150 m of the call);
+- for somebody left behind, on reaching a firehouse after leaving one;
+- once the phone has stayed within 100 m for 5 minutes, away from the call and from every firehouse (a shorter stop
+  ends nothing).
+
+Somebody waiting at a firehouse isn't touched by it: they show no place there. With no newer fix for 5 minutes no
+place is shown either; it comes back if they move on and the share isn't over. An ended share stands for that answer,
+also for somebody never seen at the firehouse: only a new answer of their own, or "I'm in the rig", starts anything
+again. To the person: "until you reach the scene or a firehouse, or stop somewhere for a few minutes."
 
 #### A tied person on their way, in their own car
 

@@ -1585,3 +1585,122 @@ def test_crews_with_the_rig_is_never_noted_as_having_put_it_on(tmp_path):
     hub.there(inc=inc)
     mark = hub.f._mark((hub.cy, PC))
     assert mark["in_rig"] and not mark.get("put") and hub.on(inc, "E60") is None
+
+
+# -- the ends of the way there (#1503) --------------------------------------------------------------------------------
+
+
+def stands(hub, metres, minutes=0.0, who=None, phone=PC):
+    """A fix `metres` south of the call (away from every firehouse from 300 m on), `minutes` after the last one."""
+    hub.clock.t += (minutes or 2) * 60                                   # (no faster than a car)
+    return hub.f.take(who or hub.cy, phone, {"lat": CALL[0] - metres / 111_000, "lon": CALL[1], "at": hub.clock.t})
+
+
+def shown_places(hub):
+    return [(x["lat"] is not None, bool(x.get("left_behind"))) for x in hub.f.people()]
+
+
+def on_the_way(hub, inc, behind_first):
+    """Cy, never seen at the firehouse, on the way; with behind_first the rig has left without them."""
+    hub.f.consent(hub.cy, PC, True, 2)
+    hub.answer(inc, to="station", unit="E60", who=hub.cy, phone=PC)
+    stands(hub, 3000)
+    if behind_first:
+        hub.cad.unit_status(uid(hub.cad, "E60"), {"status": "RS", "incident_id": inc["id"]})
+        hub.f._rigs_at = (hub.clock.t, {"E60": {"lat": CALL[0], "lon": CALL[1]}})    # the rig, by its own location
+        stands(hub, 2900)
+        hub.clock.t += rig.FOLLOW_ASK_S
+        hub.f._rigs_at = (hub.clock.t + 3600, hub.f._rigs_at[1])
+        stands(hub, 2800)
+        assert is_behind(hub)
+    assert shown_places(hub) == [(True, behind_first)]
+
+
+@pytest.mark.parametrize("behind_first", [False, True])
+@pytest.mark.parametrize("end", ["at the scene", "home near the scene"])
+def test_an_ended_way_there_stands_for_that_answer_with_no_mark(tmp_path, behind_first, end):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    on_the_way(hub, inc, behind_first)
+    assert hub.f._mark((hub.cy, PC)) is None
+    if end == "at the scene":
+        assert stands(hub, 100)["share"] is False
+    else:
+        stands(hub, 300)
+        assert stands(hub, 300, minutes=3)["share"] is True               # a stop in traffic ends nothing
+        assert stands(hub, 320, minutes=3)["share"] is False
+    for metres in (300, 2000, 100):                                        # nothing starts it again
+        assert stands(hub, metres)["share"] is False and hub.f.people() == [] and hub.f.my_rig(hub.cy, PC) is None
+    hub.clock.t += 30
+    hub.answer(inc, to="station", unit="E60", who=hub.cy, phone=PC)        # a new answer of their own does
+    assert stands(hub, 3000)["share"] is True
+
+
+@pytest.mark.parametrize("behind_first", [False, True])
+def test_im_in_the_rig_starts_an_ended_way_there_again(tmp_path, behind_first):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    on_the_way(hub, inc, behind_first)
+    assert stands(hub, 100)["share"] is False
+    hub.f.say(hub.cy, PC, True)
+    assert hub.f.my_rig(hub.cy, PC)["unit_id"] == str(uid(hub.cad, "E60"))
+
+
+@pytest.mark.parametrize("end", ["the sharing taken back and given again", "the hour"])
+def test_every_end_of_being_left_behind_stands(tmp_path, end):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    on_the_way(hub, inc, True)
+    if end == "the hour":
+        hub.clock.t += 3700
+    else:
+        hub.f.consent(hub.cy, PC, False, 2)
+        hub.clock.t += 10
+        hub.f.consent(hub.cy, PC, True, 2)
+    assert stands(hub, 2000)["share"] is False and hub.f.people() == []
+
+
+def test_a_firehouse_after_leaving_one_stands_too(tmp_path):
+    hub = All(tmp_path)
+    assert behind(hub, empty(hub))["left_behind"] is True
+    hub.near_call(north=600.0)
+    hub.clock.t += 60
+    hub.near_call(north=0.0)
+    assert not is_behind(hub) and hub.f.my_rig(hub.cy, PC) is None
+    hub.near_call(north=600.0)
+    assert hub.f.people() == [] and hub.f.my_rig(hub.cy, PC) is None
+
+
+def test_nothing_newer_for_five_minutes_shows_no_place(tmp_path):
+    hub = All(tmp_path)
+    on_the_way(hub, empty(hub), False)
+    hub.clock.t += 301
+    assert [x for x in hub.f.people() if x["lat"] is not None] == []
+
+
+def test_im_in_the_rig_while_left_behind_is_said_as_at_any_other_time(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    on_the_way(hub, inc, True)
+    told = []
+    hub.cad.manning = SimpleNamespace(in_rig=lambda p, u: told.append((p, u)), not_in=lambda p, u: None)
+    hub.f.say(hub.cy, PC, True)
+    mark = hub.f._mark((hub.cy, PC))
+    assert mark["in_rig"] and mark["why"] == "their_word" and mark["fed"] and told == [(hub.cy, "E60")]
+    assert hub.f.my_rig(hub.cy, PC)["phase"] == "in_rig" and not is_behind(hub)
+
+
+@pytest.mark.parametrize("how", ["off the boards", "out of service"])
+def test_a_shown_unit_that_cant_be_taken_falls_back_to_one_they_drive(tmp_path, how):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    station = hub.f._unit(str(uid(hub.cad, "E60")))["station"]
+    site = next(s for s in hub.r._sites() if s["name"] == station)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET primary_unit = ?, rigs = 'E60' WHERE email = ?",
+                   ("ZZ99" if how == "off the boards" else "L31", CY))
+        hub.cad.store.rev += 1
+    if how == "out of service":
+        hub.cad.unit_status(uid(hub.cad, "L31"), {"status": "OS", "note": "x", "operator": "x"})
+    hub.answer(inc, to="station", who=hub.cy, phone=PC, place=site["id"])
+    assert hub.f.picks()[hub.cy]["rig"] == str(uid(hub.cad, "E60"))
