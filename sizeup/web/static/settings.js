@@ -3255,7 +3255,7 @@ function sPersonActivityRender() {
 function sChecksCard(o) {
   if (!canDo("app") || !o.email || S.noChecks) return null;
   if (S.checks && S.checks.id !== o.id) S.checks = null;
-  const card = el("details", "card s-card s-fold s-recent"), sum = el("summary"), body = el("div", "s-recent-body");
+  const card = el("details", "card s-card s-fold s-recent"), sum = el("summary"), body = el("div");
   card.id = "s-recent";
   sum.title = "What their phone's automatic duty checks found, kept 7 days";
   sum.append(el("h2", "", "Recent checks"));
@@ -3273,7 +3273,7 @@ function sChecksCard(o) {
 async function sLoadChecks(id) {
   const got = S.checks = { id };
   const draw = () => {
-    const body = S.checks === got && document.querySelector("#s-recent .s-recent-body");
+    const body = S.checks === got && document.querySelector("#s-recent > div");
     if (body) sChecksFill(body, got);
   };
   draw();

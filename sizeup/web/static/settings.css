@@ -248,7 +248,8 @@
   .s-person.retired .s-person-row > span:not(.s-p-state) { opacity: 0.62; }
   .s-allusers { align-self: start; display: inline-flex; align-items: center; min-block-size: var(--ctl); }
   .s-phone { column-gap: var(--s-3); }
-  .s-p-alerts { justify-self: start; }
+  .s-p-alerts, .s-p-norig { justify-self: start; }
+  .s-tied { color: var(--warn); }
   .s-seen { margin-block: 0 var(--s-2); }
   .s-person-page { display: flex; flex-direction: column; gap: var(--gutter); }
   .s-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); gap: var(--s-3); align-items: end; }
@@ -258,7 +259,7 @@
   /* a person's recent duty checks (sChecksCard) */
   .s-pause { margin-block: 0 var(--s-2); }
   .s-paused { color: var(--warn); }
-  .s-recent-scroll { max-block-size: 24rem; overflow: auto; }
+  .s-recent-scroll { max-block-size: calc(var(--ctl) * 10); overflow: auto; }
   .s-recent table { inline-size: 100%; border-collapse: collapse; }
   .s-recent :is(th, td) { text-align: start; vertical-align: top; padding: var(--s-1) var(--s-2) var(--s-1) 0;
     border-block-end: var(--bw) solid var(--line); }
