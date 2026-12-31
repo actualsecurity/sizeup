@@ -12,9 +12,10 @@ const PeopleRules = (() => {
   }
 
   // A driving qualification (quals: the settings' list, `driver` true) and none of the rigs that can be given (units)
-  // ticked on their drivers list: they drive no rig (#1678).
-  function drivesNone(quals, held, listed, units) {
-    return quals.some((q) => q.driver && (held || []).includes(q.id)) && !(listed || []).some((u) => units.includes(u));
+  // ticked on their drivers list: they drive no rig (#1678). Not who is tied to a chief's own car (tie, one of cars):
+  // they drive that.
+  function drivesNone(quals, held, listed, units, tie, cars) {
+    return !(cars || []).includes(tie) && quals.some((q) => q.driver && (held || []).includes(q.id)) && !(listed || []).some((u) => units.includes(u));
   }
 
   // What a phone's duty check found (#1680, GET /api/cad/area/checks) in the phone's own setting names. A value this

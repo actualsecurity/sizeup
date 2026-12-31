@@ -2718,7 +2718,8 @@ function sPersonRow(o) {
     { hidden: true, title: "None of their signed-in phones has alerts set up" });
   state.append(quiet);
   const p = S.data.profiles, d = S.data.driver_lists;
-  if (o.active && p && d && sCars() && PeopleRules.drivesNone(p.quals, o.quals, d.lists[o.id], d.units)) {   // (#1678)
+  if (o.active && p && d && sCars() && PeopleRules.drivesNone(p.quals, o.quals, d.lists[o.id], d.units,
+      S.data.rig_location.ties[o.id], sCars())) {   // (#1678)
     const none = el("span", "chip s-state default s-p-norig", "Drives no rig yet");
     none.title = "A driving qualification, and no rig ticked on their drivers list";
     state.append(none);
@@ -2786,8 +2787,10 @@ function sPeopleList(panel) {
       + "platform admin with a sign-in email, anyone signed in can change everything; after that the last one can't be demoted or deactivated."
     : "Roles are recorded here, not enforced. On the hub (Cloudflare Access) they are: platform admin everything, app admin "
       + "the department's Settings, dispatcher runs calls, viewer read-only.";
-  const [rigLabel, rigOn] = sCheck("Rig location", S.data.rig_location.on,
-    "A rig tied to a person's device shows where that device is, only while the rig is on a call or returning. "
+  const [rigLabel, rigOn] = sCheck("Rig location", S.data.rig_location.on, sCars()      // (sizeup/follow.py's rule)
+    ? "A chief's car shows where its chosen phone is, a rig where a phone that left with it is (picked in the app, "
+      + "sharing on): only on a call or returning."
+    : "A rig tied to a person's device shows where that device is, only while the rig is on a call or returning. "
       + "Only the one phone that person chooses in the app counts.");
   rigOn.addEventListener("change", () => sPost("rig_location", { action: "set", key: "on", value: rigOn.checked },
     `Rig location ${rigOn.checked ? "on" : "off"}`));
@@ -3037,11 +3040,9 @@ function sDriverList(o, who, change, keyed) {
   const d = S.data.driver_lists, listed = () => S.data.driver_lists.lists[o.id] || [];
   const mine = listed(), set = el("fieldset", "s-quals s-drives"), alone = !!sCars();     // (#1678: the list alone drives)
   const none = mine.length && !mine.some((u) => d.units.includes(u));
-  const legend = el("legend", "", alone ? `Drives · other rigs as crew${none ? " · none offered" : ""}`
-    : `Rigs this user is on the drivers list for${none ? " · nothing to offer" : ""}`);
+  const legend = el("legend", "", "Rigs this user is on the drivers list for" + (none ? " · nothing to offer" : ""));
   legend.title = alone
-    ? "Only the ticked rigs make them a driver, and the app offers these first. The rest are under \"Other rigs\": on one "
-      + "of those they are crew."
+    ? "Only the ticked rigs make them a driver and are offered first in the app. The rest are under \"Other rigs\", as crew."
     : "Select each one. \"To the station\" in the app offers only these; with none selected, all of them.";
   set.append(legend);
   for (const unit of [...d.units, ...mine.filter((u) => !d.units.includes(u))]) {

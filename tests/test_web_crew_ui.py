@@ -102,10 +102,11 @@ def test_the_drivers_lists_words(on, browser, width):  # noqa: F811
     me = jordan(on)
     pg = open_page(browser, on, f"/cad#settings/app/users/{me}", PLATFORM, [], width=width)
     legend = pg.locator(".s-drives legend")
-    assert legend.inner_text() == "Rigs this user is on the drivers list for"          # a hub from before: as it was
+    assert "with none selected, all of them" in legend.get_attribute("title")        # a hub from before: as it was
     newer(pg, {}, [])
-    pg.wait_for_function("document.querySelector('.s-drives legend').textContent === 'Drives · other rigs as crew'")
-    assert "Other rigs" in legend.get_attribute("title")
+    pg.wait_for_function("document.querySelector('.s-drives legend').title.includes('Other rigs')")
+    assert legend.inner_text() == "Rigs this user is on the drivers list for"
+    assert legend.get_attribute("title").startswith("Only the ticked rigs make them a driver")
     pg.locator(".s-drives").get_by_label("E91", exact=True).check()
     pg.wait_for_function(f"(S.data.driver_lists.lists[{me}] || []).includes('E91')")
     pg.wait_for_timeout(500)
@@ -129,6 +130,10 @@ def test_a_driving_qualification_with_no_rig_is_marked_on_the_row(on, browser, w
     assert row.locator(".s-p-norig").inner_text() == "Drives no rig yet" and pg.locator(".s-p-norig").count() == 1
     shot(pg, f"no-rig-{width}", "#s-users")
     fits(pg)
+    newer(pg, {me: "X2999"}, [])                                  # their own car: they drive that
+    pg.wait_for_function("!document.querySelector('.s-p-norig')")
+    newer(pg, {me: "E91"}, [])                                    # a rig still tied from before is no car
+    row.locator(".s-p-norig").wait_for()
     on.cad.settings_post("driver_lists", {"action": "add", "id": me, "unit": "E91"})
     pg.evaluate("sLoad()")
     pg.wait_for_function("!document.querySelector('.s-p-norig')")
@@ -214,4 +219,16 @@ def test_recent_checks_are_for_app_admins(on, browser):  # noqa: F811
                    "role": "dispatcher"}, [])
     pg.locator(".s-person-page").wait_for()
     assert pg.locator("#s-recent").count() == 0
+    done(pg)
+
+
+def test_the_rig_location_switch_says_what_is_shown(on, browser):  # noqa: F811
+    units(on)
+    pg = open_page(browser, on, "/cad#settings/app/users/people", PLATFORM, [])
+    switch = pg.locator("#s-users label.check", has_text="Rig location")
+    switch.wait_for()
+    assert switch.get_attribute("title").startswith("A rig tied to a person's device")      # a hub from before
+    newer(pg, {}, [])
+    pg.wait_for_function("[...document.querySelectorAll('#s-users label')].some((l) => l.title.includes(\"chief's car\"))")
+    assert "a rig where a phone that left with it is" in switch.get_attribute("title")
     done(pg)

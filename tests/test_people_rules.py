@@ -40,6 +40,10 @@ def test_a_driving_qualification_and_no_rig_ticked():
     out = rules(f"""console.log(JSON.stringify({json.dumps(cases)}.map(([held, listed]) =>
       R.drivesNone({json.dumps(quals)}, held, listed, ["E91"]))))""")
     assert out == [True, True, False, True, False, False, False]       # (E99: not one that can be given)
+    ties = [("X2999", ["X2999"]), ("E99", ["X2999"]), (None, ["X2999"]), ("X2999", None)]
+    out = rules(f"""console.log(JSON.stringify({json.dumps(ties)}.map(([tie, cars]) =>
+      R.drivesNone({json.dumps(quals)}, ["ecc"], [], ["E91"], tie, cars))))""")
+    assert out == [False, True, True, True]                            # (their own car: they drive that)
 
 
 def test_the_checks_in_words_and_the_last_pause():
