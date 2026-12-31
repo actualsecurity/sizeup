@@ -2578,7 +2578,10 @@ function sTitleList(p, list, title, help) {
     else li.append(sBtn("Remove", "", () => sAsk(roles ? sRemoveRole(p, x) : `Remove ${label}? It comes off everyone who has it.`,
       () => send({ action: "remove", id: x.id }, `${label} removed`), "Remove")));
     if (co) li.append(sCompanyRigs(p, x, send));
-    if (list === "quals" && x.driver && (p.unit_kinds || []).length) li.append(sQualKinds(p, x));
+    // (a hub with `cars` counts the drivers list alone, #1678: the kinds do nothing, and stay stored)
+    if (list === "quals" && x.driver && (p.unit_kinds || []).length && !Array.isArray(S.data.rig_location.cars)) {
+      li.append(sQualKinds(p, x));
+    }
     ol.append(li);
   });
   if (!rows.length) ol.append(el("li", "empty", "None"));

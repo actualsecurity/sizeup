@@ -133,3 +133,18 @@ def test_a_driving_qualification_with_no_rig_is_marked_on_the_row(on, browser, w
     pg.evaluate("sLoad()")
     pg.wait_for_function("!document.querySelector('.s-p-norig')")
     done(pg)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_qualification_has_no_rig_ticks(on, browser, width):  # noqa: F811
+    units(on)
+    pg = open_page(browser, on, "/cad#settings/app/users/titles", PLATFORM, [], width=width)
+    pg.locator(".s-kinds").first.wait_for()                                   # a hub from before: as it was
+    posted = []
+    pg.on("request", lambda r: posted.append(r.url) if r.method == "POST" else None)
+    newer(pg, {}, [])
+    pg.wait_for_function("!document.querySelector('.s-kinds') && S.data.rig_location.cars")
+    assert pg.get_by_label("ECC: counts as a driver").is_checked() and posted == []
+    shot(pg, f"quals-{width}", "#s-users")
+    fits(pg)
+    done(pg)
