@@ -9,8 +9,10 @@ tested once, and every station of the same kind runs exactly that. **On trial:**
 - `station.nix`: sizeup, the services (the same files as in `../systemd/`), users, the dongles' rules.
 - `setup.py`: before the services start, the config when there is none, and the files under `/var/lib/sizeup`.
 - `update.py`, `builds.json`: updates (below); where the builds are, and the key they must be signed with.
-- `test.nix`, `test-updates.nix`: all of it in virtual machines (`.github/workflows/station-nixos.yml`).
+- `test.nix`, `test-updates.nix`, `test-wifi.nix`: all of it in virtual machines (`.github/workflows/station-nixos.yml`).
 - `machine.nix`: a PC as a station: its disk, network card and own screen (`screen/`: password, keys, each dongle's job, network). No remote login.
+  Wi-Fi is off until a network is chosen on that screen; its password stays in iwd's file (`/var/lib/iwd`, root only).
+  The cable always goes first.
 - `good.py`: a new system counts as good only when sizeup answers on it. After three failed starts the PC goes back to the
   system before by itself.
 - `stick/`: the USB stick that installs all of it, without internet. It asks one question: which disk to erase.

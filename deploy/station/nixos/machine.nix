@@ -1,5 +1,5 @@
 # A station on a PC of its own (an Intel NUC or like it): station.nix, the disk the stick makes (stick/install.py), the
-# network card, and the machine's screen. No desktop, no remote login; nothing answers the network.
+# network cards, and the machine's screen. No desktop, no remote login; nothing answers the network.
 { lib, pkgs, ... }:
 {
   # UEFI only. A new system gets three starts to prove itself: sizeup answers (good.py). Then the one before it is started.
@@ -34,16 +34,43 @@
     };
   };
 
-  # Any wired card, an address from the network; a missing network holds nothing up. A fixed address or the network's own
-  # time server is set on the screen (screen/netcheck.py) and stays on the disk.
+  # Any wired card, an address from the network; a missing network holds nothing up. A fixed address (wired only), the
+  # network's own time server or a Wi-Fi network is set on the screen (screen/netcheck.py) and stays on the disk.
   networking.hostName = "sizeup-station";
   networking.useNetworkd = true;
   networking.useDHCP = false;
   systemd.network.networks."50-wired" = { matchConfig.Name = "e*"; networkConfig.DHCP = "yes"; };
+  # Wi-Fi's routes count for less (a higher number): the cable always goes first. Only iwd brings the card up.
+  systemd.network.networks."60-wireless" = {
+    matchConfig.Name = "wl*";
+    linkConfig = { ActivationPolicy = "manual"; RequiredForOnline = "routable"; };
+    networkConfig.DHCP = "yes";
+    dhcpV4Config.RouteMetric = 2048;
+    ipv6AcceptRAConfig.RouteMetric = 2048;
+  };
   systemd.network.wait-online = { anyInterface = true; timeout = 20; };
+
+  # Wi-Fi: iwd only joins, networkd does the addresses. It keeps the kernel's own interface (never one of its own making,
+  # under another name), and never lets it sleep.
+  networking.wireless.iwd = {
+    enable = true;
+    settings = {
+      General = { EnableNetworkConfiguration = false; Country = "US"; };
+      DriverQuirks = { DefaultInterface = "?*"; PowerSaveDisable = "?*"; };
+    };
+  };
+  hardware.wirelessRegulatoryDatabase = true;
+  # Off until a network is chosen: iwd starts only when one is saved, or while the screen looks for one (screen/wifi.py).
+  systemd.services.iwd = {
+    startLimitIntervalSec = 0;
+    unitConfig = {
+      ConditionPathExistsGlob = [ "|/var/lib/iwd/*.psk" "|/var/lib/iwd/*.open" ];
+      ConditionPathExists = "|/run/sizeup-screen/wifi-looking";
+    };
+  };
   services.resolved.settings.Resolve = { LLMNR = false; MulticastDNS = false; };
   services.chrony.extraConfig = "sourcedir /var/lib/sizeup-net";
-  systemd.tmpfiles.rules = [ "d /var/lib/sizeup-net 0755 root root -" ];
+  systemd.tmpfiles.rules = [ "d /var/lib/sizeup-net 0755 root root -" "d /var/lib/iwd 0700 root root -" ];
 
   # The person at the machine: an account without a password (locked) until one is set on the screen.
   users.users.station = { isNormalUser = true; extraGroups = [ "wheel" ]; };

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The station's network, for its own screen (screen.py): the card's address, why the hub can't be reached, and the two
-things a network may need set by hand (a fixed address, its own time server), tried first and put back when they don't
+"""The station's network, for its own screen (screen.py): each card's address, why the hub can't be reached, and what can
+be set by hand (a fixed address, the network's own time server, Wi-Fi: wifi.py), tried first and put back when it doesn't
 work. A certificate that isn't the site's own is only ever reported: checking is never turned off and nothing is added.
 
     netcheck.py status | auto | fixed ADDRESS/PREFIX GATEWAY DNS[,DNS] | time [SERVER]        (root)
@@ -20,6 +20,9 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))     # (python3 -I: its own folder is not there)
+import wifi  # noqa: E402
 
 SYS = Path("/sys/class/net")
 FIXED = Path("/etc/systemd/network/10-sizeup-fixed.network")
@@ -47,24 +50,35 @@ def ip_json(*args: str) -> list[dict]:
 
 
 def cards() -> list[dict]:
-    """The wired cards: name, MAC, whether a cable is in, its addresses."""
+    """The wired and Wi-Fi cards: name, MAC, whether a cable is in (Wi-Fi: joined to a network), its addresses."""
     addrs = {i.get("ifname"): i.get("addr_info") or [] for i in ip_json("addr")}
     out = []
-    for card in sorted(SYS.glob("e*")):
+    for card in [*sorted(SYS.glob("e*")), *sorted(SYS.glob("wl*"))]:
         mine = [a for a in addrs.get(card.name, []) if a.get("scope") == "global"]
         out.append({"name": card.name, "mac": read(card / "address"), "cable": read(card / "carrier") == "1",
+                    "wifi": card.name.startswith("wl"),
                     "addresses": [f"{a['local']}/{a['prefixlen']}" for a in mine if a.get("family") == "inet"],
                     "addresses6": [a["local"] for a in mine if a.get("family") == "inet6"]})
     return out
+
+
+def wired(card_list: list[dict]) -> list[dict]:
+    return [c for c in card_list if not c.get("wifi")]
+
+
+def radios(card_list: list[dict]) -> list[str]:
+    return [c["name"] for c in card_list if c.get("wifi")]
 
 
 def describe(card_list: list[dict], fixed: bool) -> list[str]:
     """What a network's owner asks for, one line a card."""
     out = []
     for c in card_list:
-        where = ", ".join(c["addresses"] or c["addresses6"][:1]) or ("no address" if c["cable"] else "no cable")
-        how = " (fixed)" if fixed and c["addresses"] else ""
-        out.append(f"Card {c['mac']}   {where}{how}")
+        radio = c.get("wifi")
+        nothing = "no address" if c["cable"] else "not connected" if radio else "no cable"
+        where = ", ".join(c["addresses"] or c["addresses6"][:1]) or nothing
+        how = " (fixed)" if fixed and c["addresses"] and not radio else ""
+        out.append(f"{'Wi-Fi' if radio else 'Card'} {c['mac']}   {where}{how}")
     return out or ["No network card found"]
 
 
@@ -117,14 +131,32 @@ def probe(host: str, port: int) -> str:
         return "blocked"
 
 
-def diagnose(card_list: list[dict], portal_there, probe_one) -> tuple[str, str]:
+def why_no_wifi(saved: dict) -> tuple[str, str]:
+    """No cable, and the saved Wi-Fi network isn't joined."""
+    if not saved["found"] and saved["looking"]:
+        return "wifi-looking", "Looking for the Wi-Fi network"
+    if not saved["found"]:
+        return "wifi-not-found", "No network: the Wi-Fi network is not found, and no cable"
+    if saved["joining"] or saved["connected"]:
+        return "wifi-joining", "Joining the Wi-Fi network"
+    if saved["kind"] == "open":
+        return "wifi-refused", "No network: the Wi-Fi network does not let this PC in"
+    return "wifi-password", "No network: Wi-Fi does not let this PC in (wrong password?)"
+
+
+def diagnose(card_list: list[dict], portal_there, probe_one, wifi_state=lambda: None) -> tuple[str, str]:
     """(code, plain words) of the first thing wrong; ("", "") when all is well."""
     if not card_list:
         return "no-card", "No network card found"
-    if not any(c["cable"] for c in card_list):
-        return "no-cable", "No network: check the cable"
-    if not any(c["addresses"] or c["addresses6"] for c in card_list if c["cable"]):
-        return "no-address", "No address: the cable is in, the network gave none"
+    linked = [c for c in card_list if c["cable"]]
+    if not linked:
+        if not radios(card_list):
+            return "no-cable", "No network: check the cable"
+        saved = wifi_state()
+        return why_no_wifi(saved) if saved else ("no-cable", "No network: plug in a cable, or type N for Wi-Fi")
+    if not any(c["addresses"] or c["addresses6"] for c in linked):
+        what = "Wi-Fi is connected" if not wired(linked) else "the cable is in"
+        return "no-address", f"No address: {what}, the network gave none"
     if portal_there():
         return "portal", "This network has a sign-in page: ask its owner to let this card through"
     results = {host: probe_one(host, port) for host, port in HOSTS}
@@ -147,7 +179,7 @@ def diagnose(card_list: list[dict], portal_there, probe_one) -> tuple[str, str]:
 
 
 def check() -> tuple[str, str]:
-    return diagnose(cards(), portal, probe)
+    return diagnose(cards(), portal, probe, wifi.state)
 
 
 def parse_fixed(address: str, gateway: str, dns: str) -> tuple[str, str, list[str]]:
@@ -188,9 +220,10 @@ def network(mac: str, address: str, gateway: str, dns: list[str]) -> str:
 
 
 def apply() -> bool:
+    """The wired cards' settings, taken up."""
     try:
         ok = subprocess.run(["networkctl", "reload"], check=False).returncode == 0
-        for c in cards():
+        for c in wired(cards()):
             ok = subprocess.run(["networkctl", "reconfigure", c["name"]], check=False).returncode == 0 and ok
         return ok
     except OSError:
@@ -243,7 +276,10 @@ def revert_trial() -> bool:
     if not TRIAL.exists():
         return False
     try:
-        old = json.loads(TRIAL.read_text())["old"]
+        marker = json.loads(TRIAL.read_text())
+        if "wifi" in marker:
+            return revert_wifi(str(marker["wifi"]), [str(n) for n in marker["kept"]])
+        old = marker["old"]
         if old is not None and not isinstance(old, str):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
@@ -258,9 +294,68 @@ def revert_trial() -> bool:
     return True
 
 
+def revert_wifi(new: str, kept: list[str]) -> bool:
+    names = radios(cards())
+    wifi.stop(names)
+    wifi.put_back(new, kept)
+    remove(TRIAL)
+    if wifi.saved():
+        wifi.start()
+    return True
+
+
+def joined(name: str, kind: str, wait: float = 60) -> str:
+    """"" once the network is joined and gave an address, else what went wrong."""
+    wifi.start()
+    end, found, got_in = time.monotonic() + wait, False, False
+    while True:
+        saved = wifi.state() or {}
+        found = found or bool(saved.get("found"))
+        if saved.get("connected"):
+            got_in = True
+            if any(c["wifi"] and c["cable"] and (c["addresses"] or c["addresses6"]) for c in cards()):
+                return ""
+        if time.monotonic() > end:
+            break
+        time.sleep(2)
+    if got_in:
+        return "Joined, but the network gave no address"
+    if not found:
+        return "That network was not found"
+    return "It did not let this PC in" + (": check the password" if kind == "psk" else "")
+
+
+def set_wifi(name: str, kind: str, password: str, hidden: bool = False, tried=joined) -> str:
+    """Join this network: "" and kept, or why not, with what was there before put back."""
+    file, text = wifi.file_name(name, kind), wifi.contents(kind, password, hidden)
+    names = radios(cards())
+    if not names:
+        raise ValueError("This PC has no Wi-Fi card")
+    revert_trial()                                           # (one left over, before its way back is overwritten)
+    wifi.stop(names)
+    write(TRIAL, json.dumps({"wifi": file, "kept": wifi.keep_aside()}))
+    why = "It did not work"
+    try:
+        wifi.only(file, text)
+        why = tried(name, kind)
+    finally:
+        if why:
+            revert_trial()
+    if not why:
+        remove(TRIAL)                                        # first: from here on the new one stays
+        wifi.drop_aside()
+    return why
+
+
+def forget_wifi() -> None:
+    revert_trial()
+    wifi.stop(radios(cards()))
+    wifi.forget()
+
+
 def set_fixed(address: str, gateway: str, dns: str, tried=works) -> bool:
     address, gateway, servers = parse_fixed(address, gateway, dns)
-    with_cable = [c for c in cards() if c["cable"]]
+    with_cable = [c for c in wired(cards()) if c["cable"]]
     if not with_cable:
         raise ValueError("Plug the cable in first")
     write(TRIAL, json.dumps({"old": FIXED.read_text() if FIXED.exists() else None}))     # what to go back to
