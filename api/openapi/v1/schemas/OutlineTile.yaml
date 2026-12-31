@@ -6,7 +6,7 @@ properties:
   "y": {type: integer}
   format: {type: string, enum: [delta-1]}
   origin: {type: array, items: {type: number}, minItems: 2, maxItems: 2, description: "[lon, lat] of the tile's south-west corner."}
-  scale: {type: integer, description: Steps a degree.}
+  scale: {type: integer, description: Steps a degree. Read it; never assume it.}
   version: {type: string, pattern: "^[0-9a-f]{16}$"}
   date: {type: string}
   credit: {type: string}

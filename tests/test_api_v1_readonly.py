@@ -174,7 +174,7 @@ def all_gets(cad, tmp_path, monkeypatch):
              "/api/v1/site": "lat=41.0&lon=-73.66",
              "/api/v1/layers": "",
              "/api/v1/map/roads": "", "/api/v1/map/hydrants": "", "/api/v1/map/firehouses": "",
-             "/api/v1/map/sites": "", "/api/v1/map/outlines": ""}
+             "/api/v1/map/sites": "", "/api/v1/map/outlines": "", "/api/v1/map/outlines/all": ""}
     with cad.store.tx() as db:                    # one hydrant of the hub's own, for the map's read (#1709)
         db.execute("INSERT INTO hydrants (key, lat, lon, created_at, updated_at) VALUES ('h1', 41.0, -73.66, 0, 0)")
     # a recording to read (#564): a row on a channel with Record on, and its audio

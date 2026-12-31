@@ -42,6 +42,8 @@ paths:
     $ref: ./paths/layer.yaml
   /api/v1/map/outlines:
     $ref: ./paths/outlines.yaml
+  /api/v1/map/outlines/all:
+    $ref: ./paths/outlines-all.yaml
   /api/v1/map/outlines/{z}/{x}/{y}:
     $ref: ./paths/outline-tile.yaml
   /api/v1/map/roads:

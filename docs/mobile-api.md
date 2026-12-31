@@ -1690,23 +1690,33 @@ layers the hub already holds, the department's own buildings over the county's. 
 |---|---|
 | `GET /api/v1/map/outlines` | every tile that has outlines: x, y, version, gzipped bytes, bbox; date and credit (`schemas/OutlineIndex.yaml`) |
 | `GET /api/v1/map/outlines/15/{x}/{y}` | one tile (`schemas/OutlineTile.yaml`) |
+| `GET /api/v1/map/outlines/all` | every tile in one gzip file, with Range |
 
 - **Tiles:** Web Mercator, zoom 15 only: about 0.9 km a side here, so a call's surroundings are one to four tiles and our
   area about 200. Zoom 16 would be four times the requests and list entries for little saved; zoom 14 sends far more than
   a call needs. A shape is in one tile only, by the middle of its box: read every listed tile whose `bbox` touches the view.
-- **Format `delta-1`:** each ring or line is a flat list of integers, the first point and then the steps, in 1/200000
-  degree from the tile's `origin` (the county's shapes are simplified to 0.3 m). Rings are closed by the app.
-- **Size**, measured on invented data (10,000 buildings, 7,000 driveways, 1,100 parking lots, 2,500 walls), gzipped, the
-  whole area: `delta-1` 0.47 MB; GeoJSON at 5 decimals 0.69 MB, at 6 decimals 0.97 MB (6.6 MB of JSON against 1.75 MB).
-- **House numbers** are the ones a call's address lights the building for (`sizeup/cad/footprints.py`: the address points
-  in it, the nearest good one for a point in none, its lot's other large buildings): at most 24, by street, then number.
-- **A building's id** is the hub's ref for it, `buildings/<id>` (the county's object id, else one made from its first corner;
-  `buildings/own-<n>` for the department's): the name the other map reads use. Other shapes' ids are made from their geometry.
+- **Format `delta-1`:** each ring or line is a flat list of integers, the first point and then the steps, in 1/`scale`
+  degree from the tile's `origin`; `scale` is in the answer. An area's `p` is its rings, the outside first, then holes;
+  a wall's `p` is one line; a shape of several parts has the rest in `more`. `vectors/outlines.json` in the spec folder is a
+  tile with what it decodes to: both sides test against it.
+- **All at once:** `GET /api/v1/map/outlines/all` is one gzip file with every tile, made and gzipped with them, served with
+  an ETag and Range as a document is (its own cap on downloads). Once, in the background; then the list (one `304`
+  settles it) and only the tiles whose version changed.
+- **The call's building:** `outline_ids` on a call's size-up and on a looked-up place's: the ids the website's highlight
+  match (`sizeup/cad/footprints.py`) gives, without whatever would rest on a pin alone. Empty when not sure.
+- **House numbers** are the ones a call's address lights the building for (the address points in it, the nearest good one
+  for a point in none, its lot's other large buildings), with the point's place where the number is that building's own:
+  `["25", x, y]`, else `["25"]`. At most 24, by street, then number.
 - **Only** the outline, an id and the numbers: no county property is copied, so no owner's name can be.
-- **The copy:** a tile's version and ETag are made from its content, so only a changed tile is read again. `date` is the day the hub read the county's data. Keep the copy on any error.
+- **A building's id** is the hub's ref, `buildings/@lat,lon/n` (the county's features carry no id: its first corner and
+  corner count; `buildings/<id>` if one ever does; `buildings/own-<n>` for the department's). Where different buildings share a ref
+  (attached houses), each id has a mark of its own shape, `…~1a2b3c`, so no id ever names another building. A redrawn
+  building has a new id.
+- **The copy:** a tile's version and ETag are made from its content, so only a changed tile is read again. `date` is the
+  day the hub read the county's data. Keep the copy on any error.
 - **Cost:** every tile is made and gzipped ahead, off the request threads, once per version of the data; a request reads
-  one from memory. `503 unavailable` until the first is made after a start; `404 not_found` for a tile with nothing.
-  A tile over 768 KB of JSON leaves whole kinds out (walls first) and names them in `left_out`.
+  from memory. `503 unavailable` until the first is made after a start; `404 not_found` for a tile with nothing. A tile
+  over 768 KB of JSON leaves whole kinds out (walls first) and names them in `left_out`.
 
 ---
 

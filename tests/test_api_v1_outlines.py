@@ -9,13 +9,18 @@ from sizeup.api.v1 import outlines as om
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.limits import Limits
 from sizeup.api.v1.principal import Principal
+from sizeup.api.v1.reads import Reads
 from sizeup.api.v1.switches import Switches
 from sizeup.gis import DEFAULT_LAYERS, Gis
+from tests import openapi_spec as oas
+from tests import outline_decode
 from tests.test_api_v1_layers_spec import load as spec_of
 from tests.test_cad import make_cad
 from tests.test_own_buildings import fake_geocode
+from tests.test_preplan import LON as SITE_LON
+from tests.test_preplan import lat_of
 from tests.test_own_buildings import fake_gis as town_gis
-from tests.test_footprints import BUILDINGS, PARCELS_, Gaz, bldg, rect, set_layer
+from tests.test_footprints import BUILDINGS, PARCELS_, POINTS, Gaz, bldg, ll, rect, set_layer
 from tests.test_rig_location import RIG, TAB, make
 
 LIST = "/api/v1/map/outlines"
@@ -97,7 +102,7 @@ def decode(tile, path, ring=True):
 
 
 def numbers(v1) -> list:
-    return sorted(b["n"] for t in tiles(v1) for b in t["buildings"] if "n" in b)
+    return sorted([n[0] for n in b["n"]] for t in tiles(v1) for b in t["buildings"] if "n" in b)
 
 
 def test_the_first_read_is_never_an_empty_list(cad):
@@ -126,7 +131,7 @@ def test_a_building_of_ours_replaces_the_countys_and_keeps_its_listed_numbers(ca
     o.wait()
     got = [b for t in [json.loads(gzip.decompress(gz)) for _v, gz in o.current()[2].values()] for b in t["buildings"]]
     mine = {b["id"]: b for b in got}[f"buildings/own-{out['buildings'][0]['id']}"]
-    assert mine["n"] == ["100"] and "Sample Hall" not in json.dumps(got)
+    assert mine["n"] == [["100"]] and "Sample Hall" not in json.dumps(got)
 
 
 def test_tiles_fit_the_spec_and_give_the_shapes_back(cad):
@@ -203,3 +208,144 @@ def test_a_tile_too_large_leaves_whole_kinds_out_and_says_which(cad, monkeypatch
     cut = next(t for t in tiles(ready(cad)) if (t["x"], t["y"]) == (whole["x"], whole["y"]))
     assert cut["left_out"] == ["walls"] and not cut["walls"] and cut["buildings"] == whole["buildings"]
     fits("OutlineTile", cut)
+
+
+# -- the worked example both sides test against (api/openapi/v1/vectors/outlines.json) ------------------------------
+
+VECTOR = oas.SPEC_DIR / "vectors" / "outlines.json"
+
+
+def vector_tile() -> dict:
+    """The example's tile, from an invented place: a building with a hole, one of two parts, a driveway, a wall."""
+    def ring(*pts):
+        return [[10.0 + x / 1e6, 20.0 + y / 1e6] for x, y in (*pts, pts[0])]
+
+    def feat(kind, coords, ref=None):
+        return {"type": "Feature", "properties": {}, "geometry": {"type": kind, "coordinates": coords}, "id": ref}
+    features = {
+        "buildings": [feat("Polygon", [ring((500, 500), (900, 500), (900, 800), (500, 800)),
+                                       ring((600, 600), (600, 700), (700, 700), (700, 600))], "buildings/1001"),
+                      feat("MultiPolygon", [[ring((1000, 500), (1100, 500), (1100, 600), (1000, 600))],
+                                            [ring((1200, 500), (1300, 500), (1300, 600), (1200, 600))]], "buildings/1002")],
+        "driveways": [feat("Polygon", [ring((920, 400), (960, 400), (960, 700), (920, 700))])],
+        "walls": [feat("LineString", [[10.0 + x / 1e6, 20.0 + 900 / 1e6] for x in (500, 700, 900)])]}
+    numbers = {"buildings/1001": {(40, "", 1): (10.0007, 20.00065), (42, "", 1): None}}
+    _index, out, _whole = om.build(features, numbers, lambda sid: "Example St", "2026-01-02", lambda f: f["id"])
+    (_version, gz), = out.values()
+    return json.loads(gzip.decompress(gz))
+
+
+def test_the_worked_example_is_what_the_hub_makes_and_decodes_to():
+    said = json.loads(VECTOR.read_text())
+    fits("OutlineTile", said["tile"])
+    assert said["tile"] == vector_tile()
+    assert said["decoded"] == outline_decode.tile(said["tile"])
+    house, two = sorted(said["decoded"]["buildings"], key=lambda b: b["id"])
+    assert len(house["parts"]) == 1 and len(house["parts"][0]) == 2                        # outside, then the hole
+    assert len(two["parts"]) == 2 and house["numbers"][1] == {"label": "42", "at": None}
+    assert abs(house["numbers"][0]["at"][0] - 10.0007) < 1.5 / om.SCALE
+
+
+# -- numbers' places, shared refs, the whole file --------------------------------------------------------------------
+
+def test_a_number_has_its_point_only_where_the_point_is_this_buildings(cad):
+    got = [(b, t) for t in tiles(ready(cad)) for b in t["buildings"] if "n" in b]
+    by = {}
+    for b, t in got:
+        for n in b["n"]:
+            by.setdefault(n[0], []).append(outline_decode.point(t, *n[1:]) if len(n) == 3 else None)
+    lat, lon = ll(*POINTS[("Example St", 48, "")])                     # in its front yard, outside the house
+    assert abs(by["48"][0][0] - lon) < 1 / om.SCALE and abs(by["48"][0][1] - lat) < 1 / om.SCALE
+    assert sum(p is not None for p in by["100"]) == 1 and by["100"].count(None) == 2      # the campus's others: no point
+
+
+def twins():
+    """Two attached houses the county's ref does not tell apart: the same first corner, as many corners."""
+    a, b = bldg(-10, 25, 20, 20), bldg(10, 25, 20, 20)
+    ra, rb = a["geometry"]["coordinates"][0], b["geometry"]["coordinates"][0]
+    corner = ra[1]                                                  # the south-east corner of A is south-west of B
+    a["geometry"]["coordinates"] = [[corner, ra[2], ra[3], ra[0], corner]]
+    assert rb[0] == corner
+    return a, b
+
+
+def test_two_buildings_under_one_ref_have_ids_of_their_own_that_never_move(cad):
+    one, two = twins()
+
+    def built(*features):
+        set_layer(cad.gis, "buildings", [json.loads(json.dumps(f)) for f in features])
+        return {b["id"]: (t["origin"], b["p"]) for t in tiles(ready(cad)) for b in t["buildings"]}
+    both = built(one, two, BUILDINGS["C"])
+    assert len(both) == 3 and len({i.partition("~")[0] for i in both}) == 2
+    assert both == built(BUILDINGS["C"], two, one)                                       # whatever the order
+    for left in (one, two):
+        alone = built(left, BUILDINGS["C"])
+        moved = [i for i in alone if i in both and alone[i] != both[i]]
+        assert len(alone) == 2 and not moved and not any("~" in i for i in alone)
+
+
+def test_a_call_at_one_of_two_under_a_ref_names_that_one(cad):
+    cad.gis = gis_of({"a": twins()[0], "b": twins()[1], "C": BUILDINGS["C"]})
+    got = {b["id"]: b for t in tiles(ready(cad)) for b in t["buildings"]}
+    for number, side in (("40", 0), ("44", 1)):
+        (ident,) = cad.footprints.sure_refs({"address": f"{number} Example St"})
+        assert ident == cad.footprints.ref_of(twins()[side]) and "~" in ident
+        assert number in [n[0] for n in got[ident]["n"]]
+
+
+def test_every_tile_in_one_file_with_range(cad):
+    v1 = ready(cad)
+
+    def read(headers=()):
+        status, body, ctype, head = v1.respond("GET", f"{LIST}/all", "", {"Authorization": "x", **dict(headers)})
+        if hasattr(body, "close"):
+            data = b"".join(body)
+            body.close()
+            body = data
+        return status, body, ctype, head
+    status, data, ctype, head = read()
+    assert status == 200 and ctype == "application/gzip" and head["Accept-Ranges"] == "bytes"
+    whole = json.loads(gzip.decompress(data))
+    assert whole["tiles"] == tiles(v1) and whole["credit"] == "Westchester County GIS"
+    etag = head["ETag"]
+    status, part, _, got = read({"Range": "bytes=10-", "If-Range": etag}.items())
+    assert status == 206 and part == data[10:] and got["Content-Range"] == f"bytes 10-{len(data) - 1}/{len(data)}"
+    assert read({"Range": "bytes=10-", "If-Range": '"other"'}.items())[:2] == (200, data)
+    assert read({"If-None-Match": etag}.items())[0] == 304
+    assert read({"Range": f"bytes={len(data)}-"}.items())[0] == 416
+    for _ in range(5):                                                # the download's slot is given back each time
+        assert read()[0] == 200
+
+
+# -- the call's own building on its size-up --------------------------------------------------------------------------
+
+def test_a_size_up_names_the_outlines_the_website_lights_and_no_guess(cad):
+    v1 = ready(cad)
+    ids = {b["id"] for t in tiles(v1) for b in t["buildings"]}
+
+    def lit(address, lat=None, lon=None):
+        inc = {"address": address, "lat": lat, "lon": lon}
+        got = cad.footprints.sure_refs(inc)
+        assert set(got) <= ids                                        # every id given is in its outlines tile
+        web = cad.footprints.for_incident(inc)
+        assert set(got) <= {f["ref"] for f in (web or {}).get("footprints", ())}
+        return got
+    assert lit("40 Example St") == [cad.footprints.ref_of(BUILDINGS["A"])]
+    assert len(lit("100 Sample Ave")) == 3
+    assert lit("48 Example St") == [cad.footprints.ref_of(BUILDINGS["D"])]        # its own point, in the yard
+    assert lit("49 Example St") == []
+    at = ll(230, 25)                                                  # 60 has no address point: the pin's house
+    assert cad.footprints.for_incident({"address": "60 Example St", "lat": at[0], "lon": at[1]}) is not None
+    assert lit("60 Example St", *at) == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_size_ups_carry_outline_ids_only_with_the_feature(on):
+    town = make_cad(geocoder=fake_geocode)
+    town.gis = town_gis()
+    reads = Reads(town)
+    iid = town.store.create_incident(type="SERVICE", address="100 Example Ave", lat=lat_of(100), lon=SITE_LON)
+    status, body, _ = reads.size_up(str(iid), Principal(TAB, RIG), {}, with_outlines=on)
+    assert status == 200 and ("outline_ids" in body) == on
+    if on:
+        fits("SizeUp", body)

@@ -403,7 +403,7 @@ class Reads:
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
     def size_up(self, raw_id: str, principal, headers, with_around: bool = False, with_documents: bool = False,
-                placed: bool = False) -> tuple:
+                placed: bool = False, with_outlines: bool = False) -> tuple:
         """Hydrants, county records and past calls are the same for every role, as anyone signed in sees them on the
         console; the site documents (sent only with the `documents` feature) are by role: admin-only ones to admins."""
         if not re.fullmatch(r"[0-9]{1,12}", raw_id):
@@ -419,6 +419,8 @@ class Reads:
         body = size_up(inc, parts, failed, self._cad.store.lists)
         if with_around:                                                 # (flag off: the answer as it was)
             body["around"] = self._part("around", self._cad.around.read, inc, failed)
+        if with_outlines:                                   # which shapes of the map's outlines the call is at (#1709)
+            body["outline_ids"] = self._part("outline_ids", self._cad.footprints.sure_refs, inc, failed)
         body = with_rev(body)
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
@@ -471,7 +473,7 @@ class Reads:
         return 200, {"items": items, "number_needed": number_needed, "server_time": self.clock()}
 
     def place_size_up(self, query: dict, principal, headers, with_around: bool = False,
-                      with_documents: bool = False, placed: bool = False) -> tuple:
+                      with_documents: bool = False, placed: bool = False, with_outlines: bool = False) -> tuple:
         """A place's notes, points and surroundings; `around` (#1262) and the site `documents` (#1256) as an incident's
         size-up has them, when the hub sends those."""
         pid = paging.one(query, "id")
@@ -481,12 +483,12 @@ class Reads:
         if not self._looking.acquire(blocking=False):           # nothing counted: it was not looked up
             return error(503, "unavailable", "busy with other look-ups: try again", 1)
         try:
-            return self._size_up_place(pid, p, principal, headers, with_around, with_documents, placed)
+            return self._size_up_place(pid, p, principal, headers, with_around, with_documents, placed, with_outlines)
         finally:
             self._looking.release()
 
     def _size_up_place(self, pid: str, p: dict, principal, headers, with_around: bool, with_documents: bool,
-                       placed: bool) -> tuple:
+                       placed: bool, with_outlines: bool = False) -> tuple:
         may, failed = self.may(principal), []
         try:
             inc = self._cad.lookup.subject(p)
@@ -530,6 +532,12 @@ class Reads:
                 failed.append("documents")
             else:
                 more["documents"] = self._part("documents", lambda i: self._documents(i, may, placed), inc, failed)
+        if with_outlines:                      # which building: not known without its key
+            if keyed:
+                more["outline_ids"] = self._part("outline_ids", self._cad.footprints.sure_refs, inc, failed)
+            else:
+                more["outline_ids"] = None
+                failed.append("outline_ids")
         body = with_rev(place_size_up(place(p, pid), premise, preplan, parts, failed, more, self._cad.store.lists))
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
@@ -675,7 +683,8 @@ def incident(ctx):
 def size_up_of(ctx):
     on = ctx.features or {}
     return _serve(ctx, lambda r: r.size_up(ctx.params["id"], ctx.principal, ctx.headers, on.get("around") is True,
-                                           on.get("documents") is True, on.get("site_info") is True))
+                                           on.get("documents") is True, on.get("site_info") is True,
+                                           on.get("map_outlines") is True))
 
 
 def places(ctx):
@@ -685,7 +694,8 @@ def places(ctx):
 def place_size_up_of(ctx):
     on = ctx.features or {}
     return _serve(ctx, lambda r: r.place_size_up(ctx.query, ctx.principal, ctx.headers, on.get("around") is True,
-                                                 on.get("documents") is True, on.get("site_info") is True))
+                                                 on.get("documents") is True, on.get("site_info") is True,
+                                           on.get("map_outlines") is True))
 
 
 def units(ctx):
