@@ -355,3 +355,14 @@ def test_rebuild_never_removes_a_build_in_use():
     sh = (STATION / "install-linux.sh").read_text()
     assert 'RTLSDR_B="$RTLSDR_B-$rebuilt" TR_B="$TR_B-$rebuilt" WHISPER_B="$WHISPER_B-$rebuilt"' in sh
     assert "git -C \"$dir\" clean -q -fdx -e /build/" in sh          # a stopped build picks up where it was
+
+
+def test_only_sizeup_itself_gets_the_stop_signal():
+    """(#1623) App.stop keeps the radios on while whisper finishes what waits. With KillMode=control-group systemd stopped
+    every rtl_fm at the same moment as sizeup, and that wait was silence on South 2. Python must be the service's main
+    process for it: start-station execs it."""
+    unit = (STATION / "systemd" / "sizeup-station.service").read_text().splitlines()
+    assert [x for x in unit if x.startswith("KillMode=")] == ["KillMode=mixed"]
+    assert not [x for x in unit if x.startswith(("KillSignal=", "ExecStop=", "SendSIGKILL="))]
+    last = [x for x in (STATION / "start-station").read_text().splitlines() if x.strip()][-1]
+    assert last.startswith('exec "$py" -m sizeup ')
