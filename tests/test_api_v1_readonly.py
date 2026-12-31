@@ -227,6 +227,9 @@ def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token, tm
     v1 = make_v1(cad)
     for path, query in gets:
         status = v1.respond("GET", path, query, {"Authorization": token})[0]
+        if path == "/api/v1/map/sites" and status == 503:     # the first ask only starts working the outlines out
+            cad.mapobjects.wait()                             # (inside the guard: that work writes nothing either)
+            status = v1.respond("GET", path, query, {"Authorization": token})[0]
         if token != "Bearer t-inactive" and path in FAIL_CLOSED:
             assert status == 503, (path, status)
             continue
