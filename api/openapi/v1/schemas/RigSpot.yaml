@@ -1,0 +1,25 @@
+type: object
+description: >
+  Where to draw a live place when not where it was reported (#1661): on the street, not in the building its phone is in.
+  For drawing only: everything that decides from a place uses the `lat` and `lon` beside it. The hub works it out; the
+  app draws it as given.
+required: [ll, heading, "on"]
+properties:
+  ll:
+    type: array
+    description: "[lon, lat]."
+    items: {type: number}
+    minItems: 2
+    maxItems: 2
+  heading: {type: number, description: "Degrees true, along the street."}
+  "on": {type: string, description: "street_centre (moving) | street_edge (standing) | stopped. Read an unknown value as other."}
+  off_m: {type: number, description: "Metres from the reported place."}
+  held: {type: boolean, description: "The phone has walked off; the rig stays where it stopped. Left out otherwise."}
+  ahead:
+    type: array
+    description: "Moving: the street on from `ll`, [lon, lat] points, to glide along between places."
+    items:
+      type: array
+      items: {type: number}
+      minItems: 2
+      maxItems: 2
