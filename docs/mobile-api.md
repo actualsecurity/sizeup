@@ -3579,8 +3579,8 @@ one person's: `manned` with no `by` says, on the website too, that its chief is 
 
 | Flag | When off |
 |---|---|
-| `profiles` | no company, qualification or primary unit: only driver lists and ties count, and `by` has no titles |
-| `driver_lists` | no lists: qualifications and ties count |
+| `profiles` | no company or primary unit: a driver list and the unit counted for still do, and `by` has no titles |
+| `driver_lists` | no lists: only a chief's own car has a driver |
 | `area` | nobody counts as in the area; no `area` number |
 | `rig_choice` | no rig is picked: answers count only by the no-rig row |
 | `response_location` | no phone is seen at a firehouse and nobody is `in_rig`: only "arrived" or duty makes a comer `manned` |

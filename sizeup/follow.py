@@ -1597,9 +1597,11 @@ class Follow:
                     if self.cars is not None:              # what the app put on for them comes off
                         self.cars.take_off(person, st.incident)
                     self.responders.hub_leave(person, st.incident, str(st.unit["id"]), arrived=False, only_hub=True)
+                self.responders.moved()                # (their answers are crew's now)
                 return
             self._write(*(("DELETE FROM responder_follow_no WHERE person = ? AND unit = ? AND incident = ?",
                            (*said[:2], card)) for card in self._family(st.incident)))
+            self.responders.moved()
             if kept := getattr(self.cad, "manning", None): kept.in_rig(person, st.unit["name"])  # noqa: E701
             if mark is None:                               # never seen at the firehouse: it says nothing (a second way
                                                            # in, for a crew already out, would start a mark here)

@@ -448,3 +448,38 @@ def test_a_chief_is_the_driver_of_their_own_car(on):
         db.execute("UPDATE operators SET rig_unit = 'X2999' WHERE id = ?", (on.hub.id["val"],))
     got = CadRigs(on.cad).drivers([str(on.hub.id["val"]), str(on.hub.id["jordan"])])
     assert got == {str(on.hub.id["val"]): {"X2999"}, str(on.hub.id["jordan"]): set()}
+
+
+def test_crew_reaches_the_website(on):
+    from sizeup.cad.api import CadApi
+    iid = on.hub.call()
+    give(on, "val", "E91")
+    pick(on, iid, "L92")
+
+    class Who:
+        email, name = "val@example.org", ""
+    status, body, _ = CadApi(on.cad).get("/api/cad/responders", "", Who())
+    assert status == 200 and json.loads(body)["calls"][str(iid)]["items"][0]["crew"] is True
+
+
+def test_a_driver_the_hub_wrote_an_answer_for_keeps_their_turn(on):
+    iid = on.hub.call()
+    give(on, "val", "L92")
+    give(on, "jordan", "L92")
+    rig = on.unit("L92")
+    val = str(on.hub.id["val"])
+    on.hub.r.hub_answer(val, iid, {"id": rig, "name": "L92"})                 # taken along in it
+    on.hub.clock.t += 10
+    pick(on, iid, "L92", who=JORDAN)
+    on.hub.clock.t += 10
+    on.hub.r.hub_leave(val, iid, rig, arrived=True)                           # ... and there
+    assert crew(on, iid) == {"Val": False, "Jordan": True}
+
+
+def test_taking_back_an_automatic_answer_says_crew(on):
+    iid = on.hub.call()
+    give(on, "val", "E91")
+    pick(on, iid, "L92")
+    got = on.hub.r.set_response(str(on.hub.id["val"]), "any-phone", iid, {"status": "withdrawn", "seq": 2, "age_s": 0},
+                                True)
+    assert got["current"]["crew"] is True
