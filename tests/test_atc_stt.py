@@ -229,7 +229,6 @@ def test_the_weak_carrier_threshold(level, weak, marginal):
     assert am.MIN_CARRIER_DB == 3.0 and am.MARGINAL_DB == 6.0 and am.MIN_CARRIER_DB < am.SQUELCH_DB
 
 
-@pytest.mark.flaky(issue=616)
 def test_a_marginal_transmission_is_transcribed_and_flagged(tmp_path):
     texts = {3: "JetBlue one two three four, Westchester Tower, runway three four, clear to land"}
     app = App(replace(cfg(tmp_path), channels=FIVE))
@@ -241,7 +240,9 @@ def test_a_marginal_transmission_is_transcribed_and_flagged(tmp_path):
         seg = sq.feed(f) or seg
     assert seg.marginal and not seg.weak
     app._segment(Channel(118.575, CH), seg)
-    assert wait(lambda: any(r.get("atc_text") for r in app.cad.comms_query({"type": ["radio"]})["rows"]), 10)
+    # the text is in first and the carrier just after it, which is what "atc_weak" comes from (#616): wait for both
+    assert wait(lambda: any(r.get("atc_text") and "atc_weak" in r
+                            for r in app.cad.comms_query({"type": ["radio"]})["rows"]), 10)
     r = next(r for r in app.cad.comms_query({"type": ["radio"]})["rows"] if r["channel"] == CH)
     assert r["status"] == "done" and r["atc_weak"] is True and 3 <= r["carrier_db"] < 6
     assert r["atc_text"] == "JetBlue 1234, Westchester Tower, runway 34, cleared to land"
