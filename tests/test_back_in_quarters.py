@@ -327,6 +327,7 @@ def test_a_rig_that_never_went_is_not_shared_as_on_its_way_back(tmp_path):
     (("M7",), "", "on_location", "AQ"),           # beside another department's
     ((), "E62", "on_location", "AQ"),             # another of ours was on it earlier
     (("E62",), "", "on_location", "AQ"),          # ... or the county lists one nobody put on
+    ((), "2391", "on_location", "AQ"),            # beside a chief's car: the time may be the chief's
 ])
 def test_the_calls_own_time_is_the_one_rigs(tmp_path, listed, also, word, got):
     r = AutoRig(tmp_path)

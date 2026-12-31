@@ -68,7 +68,8 @@ def heard(rows, uid: int, since: float) -> float | None:
 
 def alone(rows, lists, uid: int, iid: int, aliases: dict) -> bool:
     """Was it the only rig on this call for its whole length: no other of ours put on it or listed by the county, then
-    or since, and no other department's. A chief's car of ours, a placeholder and a department entry are no rig.
+    or since, and no other department's. A chief's car counts as another: the call's time may be the chief's. A placeholder
+    and a department entry are no rig.
     aliases: the feed's {code: our unit}. A listed code nobody knows is some other rig."""
     from sizeup.cad.sources import is_placeholder      # (sources imports the store, which imports this)
     if not rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outside_assignments'", ()) or rows(
@@ -76,8 +77,7 @@ def alone(rows, lists, uid: int, iid: int, aliases: dict) -> bool:
         return False
 
     def rig(u) -> bool:
-        return u["id"] != uid and not lists.placeholder(u["name"]) and not (
-            u["kind"] == "chief" and lists.department_of(u["name"]) == HOME_DEPARTMENT)
+        return u["id"] != uid and not lists.placeholder(u["name"])
 
     if any(rig(u) for u in rows("SELECT u.* FROM assignments a JOIN units u ON u.id = a.unit_id "
                                 "WHERE a.incident_id = ?", (iid,))):
