@@ -333,11 +333,11 @@ def test_with_the_rig_from_far_or_without_location_puts_nothing_on(tmp_path, how
                                      "why": "no_location"}
 
 
-def test_only_who_may_be_asked_about_a_rig_puts_one_on(tmp_path):
+def test_only_a_driver_of_a_rig_puts_it_on(tmp_path):
     hub = All(tmp_path)
     inc = empty(hub)
     with hub.cad.store.tx() as db:
-        db.execute("UPDATE operators SET rank = '' WHERE email = ?", (CY,))
+        db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (CY,))
     hub.there(inc=inc)
     assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy) is None
 
@@ -433,15 +433,6 @@ def test_scene_rigs_come_in_two_groups_by_the_driver_list(tmp_path):
     with hub.cad.store.tx() as db:
         db.execute("UPDATE operators SET rigs = 'E60' WHERE email = ?", (CY,))
     assert offered() == {"E60"} and "L31" in offered("scene_others")
-
-
-def test_crew_with_the_rig_never_puts_it_on(tmp_path):
-    hub = All(tmp_path)
-    inc = empty(hub)
-    with hub.cad.store.tx() as db:
-        db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (CY,))
-    hub.there(inc=inc)
-    assert hub.on(inc, "E60") is None and hub.mine(inc, hub.cy) is None
 
 
 def tie_from_before(hub, email=DEE, unit="E60"):
