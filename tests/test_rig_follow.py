@@ -1379,3 +1379,23 @@ def test_the_any_order_test_reaches_what_it_is_for(tmp_path):
     hub.with_rig(second)
     sends(hub, "picked")
     assert hub.on(second, "E60") is None and hub.mine(second, me[0])["why"] == "busy"
+
+
+def test_everybody_is_asked_which_rig_and_only_drivers_and_officers_where_they_are(tmp_path):
+    hub = All(tmp_path)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '', rank = '' WHERE email = ?", (CY,))
+    assert hub.r.rigs.may(hub.cy) and hub.f.sharing_of(hub.cy, PC) is None
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rank = 'lt' WHERE email = ?", (CY,))
+    assert hub.f.sharing_of(hub.cy, PC) == "unasked"
+
+
+def test_crews_with_the_rig_is_never_noted_as_having_put_it_on(tmp_path):
+    hub = All(tmp_path)
+    inc = empty(hub)
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (CY,))
+    hub.there(inc=inc)
+    mark = hub.f._mark((hub.cy, PC))
+    assert mark["in_rig"] and not mark.get("put") and hub.on(inc, "E60") is None

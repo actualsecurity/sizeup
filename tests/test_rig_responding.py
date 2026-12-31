@@ -13,7 +13,7 @@ from sizeup.api.v1.switches import Switches
 from sizeup.cad import rigs as rig
 from tests.test_api_v1_rigs import fits
 from tests.test_chief_cars import a_call
-from tests.test_rig_follow import FAR_AWAY, PD, DEE, All, empty, place, tied
+from tests.test_rig_follow import CY, DEE, FAR_AWAY, PD, All, empty, place, tied
 from tests.test_rig_location import person, status_of, uid
 
 
@@ -983,3 +983,54 @@ def test_the_position_answer_and_my_rig_carry_the_phase(hub):
     assert got["phase"] == "at_firehouse"
     fits("RigFixResult", got)
     assert put("/api/v1/me/rig/phone", {"in_rig": True})["my_rig"]["phase"] == "at_firehouse"
+
+
+def crew(hub, email=CY):
+    """Cy is crew: an officer, so asked for his location, with no rig on his drivers list (#1678)."""
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = '' WHERE email = ?", (email,))
+    assert hub.r.rigs.located(hub.cy)
+
+
+@pytest.mark.parametrize("mode", ["60control", "pcfd"])
+def test_crew_alone_in_the_rig_gives_a_place_and_no_status(hub, monkeypatch, mode):
+    """#1678: all the signs, from a phone whose person does not drive the rig: no status, nothing to the dispatcher."""
+    monkeypatch.setattr(hub.cad.auto, "mode", lambda: mode)
+    hub.yes(hub.cy, "phone-cy")
+    crew(hub)
+    inc = empty(hub)
+    county(hub, inc, "E60")
+    pick(hub, inc, "E60", hub.cy, "phone-cy")
+    for north in (20, 20):
+        hub.near_call(hub.cy, "phone-cy", north)
+    key_up(hub)
+    for north in (400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)
+    assert not responding(hub) and not steps(hub) and assignment(hub)["enroute_at"] is None
+    assert not hub.cad.store.q("SELECT 1 AS x FROM auto_steps WHERE kind = 'rig?'")
+    assert "E60" in hub.cad.positions()                                # their phone is still the rig's place
+
+
+@pytest.mark.parametrize("mode", ["60control", "pcfd"])
+def test_with_a_driver_in_the_rig_only_the_drivers_phone_sets_the_status(hub, monkeypatch, mode):
+    monkeypatch.setattr(hub.cad.auto, "mode", lambda: mode)
+    hub.yes(hub.cy, "phone-cy")
+    crew(hub)
+    inc = answered(hub)
+    pick(hub, inc, "E60", hub.cy, "phone-cy")
+    for north in (20, 20):
+        at(hub, north)
+        hub.near_call(hub.cy, "phone-cy", north)
+    key_up(hub)
+    for north in (400, 700):
+        hub.near_call(hub.cy, "phone-cy", north)                      # crew first
+    assert not responding(hub) and not steps(hub)
+    for north in (400, 700):
+        at(hub, north)
+    said = hub.cad.store.q("SELECT ref FROM auto_steps WHERE source = 'rig' AND kind IN ('status', 'rig?')")
+    assert [s["ref"].partition(":")[2] for s in said] == [hub.dee]
+    assert responding(hub) is (mode == "60control")
+    assert hub.f._mark((hub.cy, "phone-cy"))["in_rig"]                  # crew is in it too
+    hub.f.not_in_step(hub.dee, uid(hub.cad, "E60"), inc["id"])          # crew's phone doesn't hold what Dee takes back
+    if mode == "60control":
+        assert not responding(hub)

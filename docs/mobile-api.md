@@ -1791,7 +1791,8 @@ feature, or with an older hub or app, the choice works as today.
 | `PUT /api/v1/me/rig/position`, `.../rig/phone` | unchanged requests; `phase` and `ask` in what comes back |
 | `GET /api/v1/rigs` | optional `people`: who is on the way or at a firehouse |
 
-**Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1: they never stand
+**Who.** A driver or an officer, or anybody with a drivers list, who is **not** tied to a unit. Being asked which rig
+(10.3, everybody) asks nobody else for their location. A tied person has 6.1: they never stand
 for another rig. On their way to the firehouse they can be shown in their own car, with their own yes (below).
 
 **Consent.** `rig_sharing` is in the snapshot only for those people (and a tied person's chosen phone,
@@ -3351,6 +3352,7 @@ person the rigs they drive, in Settings > Users beside the qualifications: any n
 any kind, utility and marine too; never a placeholder, another agency's unit or a chief's car (that is 6.1's tie).
 
 - **Who is asked:** everybody active, after "to the station", with or without a list, a rank or a qualification.
+  This asks nobody for their location: that stays with drivers and officers (6.2).
 - **Two groups** (`rig_choice`). `drives: true`: `rigs` is the units of their driver list that can be taken then.
   `drives: false` (no list): `rigs` is their company's, main one first. `others` is every other available rig, for both;
   the app shows them under "Other rigs". No list and no company: `rigs` is empty and all are in `others`.
@@ -3361,7 +3363,8 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
   never puts it on a call, sets its status or keeps it on, and never makes it the "own unit" of a bare "To station".
   "Responding with the rig" by crew is an answer and, by the same signs as anybody's, their place in the rig: their
   phone may give the rig's place, after a driver's, and only while no driver's phone is fresh. `my_rig.waits` then says
-  only that their own place in the rig waits for the radio. A chief drives their own car.
+  only that their own place in the rig waits for the radio. Crew's phone never sets the rig's status or tells the dispatcher
+  anything. A chief drives their own car.
 - **Only the list makes a driver** (#1678). No company, rank, qualification (ECC, LCC, RCC are titles shown with the
   name), tie or unit shown with them does. A chief's own car is apart. `driverlists.drives()` says it, for manned rigs
   and crew. Who is offered a rig is a separate question, answered as the table below.
