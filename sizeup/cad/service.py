@@ -748,6 +748,7 @@ class Cad:
             self.log(f"CAD: radio log: {type(e).__name__}")
         self.outside.heard(tid)                           # a mutual-aid unit's radio on one of our calls
         try:
+            self.auto.before_words()                      # words may take back a status taken on the sound (talking.py)
             self.auto.on_hints(self.hints.consider(tid))
             self.auto.on_radio_text(tid)                  # 60 Control sends mutual aid back: offered (mareturn.py)
         finally:
@@ -849,6 +850,16 @@ class Cad:
         if release is None:
             raise CadError("release: true or false")
         return self.auto.ma_return(iid, sid, release, _text(body, "operator", OPERATOR_MAX))
+
+    def radio_responding(self, iid: int, body: dict) -> dict:
+        """POST /api/cad/incident/<id>/radio-responding {step, responding: true | false, operator}: "talked with 60
+        Control: responding?" answered (talking.py). responding is required."""
+        sid, yes = body.get("step"), _bool(body, "responding")
+        if isinstance(sid, bool) or not isinstance(sid, int):
+            raise CadError("step: a number")
+        if yes is None:
+            raise CadError("responding: true or false")
+        return self.auto.radio_responding(iid, sid, yes, _text(body, "operator", OPERATOR_MAX))
 
     def _recheck_from(self, iid: int, units: list[dict]) -> None:
         """Units moved here from other calls: a call of theirs waiting to close goes ahead once its last unit is off (#311)."""

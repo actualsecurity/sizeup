@@ -582,3 +582,21 @@ def test_a_later_to_the_scene_elsewhere_does_not_put_the_rig_where_their_car_is(
     key_up(hub)                                             # somebody else takes the rig to the first
     hub.leave(PD)
     assert hub.place(E60) is None
+
+
+def test_not_in_the_rig_from_a_tied_phone_makes_their_answer_crews(hub):
+    with hub.cad.store.tx() as db:
+        db.execute("UPDATE operators SET rigs = 'E60' WHERE email = ?", (DEE,))
+    inc, _ = dee_going(hub, rig=E60)
+
+    def crew():
+        got = hub.go(PD, "GET", f"/api/v1/incidents/{inc['id']}/responders")
+        return next(x for x in got["items"] if x["person"]["id"] == hub.dee).get("crew")
+
+    assert crew() is None
+    before = hub.r.version()
+    hub.go(PD, "PUT", "/api/v1/me/rig/phone", {"in_rig": False})
+    assert crew() is True and hub.r.version() > before
+    before = hub.r.version()
+    hub.go(PD, "PUT", "/api/v1/me/rig/phone", {"in_rig": True})
+    assert crew() is None and hub.r.version() > before

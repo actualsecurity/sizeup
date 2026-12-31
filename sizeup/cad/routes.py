@@ -744,6 +744,19 @@ class Routes:
         except Exception as e:  # noqa: BLE001 - not kept this time: tried again next build
             self.log(f"routes: trips not kept ({errkind(e)})")
 
+    def drive_of(self, unit: str, incident_id: int) -> tuple[float, str, float | None] | None:
+        """(drive seconds, "road" | "line", None) of the unit's route to the call from where it set out; a route worked
+        out again on the way: (what was left then, ..., from when). None: no route. Changes nothing (talking.py)."""
+        with self._lock:
+            if not self._loaded:
+                self._load()
+            e = self.cache.get((unit, incident_id))
+            if e is None:
+                return None
+            mv = e.get("move")
+            again = e.get("why") != "new" or e.get("from") == "fix"
+            return e["s"], e.get("by", "road"), (mv["t0"] if mv else e["at"]) if again else None
+
     def path_of(self, unit: str, incident_id: int) -> list | None:
         """The road path the unit's route to a call last had (streetspot: the way it came), or None."""
         with self._lock:

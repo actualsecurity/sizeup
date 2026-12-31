@@ -14,12 +14,19 @@ items:
     place: {id: example-engine-1, name: Example Engine Co. 1}
     rig: {id: "3", name: E99}
     updated_at: 1767225660.0
+  - person: {id: "9", name: Robin Sample, callsign: ""}
+    status: responding
+    to: station
+    eta_at: null
+    rig: {id: "3", name: E99}
+    crew: true
+    updated_at: 1767225675.0
   - person: {id: "12", name: Casey Example, callsign: ""}
     status: not_coming
     to: null
     eta_at: null
     updated_at: 1767225690.0
-counts: {to_station: 1, to_scene: 0, arrived: 0, not_coming: 1}
+counts: {to_station: 2, to_scene: 0, arrived: 0, not_coming: 1}
 qual_counts:
   - {id: ecc, short: ECC, name: Engine Company Chauffeur, coming: 1, to_station: 1}
   - {id: lcc, short: LCC, name: Ladder Company Chauffeur, coming: 0, to_station: 0}

@@ -952,6 +952,8 @@ A station proves who it is to the hub twice on every request:
 | A station's own token | `sz1.<id>.<secret>`: the format version, the station id, 43 random characters (256 bits) | `SIZEUP_STATION_TOKEN` in `/etc/sizeup/station.env` (root 0600), as before | only its SHA-256, in `hub.sqlite` table `stations` | every `/api/station/` route, as station `<id>` |
 | Its status token | 64 hex digits: HMAC-SHA256 of the token (`python -m sizeup.cloud.health status-token`) | nowhere: it is the deploy check's GitHub secret `SIZEUP_STATUS_TOKEN` | only its SHA-256, same row | `GET /api/station/status` only |
 | Cloudflare Access service token | a Client ID and Secret | `SIZEUP_ACCESS_CLIENT_ID` / `_SECRET` in `station.env` | nothing (Cloudflare checks it) | the `/api/station/` path at the edge |
+| A speech-to-text worker's token | `sw1.<id>.<secret>` | (on the GPU worker) | SHA-256, `stt_workers` | `/api/station/stt/` only |
+| Tapout's key (the ring detector, not a station) | `tp1.<id>.<secret>`, made in Settings > Platform > Stations > Tapout | (on the device) | SHA-256, `tapout_keys`, made by the first add | `POST /api/station/tapout/events` and `GET .../hello` only; its own Access service token ([mobile-api.md](mobile-api.md) 4.2) |
 
 The hub never stores a station's token, only `sha256(token)`. A hash of 256 random bits can't be turned back or
 guessed, so a slow password hash or a pepper would add nothing: those protect secrets a person chose. A copy of
@@ -960,10 +962,19 @@ guessed, so a slow password hash or a pepper would add nothing: those protect se
 nothing about the token. The token is shown **once**, when it is issued, and can't be read back: lose it and you
 Rotate.
 
-**One station until multi-station.** Per-station state, outbox cursors and jobs come with design steps A2-A4. Until
-then the hub takes one station, its **primary**: another station's events, state, jobs, aircraft and vessels are refused
+**One station until multi-station.** The hub keeps each station's state apart (`sizeup/cloud/stationstate.py`, #1071
+H1): its status, clock, outbox cursor, talkers and job queue, so a job goes to one station (the primary unless another
+is named) and only that one can answer it. It still takes one station, its **primary**, until #1071 H3: another station's events, state, jobs, aircraft and vessels are refused
 with `409` reason `multi_station_off`, logged once an hour, and shown on Settings > Platform > Health and the Stations
-card. Its hello, status and logs (its own stream) still go through.
+card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more.
+
+`Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
+coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never
+"working" or "idle".
+
+Kept in `hub.sqlite` meta: `station_cursor:<id>` (`[epoch, seq]`) with, for the primary, `station_epoch` /
+`station_seq` and `station_cursor_of` in the same statement, so a hub rolled back to a build before this goes on from
+the same event; `station_update:<id>`, its updater's last word, for a takeover in the middle of a switch.
 
 Which one is the primary is kept in `hub.sqlite` meta `station_legacy_id` (the key is named for the shared token the
 hub once had, and an older build reads it after a rollback). With no record, the primary is the station added first
@@ -2537,6 +2548,21 @@ Incidents come in from ranked sources. The interface is in `sizeup/sources/__ini
     closed, or more than 20 min after its dispatch, records its times and asks "close?" (one click), never closing it.
   - Each step is an `auto_steps` row with its source (county, radio) and a one-click undo
     (`POST /api/cad/incident/<id>/auto-undo`); undoing a close puts back the units it released.
+  - **Responding from talking** (#1614, `sizeup/cad/talking.py`, its own switch in Settings > Dispatch, on): a
+    Dispatched rig of ours whose own radio talks with 60 Control after the page (60 Control answers within 20 s, or
+    called it) goes Responding at that time, also when its words weren't understood or there are none; shown
+    "unconfirmed" until its words, the county, a person or its location agree. Not set when the exchange
+    or a line before it says something else (the rig's words, or anybody telling it or all units to hold, stay, cancel
+    or go back), or 60 Control holds or cancels in it. Once set, only a corrected text of those, the radio turning out
+    to be another rig's, or the rig itself saying it isn't going takes it back.
+    More than 10 minutes after the rig was on the call, or when the call it means isn't clear, it is asked ("E61
+    responding?"). The place said picks between calls. A rig put on a call later gets its earlier exchanges since the
+    page on the call's radio log, and the same rule over them. Undo holds; a person's change wins.
+  - **On scene from talking** (#1614, same module, its own switch, on): a Responding rig whose own radio talks with
+    60 Control again, once half the drive to the call has passed (the maps' road estimate, or a live fix at the call),
+    goes On scene at that time, "unconfirmed". Its own words saying "location" with no other unit named need no
+    answer; too early for the drive, they are asked ("E61 on scene?"). A live fix alone sets nothing. A release of
+    all other units asks about an unconfirmed one, and the export counts no unconfirmed on-scene time.
 - **A person wins:** a unit a person touches on an incident (marked before the change), and an incident a person reopens,
   are left alone by automation from then on (`manual_edits`, `unit:<code>` / `close`), but for a release newer than what
   the person did with the unit (above).

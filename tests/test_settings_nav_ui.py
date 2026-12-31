@@ -26,7 +26,7 @@ SUBS = {
     "app/console": ["General", "Alerts", "Records"],
     "app/users": ["People", "Activity"],
     "platform/health": ["Health", "Logs"],
-    "platform/stations": ["Stations", "Adapter", "Receivers", "Squelch", "Signal"],      # (Hub link: not on the hub)
+    "platform/stations": ["Stations", "Adapter", "Tapout", "Receivers", "Squelch", "Signal"],      # (Hub link: not on the hub)
     "platform/stt": ["Workers", "Engines and re-run", "Channel engines"],
     "platform/alerts": ["Pushes", "Intel"],
 }

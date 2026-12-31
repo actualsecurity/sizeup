@@ -690,51 +690,80 @@ writes (see Scope).
 
 **Live updates** (#561): a change kind `incoming_page` (id `current`); the app refetches the GET.
 
-### 4.2 Later: the ring device posts to the hub (#1230, designed, not built)
+### 4.2 The ring device posts to the hub (#1230)
 
-Today the ring device publishes to ntfy, which reaches subscribers **without the hub**. Later its firmware also, then
-mainly, posts to the hub. **Nothing changes until the admin says so**, and the hub still never publishes to the
-device's topics.
+The ring device (Tapout) keeps publishing its crew page to ntfy, which reaches subscribers **without the hub**. With a
+key made for it, it also posts each event to the hub. **With no active key nothing changes**, and the hub still never
+publishes to the device's topics. Code: `sizeup/cloud/tapout.py` (key and routes), `sizeup/prealert.py` (pairing and
+health).
 
-**Route.** `POST /api/ringer/events`, a surface of its own (not `/api/v1`, which is for people's devices, nor
-`/api/station/`).
+**Routes.** `POST /api/station/tapout/events` and `GET /api/station/tapout/hello` (`{ok, device}`: the key works; writes
+nothing and is not counted as heard). Under `/api/station/`, as the speech-to-text workers' routes are, so the edge's bot
+rule already leaves them out; their own Cloudflare Access application and service token.
 
-**Credential.** Two, both only for this: a Cloudflare Access service token on a path-scoped application for
-`/api/ringer/` (added by a person), and a random 256-bit bearer the hub stores only hashed. A platform admin makes,
-rotates (two valid during the change) and revokes it in Settings. It can post these events and nothing else: it reads
-nothing, and every other surface refuses it, as this one refuses every other credential. A stolen one could raise false
-alerts for everyone, so the route is rate limited, refusals are logged, and revoking takes effect on the next request.
+**Key.** `tp1.<id>.<secret>`, the scheme of the stations' and workers' tokens: a platform admin makes it (Settings >
+Platform > Stations > Tapout), it is shown once and stored as a hash. Rotate: the old one works until the new one's first
+event, 24 h at most. Revoke: refused from its next request. It opens those two routes and nothing else; no other token
+opens them. One key is active at a time. It is not a station: it has no row, and no part in which station is the hub's,
+in coverage or in updates.
 
-**Events.**
+**Event** (JSON, 4 KB at most).
 
 ```json
-{"id": "7f3a9c21-184", "type": "ring", "ago_s": 0.8, "test": false}
+{"v": 1, "id": "7f3a9c21-184", "type": "ring", "ago_s": 0.8, "at": 1767120000, "test": false,
+ "code": "", "title": "", "text": "", "status": {}}
 ```
 
-`type`: `ring`, `heartbeat`, `boot`, `fault`, `recovered`; a fault or recovery carries a short code. `id` is a random
-value picked at each boot and a counter, so a restart never reuses one. `ago_s` replaces the device's clock: a ring
-older than the pre-alert window is recorded and alerts nobody.
+- `type`: `ring`, `heartbeat`, `boot`, `fault`, `recovered`, `note`.
+- `id`: at most 40 of letters, digits, `.`, `-`, `_`; random at each boot, then a counter. A retry sends the same one.
+- `ago_s`: seconds since it happened (the hub's clock decides). `at`: the device's own clock for a ring, the same second
+  its crew message names; left out while the clock isn't set.
+- `code`: `line_stuck`, `not_armed`, `low_memory`, `page_failed`, `page_late`, `ntfy_refused`, `restart_unexpected`,
+  `update`, `other` (one the hub doesn't know is taken as `other`). `title` (200) and `text` (1400).
+- `status`, on every type: `version, up_s, boots, seq, armed, line (idle|active|stuck), rssi, wifi_drops, heap,
+  heap_block, rings, ignored, ring_mode, ring_min_ms, ntfy (ok|refused), hub_failed`. Unknown fields are ignored; a known
+  one of the wrong type refuses the event.
 
-**Idempotency.** One `id` is one event. A repeat answers 200 `duplicate` and does nothing. The hub answers 200 only once
-the event is committed by the leader, with what became of the app alert (`queued`, `none`).
+**Answer.** 200 `{ok, id, duplicate, prealert}` only once the leader has committed it (`prealert`: the pre-alert's id for
+a ring, else null). 400 bad event (don't retry), 401 `{error, reason}` (`no_token`, `token_unknown`, `token_revoked`),
+413, 429 (too many refused requests; a good key is always served), 503 (not the leader, or the pre-alert is off: send the
+same `id` again).
 
-**Heartbeat.** Every 5 minutes, with whether the detector is armed (#608). After 15 minutes of silence, Health warns and
-the hub's own status push goes out (never the device's topics). Today's heartbeat is every 6 hours.
+**One ring, one pre-alert.** Whichever path's copy comes first makes the pre-alert (one row, one alert, one log line);
+the other only records its arrival, and changes nothing of the row. With a key, a ring within 3 s of one already
+recorded **is that ring**, whatever its path or id: after a restart the device may send it again under a new id, and it
+can't page twice within 8 s of the line going quiet. The copies are paired:
 
-**Hub down or mid-deploy.** A deploy answers 503 for a short time; an outage answers nothing. So ntfy stays:
+- by the ring time both name (the hub event's `at`; in the ntfy message, "at YYYY-MM-DD HH:MM:SS EDT", read in the zone
+  it names), at most 3 s apart;
+- when one of the two names none, the newest unpaired copy of the other path that rang within 2 minutes;
+- without a time, one to one and never more than 10 minutes apart; test rings only with test rings, always.
 
-1. **Side by side (recommended first).** The device sends every ring to ntfy and to the hub at once, with the same `id`
-   in the ntfy message. The hub takes whichever arrives first and drops the other: one pre-alert, one app alert. A
-   member with both apps hears both, as before this step.
-2. **Fallback (later, if the admin wants less noise).** The device posts to the hub first and publishes to ntfy only if
-   there is no 200 within 3 s, or the 200 says no app alert will go (`none`). If the hub did accept and only the answer
-   was lost, the shared `id` still makes one pre-alert.
+An `id` (or ntfy message id) seen before does nothing, also after a restart. A ring older than the pre-alert window is
+recorded and alerts nobody. Both arrival times are kept (table `prealert_copies`); Settings shows which came first. A
+press of the incoming-page button (4.1) joins the ring whichever copy makes it.
 
-Either way it keeps retrying the POST with the same `id` for the pre-alert window. The ntfy fallback reaches only people
-still subscribed there, so members keep that subscription for as long as it is the fallback. The hub keeps reading ntfy
-throughout, so turning the new path off (revoke the credential) returns to today.
+**Health.** A heartbeat every 5 minutes. The hub path is **in use** once the active key has posted. Then each of these
+is its own Health alert, several at once if they hold, pushed to our own status topic (one alert kind, `tapout`, muted
+for a time only):
 
-**Needed first:** push delivery proven (#563), and a firmware release in the device's own repository.
+| alert | severity | holds while |
+|---|---|---|
+| `tapout:detector` | critical | the detector can't see a ring: the line is stuck, or not armed. A heartbeat ends it only when it says `armed: true` and the line isn't stuck (#608) |
+| `tapout:ntfy` | critical | ntfy refuses the crew page: from any event whose `status.ntfy` is `refused` until one says `ok`. Once the device has been silent on the hub path for 15 minutes it is worded as last reported, with the time |
+| `tapout:page:<ring>` | warning | 15 minutes after the first report of a real ring the crew was not paged for, one alert a ring: `page_failed`, or by title "Pre-alert NOT sent", "Undelivered call before restart", "ntfy quota exceeded -- CREW PAGE LOST", "ALERT DELIVERY FAILED" (not of a simulated ring). The ring is told apart by the time its report names, else by the report's words; told again, or by the other path, it is not pushed again. Never "Recovered" |
+| `tapout:silent` | warning | nothing heard by either path for 15 minutes, counted from no earlier than the hub's start; one already open stays open across a restart |
+| `tapout:fault` | warning | the newest other fault, or an unexpected restart: the next heartbeat ends it. The restart report (a `fault`, `restart_unexpected`) counts as ntfy's "Tapout restarted UNEXPECTEDLY" does, and so for its crash report |
+
+A heartbeat from a device up less than 60 s (`status.up_s`) that says "not armed" raises nothing: it arms after 3 s of
+quiet line, and its own "Ring detector NOT armed" fault comes at 60 s. A status message that still comes by ntfy counts
+as heard and changes neither the window nor which "last heard" is shown. Critical ones are reminded as other critical
+alerts are. Revoking the key ends all of them ("No longer watched", not "Recovered"), and the health is what the ntfy
+status topic says again.
+
+**On the device** (its own repository). The crew page is sent first; the hub post starts once that first attempt has
+ended and retries with the same `id` for 2 minutes. Status messages go to the hub, and to ntfy when the hub didn't take
+them. With no key on the device none of this runs.
 
 ### 4.3 Device push: the contract (#563)
 
@@ -2933,6 +2962,12 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
   ([#1401](#in-the-rig-until-they-arent-1401)).
 - With `driver_lists`, a person with a list of the rigs they drive is offered only those
   ([§10.5](#105-profiles-and-titles-1273)).
+- **Crew** (#1678). `Response.crew: true`: as far as is known, this answer is not the rig's driver. With `driver_lists`:
+  the rig isn't on the person's driver list and isn't their own chief's car (also when they are the only one with it), or another of its drivers named
+  it on this call before them and still does. Without it: somebody else named it first. "Before" is when each first
+  named that rig on the call, so an answer sent again keeps its turn. One who stops coming, takes another rig or said
+  "Not in the rig" no longer has it, and is `crew` itself: an answer naming the rig without `crew` is always its driver's.
+  It can still be picked, and it changes nothing about the rig's place.
 
 #### A chief's answer puts a unit on the call (#1422)
 
@@ -3348,6 +3383,9 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
 
 - **What it does:** after "to the station" that person is offered only the units on their list that can be taken then
   (`rig_choice.rigs`, `from_list`). Having a list is enough to be asked, without a rank or a driving qualification.
+- **Only the list makes a driver** (#1678). No company, rank, qualification (ECC, LCC, RCC are titles shown with the
+  name), tie or unit shown with them does. A chief's own car is apart. `driverlists.drives()` says it, for manned rigs
+  and crew. Who is offered a rig is a separate question, answered as the table below.
 - **No list** (the start, for everyone): see the table below.
 - **It puts nobody in a rig.** Which one they are in still comes from their pick and the firehouse rule.
 - **Beside the tie (6.1).** The tie stays what it is, "this person's phone is that rig's", one person a unit; a list is
@@ -3369,17 +3407,13 @@ one rig's list. A pick made before a list or a qualification changed stands.
 
 | The person | Offered | Counts as driving |
 |---|---|---|
-| has a list | the list and the unit they are tied to | those |
-| no list, a rank or a driving qualification | every unit, as today | the kinds their driving qualifications stand for |
+| has a list | the list and the unit they are tied to | the list |
+| no list, a rank or a driving qualification | every unit, as today | none |
 | no list, neither | not asked (as today) | none |
 
 Only a list narrows the choice. Without one, a rank or a title changes nothing in what is offered; a pick outside a
-person's kinds is kept and shown, and alone never makes a rig manned.
+person's list is taken only as below, and alone never makes a rig manned.
 
-- **Kinds.** Each qualification says which unit kinds it stands for, a setting the admins keep beside it (`kinds` in
-  `POST /api/cad/settings/profiles`, list `quals`), never in code. **None is set to start, and none means every kind**,
-  so nothing changes until an admin sets them. With kinds set, a kind no driving qualification names (utility, marine,
-  say) still counts for anyone who holds a driving qualification and has no list.
 - **A pick sent again** (a new ETA) keeps the rig of the standing answer on that call, whatever the list says by then.
   A rig no longer on the list is kept only while the standing answer still has it: "To station" said again without a rig
   drops it, and it can't then be picked again.
@@ -3391,7 +3425,8 @@ person's kinds is kept and shown, and alone never makes a rig manned.
   their company's rig (the backup while it is out of service), as above, whatever their list says. Nothing takes it
   for them when it is not on their list: after "to the station" or "with the rig" they are offered their list, their
   company's rigs in it first, in the company's order (after those dispatched to the call; spares last).
-- **The tie** (6.1) stays. It counts as one more rig on the list.
+- **The tie** (6.1) stays. In what is offered it counts as one more rig on the list; it makes nobody its driver,
+  except of a chief's own car.
 
 The web console's On duty and Responding lists show the same (`GET /api/cad/responders`, #1342): the short forms after
 the name, rank first, the full names and the company on hover. The wall board has neither list.
@@ -3423,15 +3458,15 @@ staging, out at or cancelled en route; the app's own word stamps none), one disp
 back sooner once it has been in quarters since that clear: not by the status that comes with the clear or the call's
 close, by the app's own word, or one that a later status puts it out again from.
 
-**The unit a person counts for** comes from one function, `profiles.primary_units()` (#1438), the
+**The unit a person counts for** (it makes nobody its driver, #1678) comes from one function, `profiles.primary_units()` (#1438), the
 backup included: a chief officer's own car; else the first rig of their company that is not out of service or retired
 (all out: the first); else the one set for them; else the one their phone is tied to. An unmanned rig stays its
 members' unit. The function here takes its answer and works nothing out itself. With profiles off only the tie counts.
 
-**Who drives a rig:** it is on their driver list (#1393), or the tie (6.1), which counts as a list of one; with no list,
-a driving qualification counts for the unit they count for and for no other, and with `driver_lists` only when that
-unit is of a kind the qualification stands for (#1475, [10.5](#105-profiles-and-titles-1273)). A person with neither counts for nothing.
-**One person mans one rig.**
+**Who drives a rig:** it is on their driver list (#1393), and nothing else says so (#1678): no company, rank,
+qualification, tie or set unit. A chief's own car is apart: the chief it is set for or tied to drives it. Without
+`driver_lists` there are no lists, so only chiefs' cars have a driver. The unit a person counts for only says which of
+their rigs is first. **One person mans one rig.**
 
 | The person | The rig they count for | Other rigs they drive |
 |---|---|---|
@@ -3495,8 +3530,7 @@ coming" never takes the place of an answer to another call):
   meanwhile, but never as a driver: while they are on their way they are in `crew_coming`, a number beside whatever
   state the rig has, and where nothing else is known about it the state is `crew_coming`. Never "Driver coming". There
   (as above) they leave that number, and are in none unless on duty, when `crew` counts them as anyone; a rig with
-  nothing else known then has no object again. For a pick, a driving qualification with no list drives any rig of
-  the kinds it stands for (#1475; none set: any).
+  nothing else known then has no object again.
 - **A rig they count for and do not drive** (the company's rig is out of service and its backup is not on their list):
   they man none, and the rigs they do drive are `could_be`.
 - **No unit to count for:** on duty at a firehouse where exactly one rig on their list is kept (not counting one out
@@ -3571,8 +3605,8 @@ one person's: `manned` with no `by` says, on the website too, that its chief is 
 
 | Flag | When off |
 |---|---|
-| `profiles` | no company, qualification or primary unit: only driver lists and ties count, and `by` has no titles |
-| `driver_lists` | no lists: qualifications and ties count |
+| `profiles` | no company or primary unit: a driver list and the unit counted for still do, and `by` has no titles |
+| `driver_lists` | no lists: only a chief's own car has a driver |
 | `area` | nobody counts as in the area; no `area` number |
 | `rig_choice` | no rig is picked: answers count only by the no-rig row |
 | `response_location` | no phone is seen at a firehouse and nobody is `in_rig`: only "arrived" or duty makes a comer `manned` |

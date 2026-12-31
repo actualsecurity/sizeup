@@ -20,6 +20,11 @@ def test_older_apps_read_what_they_did():
                                                                      "seq", "age_s"}
 
 
+def test_crew_is_optional_on_an_answer():
+    schema = load("schemas/Response.yaml")
+    assert "crew" in schema["properties"] and "crew" not in schema["required"]
+
+
 def test_what_became_of_my_unit():
     schema = load("schemas/MyUnit.yaml")
     assert schema["properties"]["state"]["enum"] == ["waiting", "on", "not_put", "off"]
