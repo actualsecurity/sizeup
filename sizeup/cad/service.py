@@ -2105,8 +2105,10 @@ class Cad:
         moved = self.store.assign(iid, [u["id"] for u in units], operator,
                                   verb="added to the assignment" if kind == "add_on" else "", by=PERSON)
         self._recheck_from(iid, units)
-        return self._send(iid, text, units, operator, channel, "add-on" if kind == "add_on" else "dispatch", moved,
-                          remarks, plan)
+        out = self._send(iid, text, units, operator, channel, "add-on" if kind == "add_on" else "dispatch", moved,
+                         remarks, plan)
+        self._answers_follow()                         # (#1689: after the alert)
+        return out
 
     def upgrade(self, iid: int, body: dict) -> dict:
         """Re-dispatch with new information: optional new type/subtype, a line of new information,
@@ -2156,7 +2158,9 @@ class Cad:
         self._by_hand(iid, [u["id"] for u in units], operator)
         moved = self.store.assign(iid, [u["id"] for u in units], operator, verb="dispatched (upgrade)", by=PERSON) if units else []
         self._recheck_from(iid, units)
-        return self._send(iid, text, units, operator, channel, "upgrade", moved, remarks, plan)
+        out = self._send(iid, text, units, operator, channel, "upgrade", moved, remarks, plan)
+        self._answers_follow()
+        return out
 
     def attach(self, iid: int, body: dict) -> dict:
         """Units on an event with no dispatch (a notice: a hydrant, a closure).
@@ -2176,7 +2180,19 @@ class Cad:
         if body.get("status") is not None and status not in self.lists.status_ids:   # '' or unknown
             self._add_check(iid, [], status)                     # "status: RS (Responding) or OL (On location)"
         with self.auto._lock:                            # never between automation's look and its write (#1385)
-            return self._attach(iid, body, status, [self.store.unit(u["id"]) for u in units])
+            out = self._attach(iid, body, status, [self.store.unit(u["id"]) for u in units])
+        self._answers_follow()
+        return out
+
+    def _answers_follow(self) -> None:
+        """After a person's action that may have moved a rig: the answers naming it go now (follow.py, #1689)."""
+        follow = getattr(self, "follow", None)
+        if follow is None:
+            return
+        try:
+            follow.moved_now()
+        except Exception as e:  # noqa: BLE001 - what the person did stands; the next look follows
+            self.log(f"CAD: moved answers: {type(e).__name__}")
 
     def _attach(self, iid: int, body: dict, status: str, units: list[dict]) -> dict:
         here = [u["name"] for u in units if iid in u["incident_ids"]]
@@ -2301,6 +2317,7 @@ class Cad:
         if was and out.get("incident_id") != was:
             self.auto.recheck_close([was])               # the last unit off a call that waits to close (#311 N1)
         self.auto.sweep()                                # a rig's pair on a full department call (fulldept.py)
+        self._answers_follow()
         return out
 
     def _placeholder_status(self, u: dict, status: str, body: dict, op: str) -> dict:
@@ -3652,12 +3669,13 @@ class Cad:
                         self.store.on_assigned(iid, [n for _, n in moved])
                 except Exception as e:  # noqa: BLE001 - the move stands whatever a listener does
                     self.log(f"CAD: page split: {type(e).__name__}")
+            self.auto.on_page(iid, d["units"], r["at"], named=True)
+            if moved:                                   # after the new call's alert: it comes first
                 try:
                     if app is not None:
                         app.rigs_moved(was, iid, [u for u, _ in moved])
                 except Exception as e:  # noqa: BLE001 - the split is made: never undone for the answers
                     self.log(f"CAD: page split: answers: {type(e).__name__}")
-            self.auto.on_page(iid, d["units"], r["at"], named=True)
 
     def _copy_marks(self, db, old: int, new: int, to: int) -> None:
         """What is kept about an assignment, copied to the split's new one: the old call's row keeps its own, or it
@@ -3709,6 +3727,8 @@ class Cad:
                     db.execute("INSERT OR IGNORE INTO incident_worked (incident_id) VALUES (?)", (to,))
             self.store._event(db, was, "status", f"{x['name']} reassigned to another event", "Paging · auto", uid, now)
             self.store._event(db, to, "status", f"{x['name']} moved here with its page", "Paging · auto", uid, now)
+            if not self.lists.placeholder(x["name"]):
+                self.store.note_move(db, uid, was, to, now)
             out.append((uid, x["name"]))
         if out:
             self.store._staffed(db, to, "Paging · auto", now)

@@ -65,6 +65,7 @@ from sizeup import area_circles
 from sizeup.cad import driverlists, profiles
 from sizeup.fence import FencedWrite, refuse
 
+LATE_TAP_S = 180.0                # a tap on a call a rig just left, from a screen not yet updated (#1689)
 RESPONDING_S = 2 * 3600.0          # "responding" ends this long after the later of the tap and the ETA
 DUTY_S = 24 * 3600.0               # duty with no end ends this long after the tap that set it
 DUTY_MAX_S = 7 * 86400.0           # duty can't be set to end later than this after the tap
@@ -725,7 +726,9 @@ class Responders:
             return None
         by_hand = [r for r in per.values() if not Responders._auto(r)]
         r = max(by_hand or per.values(), key=tap)
-        return {"id": r[0], "device": r[1], "acted_at": r[2], "received_at": r[3], "body": json.loads(r[4]), "thing": r[5]}
+        body = json.loads(r[4])
+        return {"id": r[0], "device": body.get("by_device") or r[1], "acted_at": r[2], "received_at": r[3], "body": body,
+                "thing": r[5]}
 
     def _hand(self, person: str) -> dict | None:
         """The person's last duty statement: every duty row is their own (automatic duty has none)."""
@@ -770,15 +773,25 @@ class Responders:
         # (another phone's value, or this phone's on another card of the call: seq says nothing, the tap does)
         applied = not (last is not None and last > seq and not restarted) and not (
             cur is not None and (cur["device"], cur["thing"]) != (device, thing) and cur["acted_at"] > acted)
+        carried = cur is not None and bool(cur["body"].get("moved"))
         if auto:
             applied = applied and not (cur is not None and not cur["body"].get("auto")) and not withdrawn()
+        elif carried:               # one brought from another call (#1689): their answer to this one wins, however late
+            applied = not (last is not None and last > seq and not restarted)
+            if applied:
+                db.execute("UPDATE responder_changes SET applied = 0 WHERE id = ?", (cur["id"],))
         elif cur is not None and cur["body"].get("auto"):
             applied = True
         elif cur is not None and cur["body"].get("by_hub"):       # by hand always replaces what the hub wrote
             applied = not (last is not None and last > seq and not restarted)
+        value = make(cur)
+        # (the replaced one was the only row saying when they first named this rig: they keep their turn, #1689)
+        if carried and applied and cur["body"].get("rig_at") and value.get("rig") \
+                and value["rig"].get("id") == (cur["body"].get("rig") or {}).get("id"):
+            value = {**value, "rig_at": cur["body"]["rig_at"]}
         db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, applied, "
                    "body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(make(cur))))
+                   (person, device, thing, seq, digest, acted, now, int(applied), json.dumps(value)))
         return "applied" if applied else "superseded"
 
     def _last_seq(self, person: str, device: str) -> int | None:
@@ -864,10 +877,11 @@ class Responders:
         if row is None:
             return None
         b = row["body"]
-        if b["status"] == "responding" and at >= max(row["acted_at"], b["eta_at"] or 0) + RESPONDING_S:
+        said = max(row["acted_at"], b.get("carried_at") or 0)     # ("arrived" made "responding" by a move, #1689)
+        if b["status"] == "responding" and at >= max(said, b["eta_at"] or 0) + RESPONDING_S:
             return None
         return {"person": person, "status": b["status"], "to": b["to"], "eta_at": b["eta_at"],
-                "updated_at": row["acted_at"],
+                "updated_at": said,
                 **({"place": self._place(b["place"])} if b.get("place") else {}),
                 **({"rig": b["rig"]} if b.get("rig") else {}),
                 **({"by_hub": True} if self.scene and b.get("by_hub") else {}),
@@ -1090,6 +1104,79 @@ class Responders:
             self._moves += 1                  # (no row is added: version() has to move all the same)
         self._changed()
 
+    def answering(self, iid: int) -> list[str]:
+        """Who has an answer on this call's cards."""
+        things = list(self._call(iid).since)
+        return [r[0] for r in self._rows(f"SELECT DISTINCT person FROM responder_changes WHERE applied = 1 AND thing IN "
+                                         f"({','.join('?' * len(things))}) ORDER BY person", things)]
+
+    def hub_move(self, person: str, was: int, iid: int, rig: str, at: float, out: bool, ridden: bool = False,
+                 stale: bool = True) -> bool:
+        """A rig left call `was` for call `iid` at `at`: the person's answer naming it goes too (#1689), in one write,
+        so it is never on neither call or on both. It stays their own: tapped when they tapped, by their phone; of a phone
+        in the rig (ridden) it is the hub's word, as following always made it (#1401). One they
+        gave `iid` themselves wins. "Arrived" at the station becomes responding to the scene when the rig is out (out);
+        "arrived" at the scene and "Not in the rig" for it stay. One tapped on `was` after the rig left stays where it was
+        tapped, unless it came within LATE_TAP_S, the rig is on `iid` and not on `was` (stale: such a tap may be carried)
+        and they gave `iid` none themselves. `was` may be over by now.
+        Running it again changes nothing. -> the answer left `was`."""
+        self._leader()
+        if self.calls.state(was) is None or self.calls.state(iid) is None:
+            return False
+        self._link(was)
+        self._link(iid)
+        old, new = self._call(was), self._call(iid)
+        if not new.call.open or f"call:{iid}" in old.since:
+            return False
+        cards = [int(t[5:]) for t in old.since]
+        marks = ",".join("?" * len(cards))
+        if self._rows(f"SELECT 1 FROM responder_follow_no WHERE person = ? AND unit = ? AND incident IN ({marks})",
+                      (person, rig, *cards)) or (person, rig) in self._tie_out(cards):
+            return False
+        first = self._rig_since(old, {person: rig}).get(person)
+        now = self.clock()
+
+        def names(row):
+            return str((row["body"].get("rig") or {}).get("id")) == rig
+
+        with self._tx() as db:
+            cur = self._current(db, person, old.since, None, old.cuts, old.stood)
+            if cur is None or cur["body"].get("auto"):
+                return False
+            there = self._current(db, person, new.since, None, new.cuts, new.stood)
+            body = cur["body"]
+            status = body["status"]
+            brought = there is not None and bool(there["body"].get("moved"))
+            by_hand = there is not None and not any(there["body"].get(k) for k in ("moved", "by_hub", "auto"))
+            if cur["acted_at"] > at and (not stale or cur["acted_at"] > at + LATE_TAP_S or by_hand or not names(cur)):
+                return False                              # (their own word about `was`, given since)
+            # (a newer word than the one carried there: about this rig, or taking back the one that was)
+            later = brought and cur["acted_at"] > there["acted_at"] and (names(cur) or names(there))
+            if not (names(cur) or later) or status == "arrived" and body.get("to") != "station":
+                return False
+            if not by_hand and (not brought or later):
+                for thing in new.since:                   # (the hub's own word there, and one carried there before)
+                    db.execute("UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing = ? AND "
+                               "(json_extract(body, '$.by_hub') OR json_extract(body, '$.moved'))", (person, thing))
+                goes = {**body, "moved": True, **({"by_hub": True} if ridden else {})}
+                if status != "not_coming":
+                    goes.update(eta_at=None, rig_at=first or cur["acted_at"])
+                    if status == "arrived" and out:
+                        goes.update(status="responding", to="scene", carried_at=now)   # (lasts from here)
+                        goes.pop("place", None)
+                if cur["device"] != HUB:
+                    goes["by_device"] = cur["device"]
+                seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM responder_changes WHERE person = ? AND device = ?",
+                                 (person, HUB)).fetchone()[0]
+                db.execute("INSERT INTO responder_changes (person, device, thing, seq, digest, acted_at, received_at, "
+                           "applied, body) VALUES (?, ?, ?, ?, '', ?, ?, 1, ?)",
+                           (person, HUB, f"call:{iid}", seq, cur["acted_at"], now, json.dumps(goes)))
+            for thing in old.since:
+                db.execute("UPDATE responder_changes SET applied = 0 WHERE person = ? AND thing = ?", (person, thing))
+        self._moves += 1
+        self._changed()
+        return True
+
     def answered(self) -> bool:
         """Has anyone ever answered a call here."""
         return bool(self._rows("SELECT 1 FROM responder_changes WHERE thing LIKE 'call:%' LIMIT 1"))
@@ -1167,8 +1254,9 @@ class Responders:
                 f"IN ({marks}) AND person IN ({who}) ORDER BY acted_at DESC, id DESC", (*scope.since, *held)):
             if person in over or received < scope.since[thing] or acted > scope.cuts.get(thing, math.inf):
                 continue
-            if str((json.loads(body).get("rig") or {}).get("id")) == held[person]:
-                since[person] = acted
+            body = json.loads(body)
+            if str((body.get("rig") or {}).get("id")) == held[person]:
+                since[person] = body.get("rig_at") or acted       # (carried from another call: when they first did)
             elif person in since:
                 over.add(person)
         return since

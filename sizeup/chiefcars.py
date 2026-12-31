@@ -118,7 +118,8 @@ class ChiefCars:
                 "AND applied = 1 AND id < ? ORDER BY id DESC", (person, row["thing"], row["id"])):
             got = json.loads(text)
             if got["status"] != "arrived" and not got.get("auto"):
-                return {"id": i, "device": device, "acted_at": acted, "received_at": received, "body": got,
+                return {"id": i, "device": got.get("by_device") or device, "acted_at": acted,
+                        "received_at": received, "body": got,
                         "thing": row["thing"]}
         return None
 

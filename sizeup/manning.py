@@ -181,6 +181,17 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
     return out
 
 
+def _went_on(runs: list, run) -> float | None:
+    """When this run of a rig ended, a move to another call (the next starts as it ends) not being an end (#1689)."""
+    seen = 0
+    while run["cleared_at"] is not None and seen < len(runs):
+        after = next((x for x in runs if x is not run and x["assigned_at"] == run["cleared_at"]), None)
+        if after is None:
+            break
+        run, seen = after, seen + 1
+    return run["cleared_at"]
+
+
 class Manning:
     """One per hub. turn() on the responders' thread; current() and get() answer from memory."""
 
@@ -252,8 +263,9 @@ class Manning:
         runs = self.store.runs_of(sorted({u for _p, u, _at in rows}), min(at for _p, _u, at in rows))
         for person, unit, at in rows:
             own = auto.get(person) or {}
-            on = [x["cleared_at"] for x in runs
-                  if x["unit"] == unit and x["assigned_at"] <= at and (x["cleared_at"] is None or x["cleared_at"] > at)]
+            mine = [x for x in runs if x["unit"] == unit]
+            on = [_went_on(mine, x) for x in mine
+                  if x["assigned_at"] <= at and (x["cleared_at"] is None or x["cleared_at"] > at)]
             if on and None not in on \
                     or last.get(person, 0.0) > at or own.get("changed", 0.0) > at and own["changed"] != own.get("quiet"):
                 lifted.append((person, unit))
@@ -426,7 +438,7 @@ class Manning:
                     if b["status"] == "not_coming":      # it never takes the place of an answer to another call
                         continue
                     if b["status"] == "responding":
-                        end = max(row["acted_at"], b.get("eta_at") or 0) + R.RESPONDING_S
+                        end = max(row["acted_at"], b.get("eta_at") or 0, b.get("carried_at") or 0) + R.RESPONDING_S
                         if now >= end:
                             continue
                         ends.append(end)

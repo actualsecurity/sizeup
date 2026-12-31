@@ -990,16 +990,26 @@ def test_said_on_a_rig_put_on_no_call_stands(rode):
     assert "E61" not in states(rode) and kept_off(rode) == [("E61",)]
 
 
-def test_a_rig_moved_to_another_call_is_off_the_one_it_was_said_on(rode):
+def test_not_in_the_rig_survives_a_move_until_the_next_call_is_over(rode):
     said_on_a_call(rode)
+    rode.clock.t += 60
+    second = call(rode.cad, "L31")
+    rode.cad.store.assign(second["id"], [uid(rode.cad, "E61")], "x")            # (#1689: the run goes on)
+    assert "E61" not in states(rode) and kept_off(rode) == [("E61",)]
+    over(rode, second)
+    in_quarters(rode)
+    assert states(rode)["E61"] == "could_be" and kept_off(rode) == []
+
+
+def test_a_rig_cleared_and_put_on_another_call_later_lifts_it(rode):
+    said_on_a_call(rode)
+    rode.clock.t += 60
+    rode.cad.unit_status(uid(rode.cad, "E61"), {"status": rode.cad.store.lists.status_for("free")})
     rode.clock.t += 60
     second = call(rode.cad, "L31")
     rode.cad.store.assign(second["id"], [uid(rode.cad, "E61")], "x")
     states(rode)
     assert kept_off(rode) == []
-    over(rode, second)
-    in_quarters(rode)
-    assert states(rode)["E61"] == "could_be"
 
 
 def test_a_clear_undone_before_the_look_keeps_it(rode):
