@@ -67,6 +67,7 @@ from sizeup.cad.outside import OutsideUnits
 from sizeup.cad import pagenest, pageplace
 from sizeup.cad import fulldept as fulldept_mod
 from sizeup.cad import upgrade as upgrade_mod
+from sizeup.cad import pagematch
 from sizeup.cad import worse as worse_mod
 from sizeup.cad import scope as scope_mod
 from sizeup.cad.scope import Scope
@@ -3350,8 +3351,16 @@ class Cad:
                     continue
                 units = scope_mod.latest_units(inc, self.scope.roster()) if text == inc.page_text[-1] else []
                 full = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
-                worse_mod.upgraded(self, iid, page, text,
-                                   "full department response" if full else ", ".join(units), card)
+                what = "full department response" if full else ", ".join(units)
+                now_is = self.store.incident(iid)
+                typ, sub = runcards.from_page(inc.incident_type, inc.category, text)[:2]
+                if self.auto.mode() == "60control" and (other := self._other_kind(
+                        iid, inc, {"type": typ, "subtype": sub})) and not worse_mod.newly(
+                        self.store, now_is, worse_mod.word_steps(text, now_is["type"], now_is["subtype"]),
+                        now_is["type"], "radio"):
+                    # another kind of call: said, with the call it is said on (#1665)
+                    what = ", ".join(x for x in (what if full else "", self._with_call(iid, other)) if x)
+                worse_mod.upgraded(self, iid, page, text, what, card)
                 if card is None and units and cur["status"] in ("queued", "pending", "active"):
                     self.auto.on_page(iid, units, start, named=True)
         except FencedWrite:
@@ -3410,8 +3419,9 @@ class Cad:
             "SELECT unit_id FROM assignments WHERE incident_id = ? AND cleared_at IS NULL", (iid,))}
 
     def _page_again(self, iid: int, inc, f: dict, card: int) -> None:
-        """A page put on a call by its place (#1665): it sounds "Update", or "Upgrade" when it says more is wanted.
-        Within the first minutes of the county's report, one that says nothing new (no rig, address, type or full
+        """A page put on a call by its place (#1665): it sounds "Update", or "Upgrade" when it says more is wanted or
+        something worse (worse.py: the title says that, the type follows). Another kind of call is named beside the
+        call's. Within the first minutes of the county's report, one that says nothing new (no rig, address, type or full
         department) is silent: the first alert said it."""
         try:
             page, text = str(inc.pages[-1]), str(inc.page_text[-1])
@@ -3421,17 +3431,20 @@ class Cad:
                 return
             full = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
             says, kind = self.sources.says(iid, self._page_seen(inc)), self._page_type(iid, f)
+            other, cur = self._other_kind(iid, inc, f), self.store.incident(iid)
+            worse = worse_mod.newly(self.store, cur, worse_mod.word_steps(text, cur["type"], cur["subtype"]),
+                                    cur["type"], "radio")
             first = self.store.one("SELECT MIN(first_seen) AS t FROM source_reports WHERE incident_id = ? AND source != ?",
                                    (iid, PAGING))["t"]
             ours = self.auto._ours()
             named = {u["id"] for n in inc.units if (u := ours.get(unit_key(n)))}
-            if first and start - first <= SAME_CALL_S and not (says or kind or named - self._open_rigs(iid)
-                                                               or full and not self._said_full(iid)):
+            if first and start - first <= SAME_CALL_S and not (says or kind or other or worse
+                                                               or named - self._open_rigs(iid) or full and not self._said_full(iid)):
                 worse_mod.upgrade_seen(self.store, page, iid)     # nothing the first alert didn't say
                 return
-            worse_mod.upgraded(self, iid, page, text, kind, card,
-                               head="Upgrade" if full else "Update", always=True,
-                               note=f"Page says {says}" if says else "")
+            what = self._with_call(iid, other or kind) if (other or kind) and not worse else ""
+            worse_mod.upgraded(self, iid, page, text, what, card, head="Upgrade" if full else "Update", always=True,
+                               note=f"Page says {says}" if says else "", say_worse=True)
         except FencedWrite:
             raise
         except Exception as e:  # noqa: BLE001 - the page stands whatever this does
@@ -3466,6 +3479,27 @@ class Cad:
         names = [self.lists.name("event_types", typ), *([self.lists.name("event_subtypes", sub)] if sub else [])]
         return " · ".join(dict.fromkeys(names))
 
+    def _other_kind(self, iid: int, inc, f: dict) -> str:
+        """What the page says the call is, when that is another kind of call than the open one (no family in common):
+        the type lists' words, else the page reader's; "" for the same kind, or when the page's can't be read."""
+        typ, heard = f.get("type") or "", inc.incident_type or ""
+        cur = self.store.incident(iid)
+        words = self._page_type(iid, f) if typ else heard if heard != "Unknown" else ""
+        mine = pagematch.families(typ, f.get("subtype") or "") if typ else {"ems"} if heard == "EMS assist" else set()
+        names = {self.lists.name(t, c).casefold() for t, c in (("event_types", cur["type"]),
+                                                                ("event_subtypes", cur["subtype"])) if c}
+        if mine & pagematch.families(cur["type"], cur["subtype"]) or words.casefold() in names:
+            return ""
+        return words
+
+    def _with_call(self, iid: int, words: str) -> str:
+        """"Brush fire (Alarm · Commercial)": what a page says, and the call it is said on."""
+        cur = self.store.incident(iid)
+        names = [self.lists.name(t, c) for t, c in (("event_types", cur["type"]), ("event_subtypes", cur["subtype"]))
+                 if c]
+        call = " · ".join(dict.fromkeys(names))
+        return f"{words} ({call})" if call and call != words else words
+
     def _said_full(self, iid: int) -> bool:
         """The county dispatched the full department, or a page on the call has said it outright (a page naming no rigs
         is not one saying it)."""
@@ -3481,7 +3515,8 @@ class Cad:
 
     def _page_news(self, iid: int, inc, f: dict, before: set[int], full: bool, began: float) -> None:
         """A page an older rule put on a county call that brings news (a rig of ours the call didn't have, the full
-        department, another address): it sounds "Update" (#1665). A worse kind sounds by itself (_page_worse). before,
+        department, another address, another kind of call): it sounds "Update" (#1665). A worse kind sounds by itself
+        (_page_worse). before,
         full: the call's rigs, and whether a page had said full department. began: when this ran (what sounded since is
         this page's)."""
         try:
@@ -3500,14 +3535,21 @@ class Cad:
                 with self.store.tx() as db:
                     self.store._event(db, iid, "tones", f"Page says {says}", "Paging", at=self.clock())
                 says = ""
+            other = self._other_kind(iid, inc, f)
+            what = self._with_call(iid, other) if other else self._page_type(iid, f)
+            if other and self.store.one("SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND told = 1 AND "
+                                        "undone_at IS NULL AND instr(label, ?) > 0", (iid, f"Update: {what}")):
+                other = ""                                 # said already
             if not says:
-                ours = {u["id"] for u in self.auto._ours().values()}
+                ours = self.auto._ours()
+                named = {u["id"] for n in inc.units if (u := ours.get(unit_key(n)))}
                 said = scope_mod.said_full(text, [*(inc.tone_departments or []), *(inc.departments or [])])
-                news = not full and (self._open_rigs(iid) - before & ours or said)
+                news = other or named - before or not full and (
+                    self._open_rigs(iid) - before & {u["id"] for u in ours.values()} or said)
                 if not news or self.store.one(
                         "SELECT 1 AS x FROM incident_worse WHERE incident_id = ? AND told = 1 AND at >= ?", (iid, began)):
                     return
-            worse_mod.upgraded(self, iid, page, text, self._page_type(iid, f), None, head="Update", always=True,
+            worse_mod.upgraded(self, iid, page, text, what, None, head="Update", always=True,
                                note=f"Page says {says}" if says else "")
         except FencedWrite:
             raise
@@ -3550,8 +3592,9 @@ class Cad:
             kept = [c for c in columns if c not in ("assignment_id", "incident_id")]
             moved = {"assignment_id": new, **({"incident_id": to} if "incident_id" in columns else {})}
             db.execute(f"INSERT OR REPLACE INTO {table} ({', '.join([*moved, *kept])}) SELECT "
-                       f"{', '.join(['?'] * len(moved) + kept)} FROM {table} WHERE assignment_id = ?",
-                       (*moved.values(), old))
+                       f"{', '.join(['?'] * len(moved) + kept)} FROM {table} WHERE assignment_id = ?"
+                       # (a radio question still open (no step) stays behind, closed with the old row: talking.py)
+                       + (" AND step_id IS NOT NULL" if "step_id" in columns else ""), (*moved.values(), old))
 
     def _move_rigs(self, db, r: dict, d: dict, was: int, to: int, named: set[int]) -> list[tuple[int, str]]:
         """The split's rigs, moved inside the split's transaction, never off the old call without being on the new one:

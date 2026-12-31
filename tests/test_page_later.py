@@ -13,7 +13,10 @@ from sizeup.cad.laterpage import says as src_says
 from sizeup.api.v1.responding import ResponderService
 from sizeup.cad.store import APP, PERSON
 from sizeup.fence import FencedWrite
+from tests.samecall import Call, County
+from tests.samecall import Page as Said
 from tests.test_incident_sources import Rig
+from tests.test_page_duplicates import gaz  # noqa: F401 - the made-up street map
 from tests.test_follow import call as board_call
 from tests.test_rig_follow import PC, PD, All, FollowHub, keyed, place, tied
 from tests.test_rig_location import post, status_of, uid
@@ -125,9 +128,9 @@ def test_a_later_page_at_the_place_joins_and_sounds(tmp_path, where):
     got = rig.page("p2", later(where, what="commercial alarm" if where.startswith("4 ") else "water condition"), fresh=True)
     assert got["id"] == a and [i["id"] for i in calls(rig)] == [a]
     alert = phone_title(rig, a)
-    assert alert.raised > before and alert.title.startswith("Update: Alarm" if where.startswith("4 ") else "Update: Service") and alert.body == "47 Sampleford Ave"
+    assert alert.raised > before and alert.title.startswith("Update: Alarm" if where.startswith("4 ") else f"Update: Service ({CALL})") and alert.body == "47 Sampleford Ave"
     assert "L31" in rigs(rig, a)
-    assert worse(rig, a)["label"] == ("Update. Page says 4 Sampleford Avenue" if where.startswith("4 ") else "Update: Service")
+    assert worse(rig, a)["label"] == ("Update. Page says 4 Sampleford Avenue" if where.startswith("4 ") else f"Update: Service ({CALL})")
     assert any(x.startswith("Updated ") for x in lines(rig, a))
 
 
@@ -495,7 +498,7 @@ def test_the_alert_says_what_the_page_said_it_is(tmp_path, what, kind):
     got = rig.page("p2", later(what=what), fresh=True)
     assert got["id"] == a
     title = phone_title(rig, a).title
-    assert title.startswith("Update: ") and kind in title and "ALS" not in title
+    assert title.startswith(f"Update: {kind}") and title.endswith(" (ALS)")        # (never only the old type)
 
 
 def test_a_type_corrected_later_is_the_one_that_counts(tmp_path):
@@ -646,8 +649,8 @@ def test_a_guessed_times_mark_moves_with_the_rig(tmp_path):
             db.execute(f"CREATE TABLE IF NOT EXISTS {table} (assignment_id INTEGER PRIMARY KEY, incident_id INTEGER "
                        "NOT NULL, unit_id INTEGER NOT NULL, step_id INTEGER, traffic_id TEXT NOT NULL, prev TEXT NOT "
                        "NULL DEFAULT '', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
-            db.execute(f"INSERT INTO {table} (assignment_id, incident_id, unit_id, traffic_id, marked) "
-                       "VALUES (?, ?, ?, 't1', 1)", (open_row(hub)["id"], a, open_row(hub)["unit_id"]))
+            db.execute(f"INSERT INTO {table} (assignment_id, incident_id, unit_id, step_id, traffic_id, marked) "
+                       "VALUES (?, ?, ?, 1, 't1', 1)", (open_row(hub)["id"], a, open_row(hub)["unit_id"]))
     b = split()
     for table in ("auto_talking", "auto_onscene"):
         r = hub.cad.store.one(f"SELECT * FROM {table} WHERE incident_id = ?", (b,))
@@ -685,7 +688,7 @@ def test_the_old_calls_row_keeps_its_marks(tmp_path, table):
                    "DEFAULT '', prev_at REAL, marked INTEGER NOT NULL DEFAULT 0)")
         extra = {"full_rigs": {"added_at": 1.0, "firm_at": 2.0}, "app_units": {"person": "3", "seq": 1, "added_at": 1.0},
                  "app_firmed": {"prev": "AV"}, "app_left": {}, "hand_rigs": {},
-                 "auto_talking": {"incident_id": a, "unit_id": 1, "traffic_id": "t"}}[table]
+                 "auto_talking": {"incident_id": a, "unit_id": 1, "step_id": 1, "traffic_id": "t"}}[table]
         row = {"assignment_id": was, **extra}
         db.execute(f"DELETE FROM {table} WHERE assignment_id = ?", (was,))
         db.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
@@ -761,3 +764,117 @@ def test_a_tap_waiting_for_the_radio_is_dead_after_the_split(tmp_path):
     # nothing of the tap: the phone isn't taken for the rig's, and the old call has no word of the answer
     assert not hub.f.responders._rows("SELECT * FROM responder_follow")
     assert not [e for e in hub.cad.store.q("SELECT text FROM events WHERE incident_id = ?", (a,)) if "answered" in e["text"]]
+
+
+def test_an_open_radio_question_stays_behind_at_a_split(tmp_path):
+    """"Responding?" asked of a rig on the old call (#1672): the split closes that, and on the county's own event the
+    radio judges the rig afresh."""
+    hub = All(tmp_path)
+    a, split = split_by_hand(hub)
+    was = open_row(hub)
+    with hub.cad.store.tx() as db:
+        db.execute("INSERT INTO auto_talking (assignment_id, incident_id, unit_id, traffic_id) VALUES (?, ?, ?, 't')",
+                   (was["id"], a, was["unit_id"]))
+    split()
+    assert not hub.cad.store.q("SELECT * FROM auto_talking WHERE assignment_id = ?", (open_row(hub)["id"],))
+
+
+# -- what the page says is what sounds -----------------------------------------------------------------------------------
+
+CALL = "Alarm · Commercial"
+
+
+def heard(tmp_path, what, at, where="47 Sampleford Avenue", units="Ladder 31, "):
+    """A page on the open commercial alarm: at 60 s the older rules may join it, at 1800 s only its place does."""
+    rig, a = scene(tmp_path)
+    rig.at(at)
+    rig.poll()
+    before = phone_title(rig, a).raised
+    assert rig.page("p2", later(where, what=what, units=units), fresh=True)["id"] == a
+    alert = phone_title(rig, a)
+    return rig, a, alert, alert.raised > before
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+@pytest.mark.parametrize("what, title, typ", [
+    ("structure fire", "Upgrade: Structure fire", "STRU"),
+    ("working fire", "Upgrade: Working fire", "STRU"),
+    ("person not breathing", "Upgrade: Not breathing", "ALS"),
+    ("gas leak", "Upgrade: Gas leak", "HAZARD"),
+])
+def test_a_worse_page_sounds_what_it_says_once(tmp_path, what, title, typ, at):
+    rig, a, alert, sounded = heard(tmp_path, what, at)
+    assert sounded and alert.title == title and worse(rig, a)["label"] == title
+    assert rig.cad.store.incident(a)["type"] == typ
+    assert len(rig.cad.store.q("SELECT DISTINCT at FROM incident_worse WHERE incident_id = ? AND told = 1", (a,))) == 1
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+@pytest.mark.parametrize("what, says", [
+    ("brush fire", "Brush fire"),
+    ("an elevator emergency", "Elevator"),
+    ("a person trapped in an elevator", "Elevator"),          # (worse.py: never a lift's)
+    ("water condition", "Service"),
+    ("medical emergency", "EMS assist"),
+])
+def test_another_kind_of_page_sounds_both_and_the_type_stays(tmp_path, what, says, at):
+    rig, a, alert, sounded = heard(tmp_path, what, at)
+    assert sounded and alert.title == f"Update: {says} ({CALL})" == worse(rig, a)["label"]
+    assert rig.cad.store.incident(a)["type"] == "ALARM"
+
+
+@pytest.mark.parametrize("what", ["commercial alarm", "a fire alarm", "blorp situation"])
+def test_the_same_or_an_unread_kind_with_more_rigs_sounds_as_the_call(tmp_path, what):
+    rig, a, alert, sounded = heard(tmp_path, what, 1800)
+    assert sounded and alert.title == f"Update: {CALL}"
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+def test_the_page_said_again_is_no_second_alert(tmp_path, at):
+    rig, a, alert, _ = heard(tmp_path, "brush fire", at)
+    rig.at(at + 20)
+    rig.page("p3", later(what="brush fire"))                  # (the monitor hears it as the same page going on)
+    assert phone_title(rig, a).raised == alert.raised
+
+
+@pytest.mark.parametrize("at", [60, 1800])
+@pytest.mark.parametrize("text, title", [
+    ("upgrade of your last alarm, brush fire", f"Upgrade: Brush fire ({CALL})"),
+    ("upgrade your last alarm, person trapped in an elevator", f"Upgrade: Elevator ({CALL})"),
+    ("full department response to your last alarm", "Upgrade: full department response"),
+    ("upgrade your last alarm to a structure fire", "Upgrade: Structure fire"),
+])
+def test_the_last_alarm_upgraded_says_what_the_page_says(tmp_path, text, title, at):
+    rig, a = scene(tmp_path)
+    rig.at(at)
+    rig.poll()
+    got = rig.page("p2", f"Port Chester Fire Department, {text}. Time out 1500.", fresh=True)
+    assert got["id"] == a and phone_title(rig, a).title == title
+
+
+# -- a page that would join silently -------------------------------------------------------------------------------------
+
+PLAZA = "12 SAMPLE RD PORT_CHESTER : @SAMPLE PLAZA"
+
+
+@pytest.mark.parametrize("where, said, ago", [("@SAMPLE PLAZA PORT_CHESTER", "at the Sample Plaza", 0),
+                                              (PLAZA, "at the Sample Plaza", 0),
+                                              ("12 SAMPLE RD PORT_CHESTER", "12 Sample Road", 8 * 60),
+                                              ("12 SAMPLE RD PORT_CHESTER", "12 Sample Road", 0)])
+@pytest.mark.parametrize("what, units, title", [
+    ("a fire alarm", "Engine 62", None),                                            # nothing the first alert didn't say
+    ("a fire alarm", "Engine 63", f"Update: {CALL}"),                               # a rig that isn't on the call
+    ("a structure fire", "Engine 62", "Structure fire"),                            # worse
+    ("a brush fire", "Engine 62", f"Update: Brush fire ({CALL})"),                  # another kind
+    ("an elevator emergency", "Engine 62", f"Update: Elevator ({CALL})"),
+])
+def test_a_page_soon_after_the_call_sounds_for_news(tmp_path, gaz, where, said, ago, what, units, title):  # noqa: F811
+    rig = Call(gaz, "60control")
+    rig.at(0)
+    on = rig.report("A1", County(where, "ALARM/COMM", ("E62", "E64"), ago=ago))
+    rig.at(40)
+    got = rig.report("B1", Said(f"Port Chester Fire Department, {units}, respond to {what}, {said}."))
+    assert got() == on()
+    alert = phone_title(rig, on())
+    assert bool(alert.raised) == (title is not None)
+    assert title is None or alert.title.split(": ", 1)[-1] == title.split(": ", 1)[-1]   # ("Now:" or "Upgrade:")
