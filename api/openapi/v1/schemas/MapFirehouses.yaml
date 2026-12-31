@@ -1,0 +1,20 @@
+type: object
+required: [version, firehouses]
+properties:
+  version: {type: string, pattern: "^[0-9a-f]{16}$"}
+  firehouses:
+    type: array
+    items:
+      type: object
+      required: [id, name, short, address, lat, lon]
+      properties:
+        id: {type: string, description: "As DutyPlace's id."}
+        name: {type: string}
+        short: {type: string}
+        address: {type: string}
+        lat: {type: number}
+        lon: {type: number}
+        units:
+          type: array
+          description: "The snapshot's unit ids of the units whose home it is; left out when none."
+          items: {type: string}

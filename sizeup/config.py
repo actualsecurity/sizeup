@@ -669,6 +669,7 @@ MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responde
                    "around", "documents", "listen", "lookup", "site_info", "auto_answers", "area",
                    "dispatching", "listen_clips", "response_location", "rig_follow", "chief_cars",
                    "driver_lists", "manning", "alert_times", "rig_signs",
+                   "map_objects", "map_outlines",
                    "map_base")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query

@@ -1,0 +1,72 @@
+get:
+  operationId: getAllOutlines
+  summary: Every tile's outlines, in one file
+  description: >
+    A gzip file of {z, format, date, credit, tiles: [OutlineTile, ...]}, for the first copy, taken in the background.
+    Afterwards read the list and only the tiles whose version differs. Sent in pieces with Range as a document is; the
+    ETag is the file's own, so a resumed download (Range with If-Range) is of the very same bytes or starts over. The body
+    is the gzip file itself (no Content-Encoding): the app unpacks it.
+  parameters:
+    - $ref: ../parameters/IfNoneMatch.yaml
+    - {name: Range, in: header, required: false, schema: {type: string}}
+    - {name: If-Range, in: header, required: false, schema: {type: string}}
+  responses:
+    "200":
+      description: The whole file; with no tiles when the hub has no such data.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Accept-Ranges:
+          schema: {type: string}
+          example: bytes
+      content:
+        application/gzip:
+          schema: {type: string, contentMediaType: application/gzip}
+    "206":
+      description: The bytes asked for (Content-Range).
+      content:
+        application/gzip:
+          schema: {type: string, contentMediaType: application/gzip}
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+    "416":
+      description: The Range is past the end. No body.
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Not made yet, or too many of these downloads at once (unavailable, busy), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

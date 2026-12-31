@@ -7643,9 +7643,10 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                       max_requests=cfg.mobile_max_requests, max_streams=cfg.mobile_max_streams)
     if cfg.mobile_note:
         log(f"mobile: {cfg.mobile_note}")
-    from sizeup.api.v1.wire import make_auth, make_responders   # each None unless [mobile] turns it on
+    from sizeup.api.v1.wire import keep_roads_read, make_auth, make_responders   # each None unless [mobile] turns it on
     mobile_auth = make_auth(cfg, app, access, mobile, log)       # the app's sign-in (#558)
     make_responders(cfg, app, mobile, mobile_auth, log)          # responder status, duty, in the area (#567)
+    keep_roads_read(cfg, app, mobile, fence, log)               # the road feeds, for the app's map (#1709)
     if cfg.cloud_role == "hub" and mobile.allows("site_info") and getattr(app, "cad", None) is not None:
         app.cad.site_info = True            # Settings > Users offers "Add site information" (#1327)
     if cfg.cloud_role == "hub" and (short := backlog_note()):

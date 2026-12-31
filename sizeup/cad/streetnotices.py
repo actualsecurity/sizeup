@@ -111,6 +111,12 @@ def _stretch(row) -> tuple[str, frozenset, frozenset]:
     return number, mine, others
 
 
+def whole_street(row) -> bool:
+    """The text names a street (or a block of it) and no spot on it: no house number and no crossing."""
+    number, mine, _others = _stretch(row)
+    return not number and len(mine) == 1
+
+
 def opens(said, closed) -> bool:
     """Words that the road is open, said at `said`, are about the closure at `closed`: the same town and street, said of
     the whole street (no block, crossing, cross street or house number) or of the very same stretch."""

@@ -1647,6 +1647,92 @@ other value is 404, and the app can use `lat` and `lon`.
 - **On a call:** the size-up's documents (#1256) gain optional `lat`, `lon`, `heading` and `note`.
 - **Not here:** aligning a floor plan to the building (the website), replacing a file, offline drafts on the hub.
 
+### 5.5 What is on the map with no call (#1709)
+
+Behind `map_objects` (off by default; it needs `reads`). Signed-in app users only. `sizeup/cad/mapobjects.py` reads,
+`sizeup/api/v1/mapobjects.py` shapes. Field names are a call's, so a thing reads the same on a call and on the map.
+
+| Endpoint | What | Fresh |
+|---|---|---|
+| `GET /api/v1/map/roads` | road items in effect now and notices up now, each with its shape, point, or only its name | ETag, 30 s |
+| `GET /api/v1/map/hydrants` | every hydrant: a call's hydrant fields without the lay and distance; `date` and `credit` | ETag, asked each time |
+| `GET /api/v1/map/firehouses` | the firehouses | ETag, 1 h |
+| `GET /api/v1/map/sites` | buildings with site information: id, outline id, point; nothing of what is there. Needs `site_info` | ETag, 60 s |
+
+- **Not the change log** for closures and notices: road items come from outside feeds, which log nothing, and both end
+  by the clock. The answer is small and an unchanged one is a 304.
+- **Road items** are picked as a call's `around.roads` picks them: dated items in effect now from sources read lately,
+  and road incidents that close a road; shoulder work and projects are left out. Items whose dates are only in their
+  words (village notices) are not listed: `not_dated` counts them. Only `closure: full` is a closed road.
+- **Shapes** are simplified to about 3 m, six decimals, 500 points at most; `lat`/`lon` is on the line, for its sign. A
+  polygon's holes may be ignored. A shape that can't be read leaves that item `on_map: none`.
+- **Null and a list:** `closures` is null ("Not available") when no source that can list a closure (511NY, the Thruway,
+  a work-zone feed) was read lately, or `failed` names it (`failed` and `truncated`: `closures`, `notices`). A list, an
+  empty one too, means at least one was. It may be incomplete ("List may not be complete") when any of `sources` has
+  `current: false`, `local_checked` is false, `not_dated` is above 0, or `truncated` names `closures`.
+- **Saying "none":** show `coverage` with the list; it is one sentence naming the roads checked, so an empty list reads
+  "none listed" by those, not "no road is closed". `local_checked` needs 511NY and every work-zone feed that is on.
+- **Reading the feeds:** with `map_objects` (and `reads`) on, the leading hub reads the road project and closure feeds
+  on their own intervals with no console map and no call open. No phone's request makes it fetch. Off: as before, read
+  only while a console map or a call asks.
+- **Notices** are the incidents of the snapshot: `incident_id` is the incident's id, and only those the person's lists
+  hold are sent. `on_map: none` where there is no confirmed spot, a street or block alone included.
+- **Rights:** as on a call. Notices are every signed-in person's. A building is listed only for what the person may
+  read there: address note categories and pre-plan kinds kept to some roles, and admin-only documents, do not count.
+- **Sites** are opened with `GET /api/v1/site?lat=&lon=`: the point is inside the building's outline where one is
+  found (`building`, else null), the same id as in the outline tiles. A note with no map point is not marked.
+- **Sites need `map_objects` and `site_info`:** 404 is off; 503 with `Retry-After` is not built yet. Which outline each
+  note, point and document stands in is worked out off the request threads, one pass at a time, and again only for a row
+  that changed, started by the edit itself. Meanwhile the last answer serves; a row removed, expired or kept from a role
+  goes at once, and one whose address or point changed is marked at its own new point with `building: null` until it is
+  placed. A row whose outline could not be read is tried again a minute later at the earliest.
+- **Firehouses:** `id` is the duty place's; `units` are the snapshot's unit ids of those whose home it is.
+- **Limits:** 200 road items (full, ramp, detour, lanes, then others) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
+  buildings. Hydrants are built and serialized once for each change.
+- **Size:** 5,000 invented hydrants are 679 KB of JSON and 42 KB gzipped. The answer is gzipped, as every v1 JSON answer
+  is, for a client that sends `Accept-Encoding: gzip` (`Vary: Accept-Encoding`).
+- **The county's hydrant data does not cover every town:** no hydrant on the map is not proof there is none.
+
+### 5.6 Outlines for the map (#1709)
+
+Building outlines with house numbers, driveways, parking lots and walls (`sizeup/api/v1/outlines.py`), from the county GIS
+layers the hub already holds, the department's own buildings over the county's. Behind the `map_outlines` flag, off by default.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/map/outlines` | every tile that has outlines: x, y, version, gzipped bytes, bbox; date and credit (`schemas/OutlineIndex.yaml`) |
+| `GET /api/v1/map/outlines/15/{x}/{y}` | one tile (`schemas/OutlineTile.yaml`) |
+| `GET /api/v1/map/outlines/all` | every tile in one gzip file, with Range |
+
+- **Tiles:** Web Mercator, zoom 15 only: about 0.9 km a side here, so a call's surroundings are one to four tiles and our
+  area about 200. Zoom 16 would be four times the requests and list entries for little saved; zoom 14 sends far more than
+  a call needs. A shape is in one tile only, by the middle of its box: read every listed tile whose `bbox` touches the view.
+- **Format `delta-1`:** each ring or line is a flat list of integers, the first point and then the steps, in 1/`scale`
+  degree from the tile's `origin`; `scale` is in the answer. An area's `p` is its rings, the outside first, then holes;
+  a wall's `p` is one line; a shape of several parts has the rest in `more`. `vectors/outlines.json` in the spec folder is a
+  tile with what it decodes to: both sides test against it.
+- **All at once:** `GET /api/v1/map/outlines/all` is one gzip file with every tile, made and gzipped with them, served with
+  an ETag and Range as a document is (its own cap on downloads). Once, in the background; then the list (one `304`
+  settles it) and only the tiles whose version changed.
+- **The call's building:** `outline_ids` on a call's size-up and on a looked-up place's: the ids the website's highlight
+  match (`sizeup/cad/footprints.py`) gives, without whatever would rest on a pin alone. With no house number: only the
+  buildings holding the department's own points for the place's name (and their lot's), else the one building of the
+  department's with that name. Empty when not sure. The website's highlight is not changed by this.
+- **House numbers** are the ones a call's address lights the building for (the address points in it, the nearest good one
+  for a point in none, its lot's other large buildings), with the point's place where the number is that building's own:
+  `["25", x, y]`, else `["25"]`. At most 24, by street, then number.
+- **Only** the outline, an id and the numbers: no county property is copied, so no owner's name can be.
+- **A building's id** is the hub's ref, `buildings/@lat,lon/n` (the county's features carry no id: its first corner and
+  corner count; `buildings/<id>` if one ever does; `buildings/own-<n>` for the department's). Where different buildings share a ref
+  (attached houses), each id has a mark of its own shape, `…~1a2b3c`, so no id ever names another building. A redrawn
+  building has a new id.
+- **The copy:** a tile's version and ETag are made from its content, so only a changed tile is read again. `date` is the
+  day the hub read the county's data. Keep the copy on any error.
+- **Cost:** every tile is made and gzipped ahead, off the request threads, once per version of the data; a request reads
+  from memory. A failed build is tried again after 3 minutes, doubling
+  to an hour, the old copy serving. `503 unavailable` until the first is made after a start; `404 not_found` for a tile with nothing. A tile
+  over 768 KB of JSON leaves whole kinds out (walls first) and names them in `left_out`.
+
 ### 5.7 The app's own base map (#1709)
 
 Streets, names, water and rail in the app's own style, kept on the phone so that the map draws with no signal
@@ -2360,7 +2446,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_base (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_base` (with `auth`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects, map_outlines, map_base (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), `map_base` (with `auth`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

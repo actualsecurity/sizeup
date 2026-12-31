@@ -179,6 +179,7 @@ from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, alarm_follo
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.layers import Layers
 from sizeup.api.v1.basemap import MapFiles
+from sizeup.api.v1.outlines import Outlines
 from sizeup.cad import prefs as prefs_mod
 from sizeup import rbac
 from sizeup.timing import SlowBuilds, build_parts, lap
@@ -756,6 +757,10 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
     # mobile_auth: the app's sign-in (sizeup/api/v1/auth.py, #558): its routes and its resolver unless one is injected
     v1 = V1(switches=mobile, resolver=mobile_resolver, log=access_log, cad=getattr(cad, "cad", None), auth=mobile_auth)
     v1.layers = Layers(trains, roads, log=access_log)      # the app's map layers (#565), from what these already hold
+    if role != "station" and getattr(cad, "cad", None) is not None:
+        v1.outlines = Outlines(cad.cad, log=access_log)    # the app's building outlines (#1709), from the county layers
+        if v1.switches.allows("map_outlines"):
+            v1.outlines.start()                            # built ahead: a phone at a call never waits for the first one
     v1.map_files = MapFiles(getattr(getattr(cad, "cad", None), "base_map", None))     # its base map file (#1709)
     if cad is not None and role != "station" and getattr(getattr(cad.cad, "store", None), "path", ":memory:") != ":memory:":
         # the change log (#561): hub.sqlite beside the CAD's database, made on first use while the `stream` flag is on;

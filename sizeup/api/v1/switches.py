@@ -17,6 +17,7 @@ FEATURES = ("auth", "reads", "stream", "push", "media", "responders", "incoming_
             "profiles", "area", "dispatching", "listen_clips",
             "response_location", "rig_follow", "chief_cars",
             "driver_lists", "manning", "alert_times", "rig_signs",
+            "map_objects", "map_outlines",
             "map_base")
 
 

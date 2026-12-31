@@ -679,6 +679,8 @@ class Preplan:
             self.gen += 1
         with self.store.lock:
             self.store.rev += 1
+        if (site_map := getattr(self.cad, "mapobjects", None)) is not None:
+            site_map.edited()                      # the app's map places the changed row now, not at its next ask
 
     def create(self, body: dict) -> dict:
         """POST /api/cad/preplan {kind, lat, lon, label?, note?, level?, priority?, review_by?, incident_id | where?,

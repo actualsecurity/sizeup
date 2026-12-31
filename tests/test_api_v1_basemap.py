@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
 
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
 from sizeup import basemap as bm
+from sizeup.api.v1 import outlines as om
 from sizeup.api.v1.basemap import IN_ALL, PER_DEVICE, MapFiles
 from tests import openapi_spec as oas
 from tests.test_api_v1_reads import cad, conforms, get, hdr, v1_for  # noqa: F401 (cad: the fixture)
+from tests.test_api_v1_outlines import decode, fake_geocode, make_cad, town_gis
 from tests.test_basemap import BOX
 
 INFO, FILE = "/api/v1/map/base", "/api/v1/map/base/{version}"
@@ -123,3 +126,29 @@ def test_the_hub_is_wired_up(tmp_path):
         assert call(hub.url + INFO, token=None)[0] == 401
     finally:
         hub.close()
+
+
+# -- the same buildings as /api/v1/map/outlines (#1709) -------------------------------------------------------------
+
+def test_every_building_the_outlines_serve_is_one_the_base_map_leaves_out():
+    """Both read the hub's merged buildings layer: the county's and the department's own. An outline the phone is given
+    that the base map's build did not know of would be drawn twice."""
+    town = make_cad(geocoder=fake_geocode)
+    town.gis = town_gis()
+    town.footprints.gaz = None
+    town.own_buildings.act("edit", {"ref": "buildings/7100", "name": "Sample Hall", "operator": "Chief Sample"})
+    town.own_buildings.settle()
+    served = om.Outlines(town)
+    served.current()
+    served.wait()
+    tiles = [json.loads(gzip.decompress(gz)) for _version, gz in served.current()[2].values()]
+    rings = list(bm.Outlines(town.gis).rings())
+    buildings = [(t, b) for t in tiles for b in t["buildings"]]
+    assert buildings and any(b["id"].startswith("buildings/own-") for _t, b in buildings)
+    for tile, b in buildings:
+        for path in [b["p"], *b.get("more", [])]:
+            points = decode(tile, path[0])
+            assert any(all(min(max(abs(x - a), abs(y - c)) for a, c in ring) <= 0.51 / om.SCALE for x, y in points)
+                       for ring in rings), b["id"]
+    version = bm.Outlines(town.gis).version()
+    assert bm.Outlines(town.gis).version() == version != "none"
