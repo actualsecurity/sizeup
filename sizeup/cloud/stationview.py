@@ -8,8 +8,10 @@ sizeup/cloud/stations.py), never by an id a payload names. A second station refu
 multi_station_off) still gets a row: its state post's status is read for the row only (Hub.handle), nothing else of it
 is applied.
 
-Memory only, except since when a station's build has differed from the hub's (hub.sqlite meta "station_behind", written
-only on a change, so a hub deploy doesn't restart the clock). At most STATIONS_MAX ids (the oldest dropped).
+In hub.sqlite's meta: since when a station's build has differed from the hub's ("station_behind", written only on a change,
+so a hub deploy doesn't restart the clock), and each station's last row ("station_rows", at most every KEEP_S a station, never
+at the hub's start): one that hasn't come back since the hub's restart is "offline" since then, not "never". The rest is in
+memory. At most STATIONS_MAX ids (the oldest dropped).
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from typing import Callable
 from sizeup.cloud.health import P25_JOB         # (the dongle job whose state is trunk-recorder's)
 
 META_BEHIND = "station_behind"   # {id: {run, want, since}}: since when its build has differed from the hub's
+META_ROWS = "station_rows"       # {id: {seen, via, accepted, at, brief}}: each station's last row, as last saved
+KEEP_S = 600.0                   # ... so "last seen" after a hub restart is at most this much too early
 BEHIND_AFTER_S = 3600.0          # differing this long: "behind" (the hub passes Health's behind threshold)
 ERRORS_S = 3600.0                # error lines counted over this window
 ERRORS_MAX = 5000                # ... at most this many kept per station
@@ -103,7 +107,7 @@ def brief(st: dict, skew: float) -> dict:
 
 
 class StationView:
-    """The hub's per-station rows. mdb: the hub's MonitorDb (meta "station_behind" only)."""
+    """The hub's per-station rows. mdb: the hub's MonitorDb (meta "station_behind" and "station_rows" only)."""
 
     def __init__(self, mdb=None, clock: Callable[[], float] = time.time,
                  behind_after: Callable[[], float] = lambda: BEHIND_AFTER_S):
@@ -112,6 +116,7 @@ class StationView:
         self._errs: dict[str, deque] = {}
         self._logs_at: dict[str, float] = {}
         self._batches: dict[str, deque] = {}
+        self._kept_at: dict[str, float] = {}     # when each station's row was last saved (or tried)
         self._lock = threading.Lock()
 
     def _entry(self, sid: str) -> dict:
@@ -144,6 +149,35 @@ class StationView:
             e = self._entry(sid)
             e.update(brief=b, at=self.clock())
         self.track_behind(sid, b["build"], hub_build)
+        self._keep(sid)
+
+    def _rows(self) -> dict:
+        """The saved rows: {} when there are none, or none that can be read."""
+        try:
+            v = json.loads(self.mdb.get(META_ROWS, "") or "{}") if self.mdb is not None else {}
+        except ValueError:
+            return {}
+        return {k: e for k, e in v.items() if isinstance(e, dict) and _num(e.get("seen")) is not None} \
+            if isinstance(v, dict) else {}
+
+    def _put_rows(self, rows: dict) -> None:
+        try:
+            from sizeup import fence as fence_mod
+            with fence_mod.bookkeeping():
+                self.mdb.put(META_ROWS, json.dumps(rows, sort_keys=True))
+        except Exception:  # noqa: BLE001 - bookkeeping: an older row after a restart, never a failed post
+            pass
+
+    def _keep(self, sid: str) -> None:
+        """This station's row saved, at most every KEEP_S."""
+        now = self.clock()
+        with self._lock:
+            e = self._st.get(sid) or {}
+            if self.mdb is None or not e.get("seen") or now - self._kept_at.get(sid, -1e18) < KEEP_S:
+                return
+            self._kept_at[sid] = now
+            rows = {**self._rows(), sid: dict(e)}
+            self._put_rows(dict(sorted(rows.items(), key=lambda x: x[1]["seen"])[-STATIONS_MAX:]))
 
     def claimed(self, sid: str, config_id: str) -> None:
         """A refused station's status named another id than its token's: only the [station] id it says goes on its row
@@ -238,27 +272,33 @@ class StationView:
     # -- the row -----------------------------------------------------------------------------------------------------
 
     def row(self, sid: str, hub_build: str = "") -> dict:
-        """What the card shows for one station: {seen, via, accepted, at, ...brief, behind, errors_1h}. {} for an id
-        never seen since the hub started."""
+        """What the card shows for one station: {seen, via, accepted, at, ...brief, behind, errors_1h}. Not seen since the
+        hub started: its saved row, without what goes on counting (uptime, the outbox's age). {} for an id never seen."""
         with self._lock:
             e = dict(self._st.get(sid) or {})
+        kept = not (e.get("seen") or e.get("at"))
+        if kept:
+            e = {**self._rows().get(sid, {}), **e}
         if not e:
             return {}
-        b = e.pop("brief", None) or {}
+        b = _d(e.pop("brief", None))
         out = {**e, **b, "hub_build": hub_build, "errors_1h": self.errors(sid)}
-        if b.get("started") is not None:
+        if b.get("started") is not None and not kept:
             out["uptime_s"] = max(0, round(self.clock() - b["started"]))
-        if b.get("outbox", {}).get("oldest") is not None:
+        if _d(b.get("outbox")).get("oldest") is not None and not kept:
             out["outbox"] = dict(b["outbox"], age_s=max(0, round(self.clock() - b["outbox"]["oldest"])))
         if (bh := self.behind_of(sid, b.get("build") or "", hub_build)) is not None:
             out["behind"] = bh
         return out
 
     def forget(self, sid: str) -> None:
-        """A station deleted (#1113): its row, error count and behind clock gone."""
+        """A station deleted (#1113): its row (the saved one too), error count and behind clock gone."""
         with self._lock:
-            for d in (self._st, self._errs, self._logs_at, self._batches):
+            for d in (self._st, self._errs, self._logs_at, self._batches, self._kept_at):
                 d.pop(sid, None)
+            rows = self._rows()
+            if rows.pop(sid, None) is not None:
+                self._put_rows(rows)
             saved = self._saved()
             if sid in saved:
                 saved.pop(sid)

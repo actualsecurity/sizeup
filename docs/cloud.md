@@ -1042,7 +1042,7 @@ station's row shows it the way Settings > Station > STT workers shows a worker (
 
 | column | from |
 |---|---|
-| State | `online` / `offline <since>` / `refused` (a second station until multi-station: its posts get `409`) / `never` (not seen since the hub started) |
+| State | `online` / `offline <since>` / `refused` (a second station until multi-station: its posts get `409`) / `never` (no post of it seen). Its last row is kept in `hub.sqlite` meta `station_rows`, saved at most every 10 min, so a hub restart doesn't forget a station that is away |
 | Version | its build (`status.version.build`) against the hub's; green when the same, `· behind` once it has differed for Health's behind threshold (15 min; since when: `hub.sqlite` meta `station_behind`, kept across hub deploys, as #1032 keeps a GPU worker's) |
 | Up | since sizeup started on it (`status.health.started`) |
 | CPU · mem · disk | `status.health` |
