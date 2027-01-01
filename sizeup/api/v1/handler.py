@@ -96,6 +96,7 @@ class V1:
         self.changes = changes            # the change log's Feed (#561): /changes and /stream; None: not on this host
         self.layers = None                # the map layers (#565, layers.Layers), None: the hub has none
         self.outlines = None              # the map's outlines (#1709, outlines.Outlines), None: no CAD
+        self.map_files = None             # the base map file (#1709, basemap.MapFiles), None: the hub has none
 
     def handles(self, path: str) -> bool:
         if path.startswith(PREFIX):
@@ -189,7 +190,7 @@ class V1:
                 return refused
             ctx = Ctx(parse_qs(query), headers, params, principal, features=self.switches.features(), reads=self.reads,
                       limits=self.limits, method=method, peer=peer, read=read,
-                      changes=self.changes, layers=self.layers, outlines=self.outlines,
+                      changes=self.changes, layers=self.layers, outlines=self.outlines, map_files=self.map_files,
                       alive=lambda: self._still(route, principal))
             # a handler answers (status, object), (status, object, headers) (object None: no body, a 304, #560) or a
             # finished (status, body, content type, headers), which is what errors.error() makes
