@@ -117,6 +117,7 @@ META_LEGACY = "station_legacy_id"
 META_ALIASES = "station_legacy_aliases"
 META_RENAMES = "station_renames"
 META_LISTEN = "station_listen"       # the stations let in to listen: id -> {at, by} (listening())
+META_BEFORE = "station_primary_before"     # the primary deleted last: {was: [its ids], at: its revoke} (primary_since())
 META_DELETED = "station_deleted"     # deleted stations: id -> {at, by, hash} (its token still refused as revoked)
 DELETED_MAX = 32                     # ... the newest kept
 _DUMMY = hashlib.sha256(b"sizeup: no such station").hexdigest()
@@ -270,6 +271,23 @@ class StationRegistry:
     def primary_live(self) -> bool:
         """The primary's token isn't revoked. After a Revoke the record stays until a Delete or a new token."""
         return self._own(self.primary_id())
+
+    def primary_since(self, sid: str) -> float | None:
+        """Since when the hub counts on this station, when it took over from a DIFFERENT one: that one's revoke. What it
+        heard before, the other one had (Hub._events drops it). None: no limit: not the primary, the same station again
+        after a delete, or all it kept from before has come (backlog_over)."""
+        try:
+            d = json.loads(self.mdb.get(META_BEFORE, "") or "{}")
+            at, was = float(d["at"]), d["was"]
+        except (ValueError, TypeError, KeyError):
+            return None
+        return at if sid and sid not in was and sid == self.primary_id() else None
+
+    def backlog_over(self, sid: str) -> None:
+        """The primary's outbox is empty: all it hears from now on is new, whatever its clock says."""
+        if self.primary_since(sid) is not None:
+            self.forget_meta(META_BEFORE)
+            self.log(f"stations: {sid}: nothing left from before it was the hub's station")
 
     def record_primary(self) -> str:
         """primary_id(), written down the first time it is known, by a task that may write (the leader; never a standby
@@ -653,6 +671,9 @@ class StationRegistry:
         if row["revoked"] is None:
             raise StationError(f"{sid} is active: revoke it first")
         self._listen(sid, None)
+        if sid == self.mdb.get(META_LEGACY, ""):         # (written first: while the record stands, it says nothing)
+            self.mdb.put(META_BEFORE, json.dumps({"was": [sid, *self.aliases()], "at": row["revoked"]},
+                                                 separators=(",", ":")))
         with self._deleting:             # (the janitor's deletion_done meanwhile must not drop this entry)
             self._w("DELETE FROM stations WHERE id = ?", (sid,))
             self._set_deleted({**self.deleted(), sid: {"at": self.clock(), "by": by or "", "hash": row["hash"],

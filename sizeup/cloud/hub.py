@@ -125,7 +125,7 @@ from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
-from sizeup.cloud.listen import COMPARED, Listen
+from sizeup.cloud.listen import COMPARED, Listen, began
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
 from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
@@ -1204,6 +1204,9 @@ class Hub:
                 except Exception as e:  # noqa: BLE001 - never in the way of the station's post
                     self.log(f"hub: station {me.id}: its update not kept: {type(e).__name__}")
         if mine and isinstance(d.get("status"), dict):
+            box = st.get("outbox")
+            if isinstance(box, dict) and type(box.get("pending")) is int and box["pending"] == 0:
+                self.stations.backlog_over(me.id)
             if self.health_ is not None:
                 self.health_.observe(st)           # each channel's gaps, for the silence hints
             self.app.channels_check()          # the station runs other channel choices than these: send them
@@ -1477,12 +1480,20 @@ class Hub:
         ("malformed") or apply ("apply_failed") is skipped, never blocking the ones behind it, and listed (by its index
         in the batch and its seq), so the station keeps it (sizeup/cloud/outbox.py quarantine). A batch it can't read
         at all: 413 {reason: too_large, max_bytes} / 400 {reason: bad_json | bad_batch}. A station from before this
-        ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it)."""
+        ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it).
+
+        A station that took over from another one may hold what it heard while that one was the primary: acked, never
+        applied, when it began before the other's revoke (StationRegistry.primary_since). Without a usable time it is
+        applied: a new page missed is worse than an old one shown. 503 until its first state post says its clock."""
         got = self._batch(raw, p)
         if isinstance(got[0], int):
             return got
         epoch, events, rejected = got
         me = me or self._state_of(p)             # (its own cursor; _ingest: one station's batch at a time, as ever)
+        since, now = self.stations.primary_since(me.id), time.time()
+        if since is not None and events and me.last_state is None:
+            return _json(503, {"error": "the station's clock isn't known yet: send it again after a state post"})
+        skew, old = me.skew if me.skew_known else None, 0
         with self._ingest:
             self._epoch(me, epoch)
             n = 0
@@ -1492,6 +1503,10 @@ class Hub:
                     # (the post that said so may have ended in a 503 later on, never reaching the station)
                     if (me.epoch, seq) in me._rejections:
                         rejected.append(dict(me._rejections[(me.epoch, seq)], i=i))
+                    continue
+                if since is not None and (t := began(ev, skew, now)) is not None and t < since:
+                    me.seq = seq
+                    old += 1
                     continue
                 kind = str(ev.get("type"))
                 refused = fence_mod.refused()
@@ -1536,6 +1551,10 @@ class Hub:
                     raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked")
                 me.seq = seq
             self._save_cursor(me)
+            if old:
+                me.old += old
+                self.log(f"hub: station {me.id}: {old} event(s) from before it was the hub's station dropped "
+                         f"({me.old} so far)")
             if n:
                 self.app.sync()
                 me.live.on_change()         # push the display now, not on its next second
