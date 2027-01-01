@@ -3576,6 +3576,9 @@ class HubApp(SecondReading, App):
                           extra={"pcm": pcm, "catchup": True, "origin": self.clip_origin, "vocab_v": vocab_v})
         if item is not None:
             self._pool_models(job, item, key)
+        elif getattr(self, "stt_choices", None) is not None and self.stt_choices.catalog:
+            # (no longer in memory: still its channel's model, its row says which service)
+            job.model = self.stt_choices.model_for(key, str(row.get("service") or ""))
         self._rerun_note[cid] = CATCHUP_NOTE
         if not self.sttpool.submit(job):
             self._rerun_note.pop(cid, None)

@@ -8,6 +8,7 @@ all-in-one), on its own thread, a few at a time:
                 Radios > Speech-to-text, 6 h by default): the alert tier first (police dispatch), then the newest.
                 Rows that can't go now are sorted out before the limit (given up, not transcribed, too long for
                 whisper), so the ones behind them get their turn
+                Behind them, transcripts a bad term list got wrong (Comms.misread_clips, #1732): a GPU worker only
     fire first  nothing at all while an event of ours is open, an alarm or an emergency window is open, a carrier is
                 open or someone is talking (pause); then only when the engine is idle: the station's whisper with no
                 clip of ours (urgent, high, live) nor an alert clip waiting and at most QUEUE_IDLE_MAX waiting in all;
@@ -146,6 +147,8 @@ class CatchUp:
             r["route"] = how
             if not how:
                 return "not transcribed"
+            if r.get("reread") and how != "pool":         # (it has words: only a GPU worker's are worth the swap)
+                return "retry later"
             tries, tried_at = int(r.get("tries") or 0), float(r.get("tried_at") or 0.0)   # failed tries, on the row
             n, at = self._sent.get(str(r.get("id")), (0, 0.0))                             # sent, by this process
             if tries >= MAX_TRIES or (n >= MAX_TRIES and now - at >= RETRY_S):

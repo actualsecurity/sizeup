@@ -1188,6 +1188,26 @@ class Comms:
                 "service": r["service"] or "", "tier": r["tier"] or "",
                 "tries": Comms.catchup_tries_of(r["rerun_result"] or ""), "tried_at": r["rerun_at"] or 0.0}
 
+    # Transcripts to be read again (#1732): from 2026-12-30 to 2027-01-01 the fire list was one placeholder line, and the
+    # model wrote it into what was said. Each read with that list (its version) and holding its term, by the same quiet
+    # way as a shed clip, on a GPU worker only (the station's small model would be a step down). One read again has
+    # another vocab_v, so it is done; one that failed its tries is left.
+    MISREAD_V, MISREAD_TERM = "county_fire@28568e4757da", "Example Avenue"
+    MISREAD_FROM, MISREAD_TO = 1798588800.0, 1798934400.0                  # 2026-12-30 .. 2027-01-03, UTC
+
+    def misread_clips(self) -> list[dict]:
+        """The rows left to read again, as shed_clips gives them, with reread True. None left: not asked again."""
+        if getattr(self, "_misread_done", False):
+            return []
+        with self.store.lock:
+            rows = [{**self._shed_row(r), "reread": True} for r in self.store.db.execute(
+                "SELECT id, start, end, channel, talkgroup, talker, system, service, tier, rerun_result, rerun_at "
+                "FROM radio_traffic WHERE start BETWEEN ? AND ? AND vocab_v = ? AND text LIKE ? "
+                "AND COALESCE(rerun_result, '') NOT LIKE '%; catch-up try 2' ORDER BY start DESC",
+                (self.MISREAD_FROM, self.MISREAD_TO, self.MISREAD_V, f"%{self.MISREAD_TERM}%"))]
+        self._misread_done = not rows
+        return rows
+
     def shed_clips(self, since: float, limit: int = 60, sort=None) -> tuple[list[dict], dict[str, int]]:
         """Rows still skipped because speech-to-text was busy (stt.SHED), heard since `since`: those a station stopped
         with first, then the alert tier, then the newest. Each {id, key (its speech-to-text channel key), source, unit, start, seconds, service, tier,
@@ -1204,7 +1224,7 @@ class Comms:
                 "(tier = 'alert') DESC, start DESC",
                 (float(since), f"%{SHED}%"))
             rows = [self._shed_row(r) for r in cur]
-        for row in rows:
+        for row in rows + self.misread_clips():                # (behind every shed one)
             word = sort(row) if sort is not None else ""
             counts[word] = counts.get(word, 0) + 1
             if not word and len(out) < int(limit):
