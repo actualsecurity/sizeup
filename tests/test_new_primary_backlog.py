@@ -3,6 +3,7 @@ silent by then, from before it was last heard) is acked and dropped, never appli
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 
@@ -10,10 +11,16 @@ import numpy as np
 import pytest
 
 from sizeup.app import make_app
-from sizeup.cloud.stations import META_BEFORE, META_UNTIL, SILENT_MAX_S
+from sizeup.cloud.hub import CLOCK_WAIT_S
+from sizeup.cloud.stations import BEFORE_MAX_S, META_BEFORE, META_UNTIL, OVERLAP_S, SILENT_MAX_S
 from sizeup.radio.fm import RATE, Channel, Segment
 from tests.test_app import PAGE_TEXT, FakeWhisper, tone, voice, wait
 from tests.test_cloud import HubRun, bare, call, enrol, hub_cfg, station_cfg, token_for
+from sizeup.dispatch import parse
+from sizeup.incidents import IncidentStore
+from tests.test_page_nest import say, streets  # noqa: F401 - the invented street map
+from tests.test_push import sounds
+from tests.test_push_nested import WHERE, Nest
 from tests.test_station_state import in_flight
 from tests.test_station_view import status
 
@@ -54,27 +61,28 @@ def post_state(h, token=B, sid="st-b", clock=0.0, pending=5) -> int:
 
 
 def swap(h, old="t", ago=0.0, silent=0.0) -> float:
-    """The old station revoked `ago` s ago, last heard `silent` s before that, and deleted: when it was revoked."""
+    """The old station revoked `ago` s ago, last heard `silent` s before that, and deleted. Returns OVERLAP_S before the
+    revoke: from when on the new one's events count."""
     reg, at = h.app.hub.stations, time.time() - ago
     h.app.hub._take(old).last_seen = at - silent
     clock, reg.clock = reg.clock, lambda: at
     reg.revoke(old)
     reg.clock = clock
     reg.delete(old)
-    return at
+    return at - OVERLAP_S
 
 
-def refused(h):
+def refused(h, clock=0.0):
     assert post(h, [ev(1, time.time() - 7200)])[0] == 409
 
 
-def listening(h):
+def listening(h, clock=0.0):
     h.app.hub.stations.listen("st-b")
-    assert post_state(h) == 200
+    assert post_state(h, clock=clock) == 200
 
 
-def stopped(h):
-    listening(h)
+def stopped(h, clock=0.0):
+    listening(h, clock)
     h.app.hub.stations.stop("st-b")
 
 
@@ -82,7 +90,7 @@ def stopped(h):
 @pytest.mark.parametrize("clock", [0.0, 7200.0, -7200.0])
 def test_what_it_heard_before_is_dropped(hub, route, clock):
     """clock: how far its own is ahead. (A slow post reads as skew: no event just before the revoke here.)"""
-    route(hub)
+    route(hub, clock)
     at = swap(hub, ago=60)
     assert post_state(hub, clock=clock) == 200
     its = at + clock
@@ -104,15 +112,16 @@ def test_an_old_station_that_was_silent_counts_until_it_was_last_heard(hub, sile
 
 def test_connected_or_never_heard(hub):
     reg = hub.app.hub.stations
-    assert reg._until("t", reg.row("t"), 5000.0) == 5000.0 - SILENT_MAX_S
+    assert reg._until("t", 5000.0) == (5000.0 - SILENT_MAX_S, 0.0)
     assert post_state(hub, token=T, sid="t") == 200
     now = time.time()
-    assert reg._until("t", reg.row("t"), now) == now
+    assert reg._until("t", now)[0] == now
 
 
-@pytest.mark.parametrize("ago, limit", [(180, 180), (3 * 3600, 600)])
-def test_a_hub_restart_after_it_went_silent(tmp_path, ago, limit):
-    """Its token's last use is in hub.sqlite; and what the Revoke wrote down holds over a restart before the Delete."""
+@pytest.mark.parametrize("ago", [1, 180, 3 * 3600])
+def test_a_hub_restart_after_it_went_silent(tmp_path, ago):
+    """This process never heard it: its token's last use (its logs move that too) doesn't count. And what the Revoke wrote
+    down holds over a restart before the Delete."""
     h = run(tmp_path)
     assert post_state(h, token=T, sid="t") == 200
     h.app.hub.stations._w("UPDATE stations SET last_used = ? WHERE id = 't'", (time.time() - ago,))
@@ -123,7 +132,7 @@ def test_a_hub_restart_after_it_went_silent(tmp_path, ago, limit):
     h.close()
     h = run(tmp_path)
     h.app.hub.stations.delete("t")
-    assert h.app.hub.stations.primary_since("st-b") == pytest.approx(at - limit, abs=30)
+    assert h.app.hub.stations.primary_since("st-b") == pytest.approx(at - SILENT_MAX_S - OVERLAP_S, abs=0.1)
     h.close()
 
 
@@ -133,7 +142,95 @@ def test_revoked_by_an_older_build(hub):
     at = reg.row("t")["revoked"]
     reg.forget_meta(META_UNTIL)
     reg.delete("t")
-    assert reg.primary_since("st-b") == at - SILENT_MAX_S
+    assert reg.primary_since("st-b") == at - SILENT_MAX_S - OVERLAP_S
+
+
+def test_a_page_on_the_air_at_the_revoke_is_applied(hub):
+    """The old one's copy is refused (it ends after), so the new one's is the only one."""
+    now = time.time()
+    swap(hub)
+    post_state(hub)
+    assert post(hub, [ev(1, now - 20), ev(2, now - 7200)])[1] == {"ok": True, "acked": 2, "applied": 1}
+    assert hub.applied == [1]
+
+
+def heard_page(tmp_path, url) -> list[dict]:
+    """The events a real station makes of a page just heard, as it would send them."""
+    app = make_app(station_cfg(tmp_path, url, station_id="st-b", cloud_token=B))
+    app.stt.client = FakeWhisper({6: PAGE_TEXT})
+    app.stt.start()
+    try:
+        now = time.time() - 20
+        audio = np.concatenate([tone(349.1, 1.0), tone(311.1, 3.0), np.zeros(int(0.2 * RATE)), voice(6.0)]).astype(np.float32)
+        app._segment(Channel(470.2, "South 2"), Segment(now, now + len(audio) / RATE, audio, 25.0))
+        assert wait(lambda: any(e["type"] == "page_text" for e in app.link.outbox.batch()), 60)
+        return [e for e in app.link.outbox.batch() if e["type"] in ("page", "page_text")]
+    finally:
+        app.stop()
+
+
+def copied(evs, pid: str, later: float) -> list[dict]:
+    """Another station's copy: its own id, started a moment apart."""
+    return [{**e, "audio": base64.b64encode(e["audio"]).decode() if e["audio"] else None, "data": {**e["data"], "id": pid, "start": e["data"]["start"] + later, "end": e["data"]["end"] + later}}
+            for e in evs]
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_a_page_both_heard(tmp_path, read):
+    """read: the old one's copy was read and made the call: the second adds nothing. Else the second is the one read."""
+    h = HubRun(hub_cfg(tmp_path))
+    enrol(h.app.hub.stations, B, primary=False)
+    try:
+        evs = heard_page(tmp_path, h.url)
+        assert [e["type"] for e in evs] == ["page", "page_text"]
+        assert post_state(h, token=T, sid="t") == 200
+        assert post(h, copied(evs, "South2-1", 0.0) if read else copied(evs, "South2-1", 0.0)[:1], token=T)[0] == 200
+        queued = lambda: [i for i in h.app.cad.state()["incidents"] if i["status"] == "queued"]     # noqa: E731
+        assert wait(lambda: len(queued()) == int(read), 20)
+        swap(h)
+        post_state(h)
+        assert post(h, copied(evs, "South2-2", 0.4))[1]["applied"] == (0 if read else 2)
+        assert wait(lambda: len(queued()) == 1, 20)
+        (inc,) = h.app.store.incidents
+        assert inc.pages == ["South2-1" if read else "South2-2"]
+    finally:
+        h.close()
+
+
+def test_a_button_both_heard_raises_one_alarm(tmp_path):
+    """Also once the first was acknowledged, when the same radio's button would be a new alarm."""
+    h = HubRun(hub_cfg(tmp_path))
+    enrol(h.app.hub.stations, B, primary=False)
+    try:
+        now = time.time()
+
+        def press(tid, start):
+            return {"seq": 1, "at": now, "type": "alarm", "data": {
+                "id": tid, "source": "FG1", "start": start, "end": start + 2, "text": "", "emergency": True, "radio_id": "6301",
+                "unit": "Made up"}}
+        alarms = lambda: h.app.cad.store.q("SELECT * FROM alarms")     # noqa: E731
+        post_state(h, token=T, sid="t")
+        assert post(h, [press("FG1-1", now - 20)], token=T)[1]["applied"] == 1 and len(alarms()) == 1
+        h.app.cad.store.db.execute("UPDATE alarms SET ack_at = ?", (now,))
+        swap(h)
+        post_state(h)
+        assert post(h, [press("FG1-2", now - 19.6)])[1]["applied"] == 0 and len(alarms()) == 1
+        assert post(h, [{**press("FG1-3", now - 5), "seq": 2}])[1]["applied"] == 1 and len(alarms()) == 2     # (pressed again)
+    finally:
+        h.close()
+
+
+def test_a_second_copy_that_is_applied_alerts_no_phone_again(tmp_path):
+    """One whose first copy wasn't on a call yet when it came: both end on the one call."""
+    n = Nest(tmp_path)
+    words, at = say(WHERE), n.rig.clock.t
+    store = IncidentStore({"Port Chester FD"}, geocode=lambda d: None, clock=n.rig.clock)
+    for k, pid in enumerate(("p1", "p2")):
+        n.rig.cad.from_monitor(store.on_page(pid, ["Port Chester FD"], parse(words), at=at + 0.4 * k))
+        for _ in range(3):
+            n.look()
+    assert store.incidents[0].pages == ["p1", "p2"] and len(store.incidents) == 1
+    assert sounds(n.hub) == [True]
 
 
 def test_a_page_only_the_new_one_heard_makes_its_card(tmp_path):
@@ -189,6 +286,54 @@ def test_its_events_wait_for_its_clock(tmp_path):
     assert post_state(h) == 200
     assert post(h, [ev(2, at - 80), ev(3, at + 8)])[1] == {"ok": True, "acked": 3, "applied": 1} and h.applied == [3]
     h.close()
+
+
+def test_it_waits_for_a_state_post_a_minute_at_most(hub):
+    """Its state thread is dead and the other one isn't: applied, with no clock to tell what is old."""
+    cut = swap(hub, ago=60)
+    assert post(hub, [ev(1, cut + 5)])[0] == 503
+    hub.app.hub.station("st-b").unheard_since -= CLOCK_WAIT_S - 20
+    assert post(hub, [ev(1, cut + 5)])[0] == 503
+    hub.app.hub.station("st-b").unheard_since -= 21
+    assert post(hub, [ev(1, cut + 5)]) == (200, {"ok": True, "acked": 1, "applied": 1})
+
+
+def clock_post(h, ahead=0.0, boot="b1", steps=0) -> None:
+    st = status(id="st-b")
+    st["outbox"] = {**(st.get("outbox") or {}), "pending": 5}
+    assert call(h.url + STATE, "POST", {"at": time.time() + ahead, "boot_id": boot, "wall_steps": steps, "status": st},
+                token=B)[0] in (200, 409)
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("change, over", [({"ahead": 0.0}, True), ({"ahead": -7200.0, "steps": 1}, True),
+                                          ({"ahead": -7200.0, "boot": "b2"}, True), ({"ahead": -7195.0}, False)])
+def test_a_clock_that_changes_ends_it(tmp_path, before, change, over):
+    """A page queued under the old clock can't be dated any more. before: the post before was ahead of the swap; else a
+    takeover is between the two."""
+    h = run(tmp_path)
+    if before:
+        clock_post(h, ahead=-7200.0)
+    cut = swap(h, ago=60)
+    if not before:
+        clock_post(h, ahead=-7200.0)
+        h.close()
+        h = run(tmp_path)
+    clock_post(h, **change)
+    assert (h.app.hub.stations.primary_since("st-b") is None) == over
+    post(h, [ev(1, cut + 30 - 7200)])
+    assert h.applied == [1]
+    h.close()
+
+
+def test_it_ends_an_hour_after_the_delete(hub):
+    reg = hub.app.hub.stations
+    swap(hub, ago=60)
+    now = time.time()
+    reg.clock = lambda: now + BEFORE_MAX_S - 30
+    assert reg.primary_since("st-b") is not None
+    reg.clock = lambda: now + BEFORE_MAX_S + 30
+    assert reg.primary_since("st-b") is None
 
 
 def test_a_state_post_without_a_time_keeps_nothing_waiting(hub):
