@@ -318,7 +318,7 @@ def test_a_hub_names_the_model_and_context_and_a_loop_goes_to_aws(tmp_path, fake
         send(hub, pending_event("FG1-7"))
         assert wait(lambda: w.jobs, 20)
         job = w.jobs[0]
-        assert job["model"] == QWEN and "Command" in job["context"] and job["prompt"].endswith("Command.")
+        assert job["model"] == QWEN and "Command" in job["context"] and job["prompt"] == ""    # (#1730)
         assert ATC in job["plain"]
         live = hub.app._worker_live("gpu-1")              # Settings > Station > STT workers: what it has loaded
         assert live["models"] == [Q5, QWEN] and live["stt_state"] == {}

@@ -3431,6 +3431,8 @@ class HubApp(SecondReading, App):
         vocab_v = str(job.extra.get("vocab_v") or "")       # a term list in its prompt: the read-back guard too
         if str(res.get("context") or "") == "list":
             vocab_v = str(job.extra.get("list_vocab_v") or "")   # (the list's own terms, when it had some)
+        elif str(res.get("context") or "") == "none":
+            vocab_v = ""                                    # (decoded without the prompt: no term list in it, #1730)
         kind = str(job.extra.get("kind") or "gpu")
         # the context it was decoded with (the worker says which form; an older worker's: the prompt it was sent)
         ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")

@@ -2088,7 +2088,10 @@ Each channel has its own speech-to-text model on the GPU workers (`sizeup/sttmod
   radio ID. Another P25 system's clip gives only its
   radios' exact names (its talker text can hold a range's label). The station's own whisper prompt uses the same rules
   on its own radio registry: the hint switches and MRRS names set on the hub reach only what the hub builds. The hub's `[stt] talker_prompt` is `ids`
-  (never `ids+time` until every station runs #736). Context is on or off per model (the ATC whisper's is off by
+  (never `ids+time` until every station runs #736). **A GPU worker's whisper gets no prompt at all** (#1730,
+  `sttpool.Job.public`): that model knows many languages, and with a prompt ("60 Control.") it wrote Icelandic on weak
+  clips, `language=en` or not. A station's own whisper (English only) keeps its prompt, also for a pool job; a list
+  model keeps its list. Context is on or off per model (the ATC whisper's is off by
   default: a prompt raised its repetition loops) and per channel (an A/B). A run keeps its context's hash, length
   and form (`prompt_v`, `prompt_n`, `ctx`), never the content.
 - **AWS:** Amazon Transcribe streaming takes no prompt and no per-request phrases: only a custom vocabulary (or a
