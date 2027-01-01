@@ -1973,6 +1973,8 @@ class Updater:
         behind = min(float(pend.get("behind") or seen), seen) if not only else t0
         urgent, urgent_at, asked_at = "", None, None
         back = not only and self.older(build, sha)
+        fix = False                      # (this build is itself a fix: only then does fix_since count)
+        heard, silent_since = False, None    # (has the station answered a look of this wait)
         traffic_at = None                # (since when radio traffic alone has been on)
         calls_said, pages_said = (0, -1e18), ([], -1e18)      # (the station's last word, and when)
         was = st.get("hold") if isinstance(st.get("hold"), dict) else {}      # (a run before this one: the same wait)
@@ -2025,12 +2027,17 @@ class Updater:
                 if urgent:
                     urgent_at = now
                     self.note(f"auto-update: {tag}: {urgent}: no settling, no waiting for the queue")
-                    if not only and (back or urgent.startswith("urgent")):
-                        self.fix_since = now if self.fix_since is None else self.fix_since
+                    fix = not only and (back or urgent.startswith("urgent"))
+                if not phase:            # (fixes in a row share one limit; any other build ends it)
+                    self.fix_since = (now if self.fix_since is None else self.fix_since) if fix else None
             if asked_at is None and self.asked_now():
                 asked_at, urgent_at = now, now if urgent_at is None else urgent_at
             if urgent_at is not None or late or now - seen >= self.settle_s:
                 hold = self.hold()
+                if not hold.get("silent"):
+                    heard = True
+                elif silent_since is None:
+                    silent_since = now
                 if "calls" in hold:
                     calls_said = (hold["calls"], now)
                 elif hold.get("silent") and now - calls_said[1] < NO_WORD_S:
@@ -2046,7 +2053,10 @@ class Updater:
                     traffic_at = now
             ph, why = moment(now, seen, behind, hold, urgent_at, settle_s=self.settle_s, ceiling_s=self.ceiling_s,
                              quiet_max_s=self.quiet_max_s, asked_at=asked_at,
-                             fix_at=None if only else self.fix_since, traffic_at=traffic_at)
+                             fix_at=self.fix_since if fix else None, traffic_at=traffic_at)
+            # never asked yet: a call or a page may be on (a service that stays down holds it NO_WORD_S only)
+            if not ph and not heard and asked_at is None and silent_since is not None and now - silent_since < NO_WORD_S:
+                ph, why = "busy", "no word from the station yet"
             stuck = f"; stuck, not waited for: {', '.join(hold['stuck'])}" if hold.get("stuck") else ""
             if not ph:                                       # (last, so a turn is asked for only by who is ready)
                 ph, not_yet = self.read_turn(sha)
@@ -2080,6 +2090,7 @@ class Updater:
             self.sleep(SETTLE_POLL_S if ph == "settle" else QUIET_POLL_S)
         self.p.now_mark.unlink(missing_ok=True)
         why += stuck
+        self.fix_since = None            # (switching: the next fix has its own limit)
         st.pop("adapter_waiting", None)
         if hold.get("calls"):
             hold = dict(hold, text=", ".join(x for x in ("an open call of ours", hold.get("text")) if x))

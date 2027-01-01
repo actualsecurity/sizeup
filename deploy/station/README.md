@@ -340,8 +340,8 @@ How it goes, end to end:
    deploys, never mid-page.
    * **Settle**: the hub's build has held still 10 min. A newer one meanwhile is staged and waited for instead; the
      older one is never switched to ("2 hub build(s) in between skipped" in the log line).
-   * **An open call of ours** (the hub counts them in its answers: accepted and touched in the last 12 h, a card
-     nobody accepted for its first 30 min, never a notice) or **a page being received** is not cut into, the ceiling
+   * **An open call of ours** (the hub counts them in its answers: accepted and touched in the last 12 h, past 24 h only one a
+     person touched in the last 12 h, a card nobody accepted for its first 30 min, never a notice) or **a page being received** is not cut into, the ceiling
      included. A page on the air for over 10 min is stuck and holds nothing. No count from the hub for 5 min: unknown,
      waited for 1 h at most. **A fix** (`Station-Update: now`, or the hub went back to an older build) waits 10 min at
      most for a call or a page, then for a moment without a page, 5 min more at most. What it waits for and since when

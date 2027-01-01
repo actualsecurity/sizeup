@@ -1339,3 +1339,59 @@ def test_public_texts_say_a_quiet_moment_and_only_health_and_status_say_a_call(s
     u.want(new)
     assert u.run() == 0 and u.current()[1] == new                   # the next runs wait on, then switch
     assert "call" not in u.load()["last"]["line"]
+
+
+def test_an_ordinary_build_after_a_fix_in_the_same_run_waits_for_an_open_call(station):
+    repo, u = station
+    old, new = repo.shas[0], repo.commit("two")
+    u.make_release(new, new)
+    u.switch(new)
+    u.want(old)                                                   # the hub goes back: a fix
+    later = []
+    u.hold = lambda: quiet(calls=1) if later else quiet()
+    real = u.activate
+
+    def activate(name, leaving=""):
+        real(name, leaving)
+        if not later:
+            later.append(repo.commit("three"))
+            u.t[0] += 3600
+            u.want(later[0])
+    u.activate = activate
+    u.run()
+    assert u.current()[1] == old and u.load()["hold"]["phase"] == "call" and u.fix_since is None
+
+
+def test_a_silent_first_look_waits_but_a_station_that_stays_down_still_updates(station):
+    repo, u = station
+    new = repo.commit("two")
+    t0 = u.t[0]
+    said = [dict(quiet(), silent=True)]
+    u.hold = lambda: said.pop() if said else quiet(calls=1 if u.t[0] - t0 < 60 else 0)
+    u.want(new)
+    assert u.run() == 0 and u.current()[1] == new and u.t[0] - t0 >= 60       # the call, heard at the next look
+    newer = repo.commit("three")
+    u.hold = lambda: dict(quiet(), silent=True)
+    t1 = u.t[0]
+    u.want(newer)
+    assert u.run() == 0 and u.current()[1] == newer and au.NO_WORD_S <= u.t[0] - t1 < au.NO_WORD_S + 10
+
+
+def test_automatic_lines_alone_keep_a_call_open_for_a_day_at_most():
+    from tests.test_cad import make_cad
+    t = [1_800_000_000.0]
+    store = make_cad(clock=lambda: t[0]).store
+    call = store.create_incident(type="RESCUE", subtype="WATER", address="1 Example Rd", operator="test")
+
+    def line(kind, who):
+        with store.tx() as db:
+            store._event(db, call, kind, "x", who)
+    for _ in range(3):
+        t[0] += 8 * 3600
+        line("radio", "Radio \u00b7 auto")
+    assert store.open_calls() == 0                                # 24 h, renewed by the radio alone
+    line("note", "A Person <person@example.com>")
+    assert store.open_calls() == 1
+    t[0] += 12 * 3600
+    line("feed", "")
+    assert store.open_calls() == 0

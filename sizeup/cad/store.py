@@ -74,6 +74,7 @@ SCHEMA_VERSION = 10        # 6-9 unused (other branches); v10: the department's 
 OPEN = ("queued", "pending", "active")
 CALL_LIVE_S = 12 * 3600.0     # open_calls(): an open call nobody touched this long holds no station update
 CARD_LIVE_S = 1800.0          # ... nor does a card nobody accepted, after this long
+CALL_AUTO_S = 24 * 3600.0     # ... nor do automatic lines alone keep one longer than this after it was accepted
 CALL_CHANGES = ("created", "accepted", "reopened", "dispatch", "status", "note", "remarks", "edit", "tones", "attach",
                 "auto", "feed", "radio",
                 "alarm")      # the timeline lines that are a change to a call (not "system", not "prealert")
@@ -2453,18 +2454,25 @@ class Store:
 
     def open_calls(self) -> int:
         """Calls of ours open now, for the stations' updates (never notices): accepted and opened or changed (units,
-        status, comments) in the last CALL_LIVE_S, or a card nobody accepted yet in its first CARD_LIVE_S."""
+        status, comments) in the last CALL_LIVE_S, or a card nobody accepted yet in its first CARD_LIVE_S. Past
+        CALL_AUTO_S after it was accepted, only a change by hand (a signed-in person's, the app's) in the last
+        CALL_LIVE_S keeps it: radio, feed and automation lines can come for ever."""
         with self.lock:                  # (asked by every station post: counted again on a change, or as one runs out)
             now = self.clock()
             rev, at, until, n = self._open_calls
             if rev != self.rev or not at <= now < until:
                 kinds = ",".join("?" * len(CALL_CHANGES))
-                rows = self.q("SELECT id, type, subtype, emergency, status, created_at, (SELECT MAX(at) FROM events e "
-                              f"WHERE e.incident_id = i.id AND e.kind IN ({kinds})) AS changed_at FROM incidents i "
-                              "WHERE status IN ('queued', 'pending', 'active')", CALL_CHANGES)
+                last = f"(SELECT MAX(at) FROM events e WHERE e.incident_id = i.id AND e.kind IN ({kinds})"
+                hand = (" AND e.operator NOT LIKE '%\u00b7 auto' AND (e.operator LIKE '%<%@%>%' OR "
+                        + " OR ".join(f"e.operator LIKE '%{x}'" for x in APP_OPS) + ")")
+                rows = self.q("SELECT id, type, subtype, emergency, status, created_at, accepted_at, "
+                              f"{last}) AS changed_at, {last}{hand}) AS hand_at FROM incidents i "
+                              "WHERE status IN ('queued', 'pending', 'active')", CALL_CHANGES * 2)
                 self._mark_notices(rows)
                 ends = [r["created_at"] + CARD_LIVE_S if r["status"] == "queued" else
-                        max(r["created_at"], r["changed_at"] or 0) + CALL_LIVE_S for r in rows if not r["notice"]]
+                        max((r["hand_at"] or -CALL_LIVE_S) + CALL_LIVE_S,
+                            min(max(r["created_at"], r["changed_at"] or 0) + CALL_LIVE_S,
+                                (r["accepted_at"] or r["created_at"]) + CALL_AUTO_S)) for r in rows if not r["notice"]]
                 live = [t for t in ends if t > now]
                 n = len(live)
                 self._open_calls = (self.rev, now, min([*live, now + 60.0]), n)     # (60 s: the notice types may change)

@@ -71,7 +71,7 @@
     "open_calls": {
       "type": "integer",
       "minimum": 0,
-      "description": "From #1574 on: how many calls of ours are open on the hub now: accepted events opened or changed in the last 12 h, and cards nobody accepted in their first 30 min; notices never (sizeup/cad/store.py open_calls). While it is above 0 a station does not switch to an update (a fix waits 10 min at most). A count, no call details. The station takes it as good for 5 min; then unknown, waited for 1 h at most. A hub that never sends it (an older one): not waited for."
+      "description": "From #1574 on: how many calls of ours are open on the hub now: accepted events opened or changed in the last 12 h (24 h after it was accepted, only one a person touched in the last 12 h), and cards nobody accepted in their first 30 min; notices never (sizeup/cad/store.py open_calls). While it is above 0 a station does not switch to an update (a fix waits 10 min at most). A count, no call details. The station takes it as good for 5 min; then unknown, waited for 1 h at most. A hub that never sends it (an older one): not waited for."
     },
     "station": {
       "type": "string",
