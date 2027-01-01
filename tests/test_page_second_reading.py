@@ -424,7 +424,8 @@ def test_a_gpu_second_reading_without_the_prompt_says_no_term_list():
     got = []
     me = NS(_second_got=lambda *a: got.append(a), sync=lambda: None)
     for ctx, v in (("none", ""), ("prompt", "fire-1")):
-        job = sttpool.Job("P1~2", sttpool.URGENT, "FG1", "page", 4.0, prompt="60 Control.", extra={"clip": "P1", "vocab_v": "fire-1"})
+        job = sttpool.Job("P1~2", sttpool.URGENT, "FG1", "page", 4.0, audio=b"", on_done=None, on_fallback=None,
+                          prompt="60 Control.", extra={"clip": "P1", "vocab_v": "fire-1"})
         job.worker = "gpu-1"
         SecondReading._second_pool_done(me, job, {"text": "Engine 61 on location.", "context": ctx, "model": "large-v3-turbo-q5_0"})
         assert got[-1][0] == "P1" and got[-1][1] and got[-1][-1] == v, ctx
