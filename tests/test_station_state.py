@@ -338,8 +338,13 @@ def test_a_refused_station_changes_nothing_but_its_row(hub):
         me = h.station("t")
         return {**{k: copy.deepcopy(getattr(me, k)) for k in ("status", "last_seen", "last_state", "skew", "epoch", "seq",
                                                              "boot_id", "proc", "talkgroups", "errors")},
-                "meta": h.app.mdb.db.execute("SELECT key, value FROM meta WHERE key NOT LIKE 'station_refus%' "
-                                             "ORDER BY key").fetchall(), "live": h.live.state()}
+                "meta": h.app.mdb.db.execute("SELECT key, value FROM meta WHERE key NOT LIKE 'station_refus%' AND "
+                                             "key != 'station_rows' ORDER BY key").fetchall(), "live": h.live.state(),
+                "saved row": rows().get("t")}
+
+    def rows() -> dict:                                     # (each station's last row, kept over a restart)
+        got = h.app.mdb.db.execute("SELECT value FROM meta WHERE key = 'station_rows'").fetchone()
+        return json.loads(got[0]) if got else {}
     was = said()
     st = status(id="st-b", version={"build": "b" * 40, "update": {"state": "updating", "phase": "switch", "since": 5.0}})
     assert call(hub.url + STATE, "POST", {"at": time.time(), "boot_id": "b1", "proc": "p1", "status": st,
@@ -353,6 +358,7 @@ def test_a_refused_station_changes_nothing_but_its_row(hub):
     assert t["update"]["active"] is True and (b.epoch, b.seq) == ("", 0) and b.live.state() == []
     row = h.station_live("st-b")
     assert row["state"] == "refused" and row["build"] == "b" * 40 and row["dongles"]["total"] == 5
+    assert set(rows()) == {"t", "st-b"}                     # its row, and nothing else of it, is saved
 
 
 # -- turn() ------------------------------------------------------------------------------------------------------------
