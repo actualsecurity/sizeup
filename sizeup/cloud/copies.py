@@ -96,8 +96,9 @@ SKEW_KEEP_S = WAIT_S + MISS_S + 180.0
 SAME = {"fm": 1.0, "airband": 1.0, "p25": 0.5}          # scores this close are the same
 MARGIN = {"fm": 3.0, "airband": 2.0, "p25": 0.5}        # best(): the lead it takes (p25: and 25 % fewer errors)
 MISS_COST = {"fm": 20.0, "airband": 20.0, "p25": 10.0}  # a missed transmission in a lead
+SURE = 5.0                      # ... and this many standard errors: with 3, equal stations differed by chance
 MIN_N, MIN_SPAN_S = 10, 300.0   # ... over at least this many transmissions and this long
-WINDOW_N = 30                   # best() looks back hour by hour until it has this many
+WINDOW_N = 60                   # best() looks back hour by hour until it has this many
 HOLDS = (300.0, 600.0, 1800.0)  # a challenger leads this long before it takes over: after 0, 1, 2+ changes in ...
 FLAP_S = 6 * 3600.0
 STEP = {"d": 0.5, "v": 0.5, "t": 0.5, "o": 0.1, "r": 0.05}   # histogram bins: score difference, score, arrival, start, r
@@ -312,6 +313,17 @@ def _merge(into: dict, b: dict) -> dict:
         else:
             into[k] = into.get(k, 0) + v
     return into
+
+
+def _doubt(b: dict, cost: float) -> float:
+    """The standard error of its lead: the scatter of the differences, and of the misses at their cost."""
+    rows = [(int(k) * STEP["d"], n) for k, n in (b.get("d") or {}).items()]
+    rows += [(cost, b.get("a", 0)), (-cost, b.get("m", 0))]
+    n = sum(k for _v, k in rows)
+    if n < 2:
+        return math.inf
+    mean = sum(v * k for v, k in rows) / n
+    return math.sqrt(sum(k * (v - mean) ** 2 for v, k in rows) / (n - 1) / n)
 
 
 def _outcomes(b: dict) -> int:
@@ -1097,6 +1109,7 @@ class Copies:
             margin = MARGIN.get(path, 3.0)
             if path == "p25":
                 margin = max(margin, 0.25 * abs(_median(win[rest], "v") or 0.0))
+            margin = max(margin, SURE * _doubt(win[top], MISS_COST.get(path, 20.0)))
             word = f"{leads[top]:.1f} {unit} ahead, {n} transmissions" + (
                 f", {rest} missed {win[rest]['m']}" if win[rest].get("m") else "")
             if top == have:

@@ -22,7 +22,7 @@ FG = "fm:Test 1"
 
 
 class Rig:
-    """A Copies with a hand-moved clock and no thread: its rounds run every 10 s, as the hub's would. The channels were
+    """A Copies with a hand-moved clock and no thread: its rounds run every 5 s, as the hub's do. The channels were
     heard before (running() is asked about those), and it started long before T0 (began: how long)."""
 
     def __init__(self, db=":memory:", running=lambda s, k: True, began=600.0, stations=(A, B), **kw):
@@ -33,10 +33,11 @@ class Rig:
         for k in (FG, "fm:Test 2", "fm:Test Page", "p25:westchester:9001"):
             self.c._keys[k] = None
         self.c.step(self.now)
+        self.round = self.now
 
     def tick(self, to):
-        while self.live and self.now < to - 10:
-            self.now += 10
+        while self.live and self.round + 5 <= to:       # (also when events come closer together than that)
+            self.round = self.now = max(self.round + 5, self.now)
             self.c.step(self.now)
         self.now = max(self.now, to)
 
@@ -63,7 +64,7 @@ class Rig:
         self.c.note(station, station == A, kind, d, audio, skew, now)
 
     def settle(self, more=0.0):
-        self.live = True
+        self.live, self.round = True, self.now
         self.c.step(self.now)
         self.tick(self.now + mod.WAIT_S + mod.MISS_S + 40 + more)
         self.c.step(self.now)
@@ -383,6 +384,27 @@ def test_a_break_in_running_during_it_is_not_known(rig):
     assert (rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (0, 1)
 
 
+def test_a_station_that_stops_right_after_it_is_not_known(rig):
+    """It went off during it; the hub knows a few seconds later."""
+    rig.c.running = lambda s, k: s == A or rig.now < T0 + 15
+    rig.fm(A, T0, 3)
+    rig.settle()
+    assert (rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (0, 1)
+
+
+def test_nothing_is_decided_before_the_whole_round_is_counted(rig, monkeypatch):
+    """Each missed twelve, the one's all before the other's: judged in one round, neither is the better."""
+    count = rig.c._count_misses
+    monkeypatch.setattr(rig.c, "_count_misses", lambda now: None)
+    for i in range(24):
+        rig.fm(A if i < 12 else B, T0 + i * 40, 3)
+    rig.settle()
+    assert len(rig.c._due) == 24
+    monkeypatch.setattr(rig.c, "_count_misses", count)
+    rig.c.step(rig.now)
+    assert rig.day()[A]["missed"] == rig.day()[B]["missed"] == 12 and rig.c._best == {}
+
+
 def test_nothing_from_before_the_start_is_a_miss():
     r = Rig(began=60)
     r.fm(A, T0, 3)                                              # the process is a minute old
@@ -455,7 +477,7 @@ def test_a_newcomer_does_not_block_the_choice():
     for i in range(14):
         both(r, i, la=30, lb=15, gap=60)
         if i > 11:
-            r.fm(C, T0 + i * 60, 3, level=45)
+            r.fm(C, T0 + i * 60, 3, level=60)           # the best of all, so far
     r.settle()
     b = r.c.best(FG, r.now)
     assert b[C]["n"] == 2 and b["best"] == A
@@ -720,7 +742,7 @@ def test_note_never_waits_for_the_worker_or_a_lock(tmp_path):
 
 # -- a day ---------------------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("seed", [1, 2])
+@pytest.mark.parametrize("seed", [1, 5, 9])      # (5 and 9 named one while a lead only had to be 3 dB)
 def test_a_day_of_two_equal_stations_names_neither(seed):
     """Restarts of both, an outage of 20 min at one with its backlog after, noise openings at the other, a takeover of
     the hub. Both hear every transmission as well as each other: whatever best() is asked, it names neither."""
