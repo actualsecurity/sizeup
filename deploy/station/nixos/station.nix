@@ -210,11 +210,12 @@ in
     # Nobody sits at it: never asleep, and restarted by the hardware when the system hangs.
     systemd.targets = lib.genAttrs [ "sleep" "suspend" "hibernate" "hybrid-sleep" ] (_: { enable = false; });
     systemd.settings.Manager.RuntimeWatchdogSec = "60s";
-    # A kernel that locks up or oopses panics, and a panic restarts the PC (machine.nix: panic=30). What the kernel said is
-    # kept over the restart by systemd-pstore (on by itself), where the PC can keep it (UEFI). One program that hangs on a
-    # broken dongle doesn't: the other radios go on, and the kernel's line about it reaches the hub.
+    # A kernel that locks up panics, and a panic restarts the PC (machine.nix: panic=30). What the kernel said is kept over
+    # the restart by systemd-pstore (on by itself), where the PC can keep it (UEFI). Not one oops: a dongle that crashes its
+    # driver each time it is found would restart the PC for ever. Nor one program that hangs on a broken dongle: the other
+    # radios go on, and the kernel's line about it reaches the hub.
     boot.kernel.sysctl = {
-      "kernel.panic_on_oops" = 1;
+      "kernel.panic_on_oops" = 0;
       "kernel.softlockup_panic" = 1;
       "kernel.hardlockup_panic" = 1;
     };

@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -39,6 +40,8 @@ UNITS = "sizeup-*"
 KERNEL = ("-p", "err", "_TRANSPORT=kernel")   # the kernel's errors too (not -k: that is this start of the PC only)
 KERNEL_MAX = 60                               # ... at most this many in KERNEL_S: a broken part must not fill the log
 KERNEL_S = 600.0
+# what names a device or a network in a kernel line: hardware and IPv6 addresses, IPv4 addresses, a USB serial number
+KERNEL_IDS = re.compile(r"\b[0-9a-f]{1,4}:(?:[0-9a-f]{0,4}:){2,}[0-9a-f]*|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<=SerialNumber: )\S+", re.I)
 FIELDS = ("__CURSOR", "__REALTIME_TIMESTAMP", "PRIORITY", "_SYSTEMD_UNIT", "UNIT", "SYSLOG_IDENTIFIER", "MESSAGE",
           "CODE_FILE", "CODE_FUNC", "PYTHON_LOGGER", "LOGGER")
 
@@ -139,9 +142,10 @@ class Reader:
         if not rows:
             return [], ""
         last = next((r.get("__CURSOR") for r in reversed(rows) if r.get("__CURSOR")), "")
-        if now - self.kernel_from >= KERNEL_S:
+        if not 0 <= now - self.kernel_from < KERNEL_S:      # (also when the clock went back)
             self.kernel_from, self.kernel_n = now, 0
-        out = rows[: max(0, KERNEL_MAX - self.kernel_n)]
+        out = [dict(r, MESSAGE=KERNEL_IDS.sub("[id]", r["MESSAGE"])) if isinstance(r.get("MESSAGE"), str) else r
+               for r in rows[: max(0, KERNEL_MAX - self.kernel_n)]]
         if len(rows) > len(out) and self.kernel_n <= KERNEL_MAX:      # said once a window
             out.append({"__REALTIME_TIMESTAMP": str(int(now * 1e6)), "PRIORITY": "4",
                         "_SYSTEMD_UNIT": "sizeup-logread.service",

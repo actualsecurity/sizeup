@@ -37,7 +37,8 @@ def ip(*args: str) -> list:
 def look(sys_net: Path = SYS, run=ip) -> tuple[dict[str, Card], bool]:
     """The wired cards, and whether anything else (Wi-Fi) has a gateway."""
     addresses = {a.get("ifname"): a.get("addr_info") or [] for a in run("addr", "show")}
-    routes = {f: {r.get("dev") for r in run(f, "route", "show", "default") if r.get("gateway")} for f in ("-4", "-6")}
+    routes = {f: {hop.get("dev") for r in run(f, "route", "show", "default")
+                  for hop in (r, *(r.get("nexthops") or [])) if hop.get("gateway")} for f in ("-4", "-6")}
     cards = {}
     for d in sys_net.glob("e*"):                 # (the names machine.nix sets up)
         if not (d / "device").exists() or (d / "wireless").exists() or (d / "phy80211").exists():
@@ -85,6 +86,8 @@ class Healer:
             # no cable; or it never had a gateway and something else has one (a second, local network)
             if not c.link or not (s["had"] or not (good or other)):
                 s["since"] = None
+                continue
+            if c.v6 and s["step"] >= 2:          # (the station still has a way out: not cut again and again)
                 continue
             if s["since"] is None:
                 s["since"] = now

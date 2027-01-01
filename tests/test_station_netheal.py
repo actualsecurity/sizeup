@@ -89,6 +89,22 @@ def test_losing_ipv4_counts_though_ipv6_stays():
     assert done
 
 
+def test_with_ipv6_still_working_the_card_is_set_up_twice_at_most():
+    run, done, _ = healer()
+    run(0, 60, {"eth0": netheal.Card(True, 1, True, True)})
+    run(60, 36000, {"eth0": netheal.Card(True, 1, False, True)})
+    assert [a for _, a in done] == [RECONFIGURE, RECONFIGURE]
+
+
+def test_a_gateway_among_several_ways(tmp_path):
+    (tmp_path / "eth0/device").mkdir(parents=True)
+    (tmp_path / "eth0/carrier").write_text("1")
+    several = [{"dst": "default", "nexthops": [{"dev": "eth0", "gateway": "x"}, {"dev": "eth0", "gateway": "y"}]}]
+    cards, _ = netheal.look(tmp_path, lambda *a: several if a[0] == "-6" else [] if a[0] == "-4" else [
+        {"ifname": "eth0", "addr_info": [{"family": "inet6", "scope": "global"}]}])
+    assert cards["eth0"].v6
+
+
 def test_looking(tmp_path):
     for name, extra in (("eth0", "device"), ("enp9", "device"), ("eth7", None), ("wlan0", "device")):
         d = tmp_path / name

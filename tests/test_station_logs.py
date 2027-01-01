@@ -927,3 +927,21 @@ def test_a_flood_of_kernel_errors_is_read_only_once(tmp_path):
     for _ in range(3):
         r.once()
     assert asked == ["", f"k1-{logread.KERNEL_MAX + 4}", f"k2-{logread.KERNEL_MAX + 4}"]
+
+
+def test_kernel_errors_name_no_device_and_a_clock_set_back_drops_none(tmp_path):
+    from sizeup.cloud import logread
+    said = ["r8169 0000:02:00.0 eth0: no reply from 02:00:5e:10:00:ff", "martian source 192.0.2.7 from 2001:db8::1:2, on dev",
+            "usb 1-2: SerialNumber: ABC00123"]
+    now, n = [1_800_000_000.0], [0]
+
+    def kernel(cursor, since, limit):
+        n[0] += 1
+        return [{"__CURSOR": f"k{n[0]}-{i}", "PRIORITY": "3", "MESSAGE": m} for i, m in enumerate(said * (30 if n[0] == 1 else 1))]
+    r = logread.Reader(tmp_path, read=lambda c, s, n: [], clock=lambda: now[0], kernel=kernel)
+    first, _ = r._kernel(now[0])
+    assert [x["MESSAGE"] for x in first[:3]] == ["r8169 0000:02:00.0 eth0: no reply from [id]",
+                                                 "martian source [id] from [id], on dev", "usb 1-2: SerialNumber: [id]"]
+    assert len(first) == logread.KERNEL_MAX + 1                 # the flood's end is said
+    now[0] -= 86400
+    assert len(r._kernel(now[0])[0]) == 3

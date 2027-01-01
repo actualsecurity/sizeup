@@ -90,3 +90,11 @@ def test_a_damaged_record_and_a_clock_behind(pc):
 def test_marked_only_when_the_system_goes_down(monkeypatch, state, clean):
     monkeypatch.setattr(alive.subprocess, "run", lambda *a, **k: alive.subprocess.CompletedProcess(a, 0, state, ""))
     assert alive.shutting_down() is clean
+
+
+def test_a_full_disk_says_the_line_once_and_goes_on(pc, monkeypatch, capsys):
+    def full(*a):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(alive, "save", full)
+    stamp = alive.start("b1", 1_800_000_000.0, 30.0, pc.state, pc.traces, pc.traces)
+    assert stamp["boot"] == "b1" and "not stamped: OSError" in capsys.readouterr().err

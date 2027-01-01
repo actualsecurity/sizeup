@@ -120,6 +120,14 @@ def report(last: dict | None, started: float, crashed: str, by_watchdog: bool) -
     return 4, f"the last run was NOT shut down: {why}; {since}"
 
 
+def keep(stamp: dict, state: Path = STATE) -> None:
+    """save(); on a full or read-only disk said and tried again next minute."""
+    try:
+        save(stamp, state)
+    except OSError as e:
+        print(f"<4>not stamped: {type(e).__name__}", file=sys.stderr, flush=True)
+
+
 def start(boot: str, now: float, uptime: float, state: Path = STATE, root: Path = TRACES,
           watchdogs: Path = WATCHDOGS) -> dict:
     """Say how the last run ended (not again when only this service was restarted), and the first stamp of this one."""
@@ -132,7 +140,7 @@ def start(boot: str, now: float, uptime: float, state: Path = STATE, root: Path 
         prio, line = report(last, now - uptime, crash(new), watchdog(watchdogs))
         print(f"<{prio}>{line}", flush=True)
     stamp = {"boot": boot, "at": now, "clean": False, "traces": list(found)}
-    save(stamp, state)
+    keep(stamp, state)
     return stamp
 
 
@@ -151,12 +159,9 @@ def main() -> int:
     stamp = start(BOOT_ID.read_text().strip(), time.time(), float(UPTIME.read_text().split()[0]))
     while not stop.wait(EVERY_S):
         stamp["at"] = time.time()
-        try:
-            save(stamp)
-        except OSError as e:                          # (a full disk: tried again next minute)
-            print(f"<4>not stamped: {type(e).__name__}", file=sys.stderr, flush=True)
+        keep(stamp)
     stamp["at"], stamp["clean"] = time.time(), shutting_down()
-    save(stamp)
+    keep(stamp)
     return 0
 
 
