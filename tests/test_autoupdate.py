@@ -1395,3 +1395,5 @@ def test_automatic_lines_alone_keep_a_call_open_for_a_day_at_most():
     t[0] += 12 * 3600
     line("feed", "")
     assert store.open_calls() == 0
+    line("status", "person@example.com")                          # signed in, no name set: the bare address
+    assert store.open_calls() == 1

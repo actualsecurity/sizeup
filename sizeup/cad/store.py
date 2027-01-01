@@ -2463,7 +2463,7 @@ class Store:
             if rev != self.rev or not at <= now < until:
                 kinds = ",".join("?" * len(CALL_CHANGES))
                 last = f"(SELECT MAX(at) FROM events e WHERE e.incident_id = i.id AND e.kind IN ({kinds})"
-                hand = (" AND e.operator NOT LIKE '%\u00b7 auto' AND (e.operator LIKE '%<%@%>%' OR "
+                hand = (" AND e.operator NOT LIKE '%\u00b7 auto' AND (e.operator LIKE '%@%' OR "
                         + " OR ".join(f"e.operator LIKE '%{x}'" for x in APP_OPS) + ")")
                 rows = self.q("SELECT id, type, subtype, emergency, status, created_at, accepted_at, "
                               f"{last}) AS changed_at, {last}{hand}) AS hand_at FROM incidents i "
