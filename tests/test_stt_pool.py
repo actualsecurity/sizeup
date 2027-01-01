@@ -878,6 +878,77 @@ def test_the_table_is_made_on_first_use_never_at_the_start(tmp_path):
 # -- the catch-up: shed clips to the pool first -------------------------------------------------------------------------
 
 
+def test_a_transcript_written_with_the_placeholder_list_is_read_again_quietly_by_a_gpu_only(tmp_path):
+    """(#1732) hours or days later, no longer in memory, with its channel's own model; one without the term is left."""
+    from tests.test_stt_catchup import pd_alert, pd_event
+    hub = HubRun(hub_cfg(tmp_path))
+    app, now = hub.app, time.time()
+    comms, db = app.cad.comms, app.cad.store
+    bad, fine = "9211-1794-call_31", "9211-1794-call_32"
+    texts = {bad: "Engine 61 to Example Avenue.", fine: "Engine 61 on location."}
+    w = None
+    try:
+        pd_alert(app)
+        send(hub, *(pd_event(tid, now, seq=n) for n, tid in enumerate(texts, 1)))
+        assert wait(lambda: len(comms.shed_clips(now - 3600)[0]) == 2, 10)
+        with db.tx() as tx:
+            for tid, text in texts.items():
+                tx.execute("UPDATE radio_traffic SET text = ?, status = 'done', model = 'qwen', vocab_v = ?, service = 'fire' "
+                           "WHERE id = ?", (text, comms.MISREAD_V, tid))
+        app.store.loose.clear()                                       # (a restart since: only its row and its clip)
+        comms.MISREAD_FROM, comms.MISREAD_TO = now - 3600, now + 3600
+        comms._misread_done = False                    # (looked at above, before there were any)
+        assert [(r["id"], r["reread"]) for r in comms.shed_clips(now)[0]] == [(bad, True)]
+        app.catchup.pause = lambda: ""
+        app._catchup_whisper_ready = lambda at: (True, "")
+        app._catchup_whisper = lambda specs: pytest.fail("a small model never replaces it")
+        assert app.catchup.tick() == 0 and app.catchup.stats()["waiting"] == 1       # no GPU worker: it waits
+        asked, heard, real = [], [], app.stt_choices.model_for
+        app.stt_choices.model_for = lambda key, service="": asked.append(service) or real(key, service)
+        comms.on_text = comms.on_context_text = heard.append
+        w = FakeWorker(hub.url, app.hub.workers.add("gpu-1")).start()
+        assert wait(lambda: app.sttpool.ready(CATCHUP)[0], 10)
+        assert app.catchup.tick() == 1 and "fire" in asked
+        row = lambda tid: db.one("SELECT text, vocab_v, rerun_result FROM radio_traffic WHERE id = ?", (tid,))  # noqa: E731
+        assert wait(lambda: row(bad)["rerun_result"], 10)
+        assert row(bad)["text"] == GPU_TEXT and row(bad)["vocab_v"] != comms.MISREAD_V
+        assert row(fine)["text"] == texts[fine] and heard == []
+        assert comms.misread_clips() == [] and comms._misread_done                   # done: not looked for again
+    finally:
+        if w is not None:
+            w.close()
+        hub.close()
+
+
+@pytest.mark.parametrize("said", ["", "So then we were" + " out of the" * 60, "Thanks for watching!"])
+def test_a_second_reading_without_clear_words_leaves_the_ones_the_row_has(tmp_path, said):
+    """(#1732) empty or a loop: a failed try on the row, two at most, never its text erased."""
+    from tests.test_stt_catchup import pd_alert, pd_event
+    hub = HubRun(hub_cfg(tmp_path))
+    app, now, tid = hub.app, time.time(), "9211-1794-call_33"
+    comms, db, old = app.cad.comms, app.cad.store, "Engine 61 to Example Avenue."
+    w = FakeWorker(hub.url, app.hub.workers.add("gpu-1"), text=said).start()
+    try:
+        pd_alert(app)
+        send(hub, pd_event(tid, now))
+        assert wait(lambda: comms.shed_clips(now - 3600)[0], 10)
+        with db.tx() as tx:
+            tx.execute("UPDATE radio_traffic SET text = ?, status = 'done', vocab_v = ? WHERE id = ?", (old, comms.MISREAD_V, tid))
+        app.store.loose.clear()
+        comms.MISREAD_FROM, comms.MISREAD_TO, comms._misread_done = now - 3600, now + 3600, False
+        app.catchup.pause = lambda: ""
+        assert wait(lambda: app.sttpool.ready(CATCHUP)[0], 10)
+        for n in (1, 2):
+            app.catchup._sent.clear()
+            assert app.catchup.tick(time.time() + n * 1000) == 1
+            assert wait(lambda: comms.catchup_tries(tid) == n, 10)
+        row = db.one("SELECT text, status FROM radio_traffic WHERE id = ?", (tid,))
+        assert dict(row) == {"text": old, "status": "done"} and comms.misread_clips() == []
+    finally:
+        w.close()
+        hub.close()
+
+
 def test_a_shed_clip_is_caught_up_on_a_worker_quietly_once_fire_work_is_over(tmp_path):
     from tests.test_stt_catchup import PD, pd_alert, pd_event
     hub = HubRun(hub_cfg(tmp_path))
