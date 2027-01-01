@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import random
 import sqlite3
-import threading
 import time
 
 import numpy as np
@@ -18,22 +17,32 @@ from sizeup.cloud.hubstore import MonitorDb
 from tests.copies_synth import clip, heard, speech
 
 T0 = 1_800_000_000.0
-A, B = "st-a", "st-b"
+A, B, C = "st-a", "st-b", "st-c"
 FG = "fm:Test 1"
 
 
 class Rig:
-    """A Copies with a hand-moved clock and no thread."""
+    """A Copies with a hand-moved clock and no thread: its rounds run every 10 s, as the hub's would. The channels were
+    heard before (running() is asked about those), and it started long before T0 (began: how long)."""
 
-    def __init__(self, path=":memory:", running=lambda s, k: True, **kw):
-        self.now, self.lines, self.n = T0, [], 0
-        kw.setdefault("stations", lambda: [A, B])
-        self.db = MonitorDb(path) if isinstance(path, str) or not hasattr(path, "db") else path
-        self.c = Copies(self.db, self.lines.append, lambda: self.now, running=running, thread=False, **kw)
+    def __init__(self, db=":memory:", running=lambda s, k: True, began=600.0, stations=(A, B), **kw):
+        self.now, self.lines, self.n, self.live = T0 - began, [], 0, True
+        self.db = MonitorDb(db) if isinstance(db, str) else db
+        self.c = Copies(self.db, self.lines.append, lambda: self.now, running=running, stations=lambda: stations,
+                        thread=False, **kw)
+        for k in (FG, "fm:Test 2", "fm:Test Page", "p25:westchester:9001"):
+            self.c._keys[k] = None
+        self.c.step(self.now)
+
+    def tick(self, to):
+        while self.live and self.now < to - 10:
+            self.now += 10
+            self.c.step(self.now)
+        self.now = max(self.now, to)
 
     def fm(self, station, at, secs, audio=None, level=20.0, skew=0.0, label="Test 1", came=2.0, **kw):
         self.n += 1
-        d = {"id": f"x-{self.n}", "source": label, "start": at - skew, "end": at + secs - skew, "text": "", "raw": "",
+        d = {"id": f"x-{self.n}", "source": label, "start": at - skew, "end": at + secs - skew, "raw": "ten four", "text": "ten four",
              "status": "done", "unit": "", "talkgroup": None, "rig": "", "radio_id": "",
              "q": {"q20": level - 2, "q50": level, "dropouts": 0.0, "clip": 0.0}, **kw}
         self.send(station, "traffic", d, audio, skew, at + secs + came)
@@ -50,14 +59,13 @@ class Rig:
         self.send(station, "page", d, audio, 0.0, at + secs + 4)
 
     def send(self, station, kind, d, audio, skew, now):
-        self.now = max(self.now, now)
+        self.tick(now)
         self.c.note(station, station == A, kind, d, audio, skew, now)
 
     def settle(self, more=0.0):
+        self.live = True
         self.c.step(self.now)
-        self.now += mod.WAIT_S + 10 + more
-        self.c.step(self.now)
-        self.now += mod.MISS_S + 10
+        self.tick(self.now + mod.WAIT_S + mod.MISS_S + 40 + more)
         self.c.step(self.now)
 
     def day(self, key=FG):
@@ -198,10 +206,10 @@ def test_a_page_and_a_copy_whose_tones_were_not_decoded(rig):
     assert rig.day("fm:Test Page")[B]["compared"] == 1
 
 
-def test_a_shared_label_is_exact_and_report_says_when_only_one_has_it(rig):
+def test_a_shared_label_is_exact_and_report_says_when_only_one_has_it():
+    rig = Rig(running=lambda s, k: k == ("fm:Test 1" if s == A else "fm:Test1"))
     rig.fm(A, T0, 3, label="Test 1")
     rig.fm(B, T0, 3, label="Test1")
-    rig.c.running = lambda s, k: k == ("fm:Test 1" if s == A else "fm:Test1")
     rig.settle()
     rows = {r["channel"]: r for r in rig.c.report(rig.now)}
     assert rows["fm:Test 1"]["only"] == A and rows["fm:Test1"]["only"] == B
@@ -274,13 +282,12 @@ def test_a_station_deaf_on_one_channel(rig):
     assert rig.c.best("fm:Test 2", rig.now)["best"] is None     # as good as each other there
 
 
-def test_a_station_that_sends_nothing_at_all_is_seen_when_the_hub_names_it():
+def test_a_station_that_sends_nothing_at_all_is_seen_when_the_hub_names_it(rig):
     """Its antenna off: it says every channel runs."""
-    r = Rig()
     for i in range(12):
-        r.fm(A, T0 + i * 40, 3)
-    r.settle()
-    assert r.day()[B]["missed"] == 12 and r.c.best(FG, r.now)["best"] == A
+        rig.fm(A, T0 + i * 40, 3)
+    rig.settle()
+    assert rig.day()[B]["missed"] == 12 and rig.c.best(FG, rig.now)["best"] == A
 
 
 @pytest.mark.parametrize("running", [None, lambda s, k: None, lambda s, k: s == A, lambda s, k: 1 / 0])
@@ -292,24 +299,96 @@ def test_nothing_is_missed_by_a_station_not_known_to_run_the_channel(running):
     assert B not in r.day() and r.c.best(FG, r.now)["best"] is None
 
 
-def test_noise_openings_are_nobodys_miss(rig):
-    rig.fm(B, T0 - 50, 3, label="Other")
-    rig.fm(A, T0, 0.4)                                          # a click
-    rig.fm(A, T0 + 20, 4, status="no_speech")
-    rig.fm(A, T0 + 40, 4, level=6)
+@pytest.mark.parametrize("status", ["pending", "remote"])
+@pytest.mark.parametrize("found", [None, "no_speech", "done"])
+def test_noise_openings_are_nobodys_miss(rig, status, found):
+    """14 openings on local noise at one station, as loud as a voice, sent before speech-to-text had them."""
+    for i in range(40):
+        both(rig, i)
+    for i in range(14):
+        rig.fm(A, T0 + 2000 + i * 40, 3, level=14, status=status, raw="", text="", id=f"n{i}")
+        if found:
+            rig.c.note(A, True, "retext", {"id": f"n{i}", "status": found, "text": ""}, None, 0.0, rig.now)
     rig.settle()
-    assert B not in rig.day() and rig.day()[A]["heard"] == 3
+    d = rig.day()
+    assert d[A]["heard"] == 54 and d[B]["missed"] == 0 and d[B]["unsure"] == (0 if found else 14)
+    assert rig.c.best(FG, rig.now)["best"] is None
+
+
+@pytest.mark.parametrize("by", ["event", "retext", "page_text", "texted"])
+def test_a_transmission_with_words_is_a_miss_whichever_way_they_come(rig, by):
+    late = {} if by == "event" else {"status": "remote", "raw": "", "text": ""}
+    rig.fm(A, T0, 3, id="w1", **late)
+    rig.tick(rig.now + 300)
+    if by == "texted":
+        rig.c.texted("w1", "done", True)
+    elif by != "event":
+        rig.c.note(A, True, by, {"id": "w1", "status": "done", "text": "ten four", "raw": "ten four"}, None, 0.0, rig.now)
+    rig.settle()
+    assert rig.day()[B]["missed"] == 1
+
+
+def test_two_engines_that_disagree_are_no_proof(rig):
+    rig.fm(A, T0, 3, id="w1", status="no_speech", raw="")
+    rig.c.texted("w1", "done", True)
+    rig.fm(A, T0 + 30, 3, id="w2", status="pending", raw="")
+    rig.c.texted("w2", "error", True)                           # not done with it
+    rig.settle()
+    assert (rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (0, 2)
 
 
 def test_a_late_copy_is_heard_and_no_miss(rig):
-    rig.fm(B, T0 - 50, 3, label="Other")
     rig.fm(A, T0, 3)
-    rig.c.step(rig.now)
-    rig.now += 200
-    rig.c.step(rig.now)
     rig.fm(B, T0, 3, came=300)                                  # its outbox was behind
     rig.settle()
     assert (rig.day()[B]["heard"], rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (1, 0, 1)
+
+
+def test_a_copy_after_the_count_takes_the_miss_back(rig):
+    for i in range(12):
+        rig.fm(A, T0 + i * 40, 3)
+    rig.settle()
+    assert rig.day()[B]["missed"] == 12 and rig.c.best(FG, rig.now)["best"] == A
+    for i in range(12):
+        rig.fm(B, T0 + i * 40, 3, came=rig.now - (T0 + i * 40))
+    rig.settle()
+    d = rig.day()
+    assert (d[B]["heard"], d[B]["missed"], d[B]["unsure"]) == (12, 0, 12)
+    assert rig.c.best(FG, rig.now)[A]["n"] == rig.c.best(FG, rig.now)[B]["n"] == 0
+
+
+def test_running_counts_at_the_transmissions_time_not_when_it_came(rig):
+    down = [False]
+    rig.c.running = lambda s, k: not (s == B and down[0])
+    rig.tick(T0)
+    down[0] = True
+    rig.tick(T0 + 60)
+    rig.live = False                                            # B is back before A's events come
+    down[0] = False
+    for i in range(12):
+        rig.fm(A, T0 + 5 + i * 4, 2, came=60)
+    rig.settle()
+    assert B not in rig.day() or rig.day()[B]["missed"] == 0
+
+
+def test_a_break_in_running_during_it_is_not_known(rig):
+    up = [True]
+    rig.c.running = lambda s, k: up[0]
+    rig.tick(T0 + 10)
+    up[0] = False
+    rig.tick(T0 + 35)
+    up[0] = True
+    rig.fm(A, T0, 40)
+    rig.settle()
+    assert (rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (0, 1)
+
+
+def test_nothing_from_before_the_start_is_a_miss():
+    r = Rig(began=60)
+    r.fm(A, T0, 3)                                              # the process is a minute old
+    r.fm(A, T0 + 90, 3)
+    r.settle()
+    assert (r.day()[B]["missed"], r.day()[B]["unsure"]) == (1, 1)
 
 
 # -- clocks --------------------------------------------------------------------------------------------------------------
@@ -332,12 +411,11 @@ def test_a_skew_that_moves_stops_misses_and_the_choice(rig):
         rig.fm(A, T0 + i * 40, 3)
         rig.fm(B, T0 + i * 40 + 20, 3, skew=2.5 * (i % 2), label="Other")
         rig.c.step(rig.now)
-    rig.now += mod.WAIT_S + 5
-    rig.c.step(rig.now)
     for i in range(12, 34):
         rig.fm(B, T0 + i * 40 + 20, 3, skew=2.5 * (i % 2), label="Other")
         rig.c.step(rig.now)
-    assert B not in rig.day() or rig.day()[B]["missed"] == 0
+    rig.settle()
+    assert rig.day()[B]["missed"] == 0 and rig.day()[B]["unsure"] == 12
     assert "moves by 2.5 s" in rig.c._clocks[B][1]
 
 
@@ -346,6 +424,50 @@ def test_one_slow_post_is_not_a_wrong_clock(rig):
         both(rig, i, skew=1.8 if i == 5 else 0.1 + 0.01 * i)
     rig.settle()
     assert rig.c._clocks[A][1] == rig.c._clocks[B][1] == ""
+
+
+def test_a_clock_that_was_wrong_at_the_time_still_counts_when_misses_are_judged(rig):
+    """One jump right before, nothing from it since: judged 12 minutes later."""
+    rig.fm(B, T0 - 30, 1, label="Test 2", skew=0.0, came=0)
+    rig.fm(B, T0 - 20, 1, label="Test 2", skew=3.0, came=0)
+    rig.fm(A, T0, 3)
+    rig.settle()
+    assert (rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (0, 1)
+
+
+def test_of_three_stations_the_one_with_the_wrong_clock_is_found():
+    r = Rig(stations=(A, B, C))
+    for i in range(14):
+        x = speech(i, 3)
+        r.fm(A, T0 + i * 60, 3, clip(heard(x, 1)), 30)
+        r.fm(B, T0 + i * 60 + 0.1, 3, clip(heard(x, 2)), 20)
+        r.fm(C, T0 + i * 60 + 4, 3, clip(heard(x, 3)), 25)
+    r.settle()
+    d = r.day()
+    assert [d[s]["missed"] for s in (A, B, C)] == [0, 0, 0]
+    assert d[C]["start_s"] == pytest.approx(3.9, abs=0.15) and abs(d[A]["start_s"]) < 0.2 and abs(d[B]["start_s"]) < 0.2
+    assert r.c._clocks[C][1] and not r.c._clocks[A][1] and not r.c._clocks[B][1]
+    assert r.c.best(FG, r.now)["best"] == A                     # the other two are ranked
+
+
+def test_a_newcomer_does_not_block_the_choice():
+    r = Rig(stations=(A, B, C), running=lambda s, k: s != C or r.now > T0 + 11 * 60 + 30)
+    for i in range(14):
+        both(r, i, la=30, lb=15, gap=60)
+        if i > 11:
+            r.fm(C, T0 + i * 60, 3, level=45)
+    r.settle()
+    b = r.c.best(FG, r.now)
+    assert b[C]["n"] == 2 and b["best"] == A
+
+
+def test_an_event_far_ahead_is_refused(rig):
+    rig.fm(B, T0 + 86400, 3, came=-86400)
+    rig.fm(A, T0 + 10, 3)
+    rig.c.step(rig.now)
+    assert sum(len(g) for g in rig.c._open.values()) == 1 and rig.c._hour["ahead"] == 1
+    rig.settle()
+    assert rig.day()[B]["missed"] == 0 and rig.day()[B]["unsure"] == 1    # (its clock)
 
 
 def test_plenty_on_both_and_nothing_the_same_is_no_verdict(rig):
@@ -471,18 +593,45 @@ def test_not_the_leader_writes_nothing_and_keeps_it(rig):
     assert rig.db.db.execute("SELECT COUNT(*) FROM station_copies").fetchone()[0] == 2
 
 
+def test_past_hours_are_kept_as_json_only(rig):
+    rig.fm(A, T0, 3)
+    rig.fm(B, T0 + 1, 3, label="Test 2")
+    rig.settle()
+    rig.c._bucket(FG, A, T0 - 7200, lambda b: b.update(h=1))
+    rig.c._flush(rig.now)                                       # written while its hour ran: numbers still
+    assert isinstance(rig.c._rows[(FG, A)][int(T0 // 3600)], dict)
+    assert isinstance(rig.c._rows[(FG, A)][int(T0 // 3600) - 2], str)
+    rig.tick(rig.now + 3600)
+    rig.c._flush(rig.now)                                       # nothing new to write
+    assert all(isinstance(b, str) for hours in rig.c._rows.values() for b in hours.values())
+
+
 # -- the ingest path -----------------------------------------------------------------------------------------------------
 
-def test_the_queue_drops_the_oldest_and_counts_them(rig):
-    for i in range(mod.QUEUE_N + 50):
-        rig.fm(A, T0 + i, 0.5)
-    assert len(rig.c._q) == mod.QUEUE_N and rig.c._dropped == 50 and rig.c._q[0][3]["id"] == "x-51"
-    big = b"\0" * (mod.QUEUE_BYTES // 3)
-    for i in range(5):
-        rig.fm(B, T0 + i, 0.5, big)
-    assert rig.c._q_bytes <= mod.QUEUE_BYTES
+def test_a_full_queue_drops_the_oldest_and_what_it_dropped_is_nobodys_miss(rig):
+    rig.tick(T0 + 63)
+    rig.live = False
+    for s in (B, A):
+        for i in range(12):
+            rig.fm(s, T0 + i * 5, 3, came=60)
+    for i in range(mod.QUEUE_N - 12):
+        rig.fm(A, T0 + 60 + i / 100, 0.5, label="Test 2", came=1)
+    assert len(rig.c._q) == mod.QUEUE_N and rig.c._dropped == 12
     rig.settle(3600)
-    assert any("dropped" in x for x in rig.lines) and rig.c._q_bytes == 0
+    assert rig.day()[A]["heard"] == 12 and (rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (0, 12)
+    assert any("12 dropped" in x for x in rig.lines)
+
+
+def test_too_much_audio_goes_without_its_events(rig):
+    rig.live = False
+    big = b"\0" * (mod.QUEUE_BYTES // 3)
+    for i in range(8):
+        rig.fm(B, T0 + i * 20, 3, big, came=200)
+    assert len(rig.c._q) == 8 and rig.c._dropped == 0 and 0 < rig.c._q_bytes <= mod.QUEUE_BYTES
+    assert [bool(x[4]) for x in rig.c._q] == [False] * 5 + [True] * 3
+    rig.c.step(rig.now)
+    assert rig.c._q_bytes == 0 and not rig.c._q_audio
+    assert rig.c._hour["copies"] == 8
 
 
 def test_audio_held_is_bounded_and_let_go(rig, monkeypatch):
@@ -518,8 +667,10 @@ def test_a_malformed_event_never_raises(rig):
         rig.c.step(T0 + 5)
     rig.c.note(None, None, None, None, None, None, None)
     rig.now = T0 + 5
+    rig.c.step(rig.now)
+    assert rig.c._hour["errors"] == 0 and rig.c._hour["malformed"] > 100, rig.c._hour
     rig.settle(3600)
-    assert rig.c._hour["errors"] == 0 and not any("event not read" in x for x in rig.lines), rig.lines
+    assert not any("event not read" in x or "Error" in x for x in rig.lines), rig.lines
     assert any("malformed" in x for x in rig.lines)
     json.dumps(rig.c.report(rig.now), allow_nan=False)
 
@@ -528,27 +679,112 @@ def test_the_words_events_are_only_counted(rig):
     rig.c.note(A, True, "page_text", {"id": "p1", "raw": "words"}, None, 0.0, T0)
     rig.c.note(A, True, "retext", {"id": "p1", "text": "words"}, None, 0.0, T0)
     rig.c.note(A, True, "heard", {"id": "p1"}, None, 0.0, T0)
-    assert [x[3] for x in rig.c._q] == [{}, {}]
-    rig.settle()
+    assert [x[3] for x in rig.c._q] == [("p1", True), ("p1", True)]      # not the words themselves
+    rig.c.step(rig.now)
     assert rig.c._hour["texts"] == 2 and rig.c.report(rig.now) == []
 
 
-def test_note_costs_the_caller_microseconds_and_the_thread_does_the_rest(tmp_path):
-    c = Copies(tmp_path / "own.sqlite", lambda _x: None)
+def test_note_never_waits_for_the_worker_or_a_lock(tmp_path):
+    """Wall time, with the worker comparing audio and both locks held by others."""
+    c = Copies(tmp_path / "own.sqlite", lambda _x: None, stations=lambda: [A, B])
     try:
-        x, now, took = speech(1, 10), time.time(), []
+        now, took = time.time(), []
+        x = speech(1, 30)
         one, two = clip(heard(x, 1)), clip(heard(x, 2))
-        for i in range(200):
-            d = {"id": f"n{i}", "source": f"Test {i // 2}", "start": now - 12, "end": now - 2, "talkgroup": None,
+
+        def event(i, label, audio=None):
+            d = {"id": f"n{i}", "source": label, "start": now - 40, "end": now - 10, "talkgroup": None,
                  **{f"k{j}": j for j in range(40)}}
-            t = time.thread_time()
-            c.note(A if i % 2 else B, False, "traffic", d, one if i % 2 else two, 0.0, now)
-            took.append(time.thread_time() - t)
-        assert float(np.median(took)) < 200e-6, np.median(took)
-        until = time.monotonic() + 60
-        while c._q and time.monotonic() < until:
-            time.sleep(0.05)
-        assert not c._q
+            t = time.perf_counter()
+            c.note(A if i % 2 else B, False, "traffic", d, audio, 0.0, now)
+            return time.perf_counter() - t
+
+        for i in range(16):
+            event(i, f"Busy {i // 2}", one if i % 2 else two)
+        until = time.monotonic() + 30
+        while not c._hour["compared"] and time.monotonic() < until:
+            time.sleep(0.001)
+        assert c._hour["compared"]                              # it is at it
+        with c._lock, c.mdb._lock:
+            for i in range(200):
+                took.append(event(100 + i, "Quiet"))
+                if i % 20 == 0:
+                    time.sleep(0.001)
+        took.sort()
+        assert took[180] < 0.001, took[180]                     # nine in ten; the worst may be this Mac or CI, not a wait
+        assert took[-1] < 0.25, took[-1]
     finally:
         c.stop()
-    assert not any(t.name == "copies" and t is c._thread for t in threading.enumerate())
+    assert not c._thread.is_alive()
+
+
+# -- a day ---------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_day_of_two_equal_stations_names_neither(seed):
+    """Restarts of both, an outage of 20 min at one with its backlog after, noise openings at the other, a takeover of
+    the hub. Both hear every transmission as well as each other: whatever best() is asked, it names neither."""
+    rnd = random.Random(seed)
+    day, lag = 86400, 15                                        # (the hub knows a station is gone after 15 s)
+    down = {A: [(T0 + h * 3600, T0 + h * 3600 + 90) for h in (3, 11, 19)],
+            B: [(T0 + h * 3600 + 1200, T0 + h * 3600 + 1290) for h in (2, 15)]}
+    cut = (T0 + 8 * 3600, T0 + 8 * 3600 + 1200)                 # B records, its events wait; sent over the next 5 min
+
+    def running(s, k):
+        t = r.now
+        return not any(a + lag <= t <= b + 20 for a, b in down[s] + ([(cut[0], cut[1] + 300)] if s == B else []))
+
+    r = Rig(running=running)
+    events, n = [], 0
+    t = T0 + 5
+    while t < T0 + day:
+        secs = rnd.uniform(1, 8)
+        for s in (A, B):
+            if any(a < t + secs and t < b for a, b in down[s]):
+                continue                                        # lost: it was not there
+            came = t + secs + rnd.uniform(1, 20)
+            if s == B and cut[0] < came < cut[1]:
+                came = cut[1] + rnd.uniform(0, 300)
+            n += 1
+            pend = rnd.random() < 0.5
+            events.append((came, "fm", s, t + rnd.uniform(0, 0.3), secs, f"c{n}", pend, rnd.gauss(20, 3)))
+            if pend:
+                events.append((came + rnd.uniform(2, 60), "text", s, 0, 0, f"c{n}", True, 0))
+        t += secs + rnd.expovariate(1 / 200)
+    for k in range(150):                                        # A's own noise, most of it known as such later
+        t = T0 + rnd.uniform(0, day)
+        events.append((t + 5, "fm", A, t, 3, f"z{k}", True, 16))
+        if rnd.random() < 0.7:
+            events.append((t + 30, "none", A, 0, 0, f"z{k}", False, 0))
+    events.sort()
+    named, over, asked = set(), False, T0
+    for came, what, s, at, secs, cid, pend, level in events:
+        if not over and came > T0 + 13 * 3600:                  # another task takes over, from what was written
+            r.c.stop()
+            new = Copies(r.db, r.lines.append, lambda: r.now, running=running, stations=lambda: (A, B), thread=False)
+            r.c, over = new, True
+        if what == "fm":
+            words = {"status": "pending", "raw": "", "text": ""} if pend else {}
+            r.fm(s, at, secs, level=level, skew=rnd.uniform(0.01, 0.06), came=came - at - secs, id=cid, **words)
+        else:
+            r.tick(came)
+            r.c.texted(cid, "done" if what == "text" else "no_speech", what == "text")
+        if came > asked + 300:
+            asked = came
+            named.add(r.c.best(FG, r.now)["best"])
+    r.settle()
+    named.add(r.c.best(FG, r.now)["best"])
+    d = r.day()
+    assert over and named == {None}, r.c.best(FG, r.now)
+    assert (d[A]["missed"], d[B]["missed"]) == (0, 0) and d[A]["compared"] > 200
+    assert d[A]["unsure"] + d[B]["unsure"] < 150
+
+
+def test_the_same_day_with_one_station_deaf_for_a_third_names_the_other(rig):
+    """The strictness of the misses does not hide a bad antenna."""
+    for i in range(60):
+        rig.fm(A, T0 + i * 120, 3)
+        if i % 3:
+            rig.fm(B, T0 + i * 120, 3)
+    rig.settle()
+    assert rig.day()[B]["missed"] == 20 and rig.c.best(FG, rig.now)["best"] == A
