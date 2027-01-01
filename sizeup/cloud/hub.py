@@ -122,6 +122,7 @@ from sizeup.audiostore import STT_SRC
 from sizeup.cloud.buildspass import BuildsPass
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
+from sizeup.cloud.compare import Compare
 from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
@@ -427,6 +428,8 @@ class Hub:
         self._taking = threading.Lock()          # another station becoming the primary, one at a time
         self.listen = Listen(self)               # the stations let in to listen (#1071 H3b, sizeup/cloud/listen.py)
         self.copies = None                       # ... what compares their copies with the primary's: note(...)
+        self.comparing = Compare(self, log)      # ... made while one listens (sizeup/cloud/compare.py)
+        self.stations.on_listen = self.comparing.check
         self._restore_talkgroups()
         self._wrong_results: set[tuple[str, str]] = set()     # (job, key) said once (_wrong_result)
         # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
@@ -522,15 +525,16 @@ class Hub:
 
     def compare(self, me: StationState, kind: str, data: dict, audio: bytes | None) -> None:
         """A copy of a transmission or page, for self.copies: a listening station's, and the primary's while one listens.
-        On a thread of its own (listen.py Lane): never in the way of the ingest."""
+        note() only queues (copies.py has the thread): never in the way of the ingest."""
         c = self.copies
         if c is None or kind not in COMPARED:
             return
         try:
             mine = self.is_primary(me)
             if not mine or self.stations.listening():
-                self.listen.lane.put(c.note, {"station": me.id, "primary": mine, "kind": kind, "data": dict(data),
-                                              "audio": audio, "skew": me.skew, "now": time.time()})
+                c.note(me.id, mine, kind, data, audio, me.skew, time.time())
+            else:
+                self.comparing.check()           # (stopped from another process)
         except Exception as e:  # noqa: BLE001 - the event is applied: never counted as failed for this
             self.log(f"hub: copies: an event not handed on: {type(e).__name__}")
 
@@ -1162,6 +1166,7 @@ class Hub:
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
             me.skew = now - float(d["at"])       # (never NaN: wire.loads reads a bare NaN as None)
             me.skew_known = True
+        me.clock = d.get("clock")                # (compare.py reads it)
         try:
             me.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post
@@ -3650,6 +3655,8 @@ class HubApp(SecondReading, App):
             elif status == "done" and text and stt_quality.assess(text, App._clip_seconds(item) if item is not None
                                                                    else None, language):
                 status = stt_quality.UNCLEAR                    # (a loop, noise: the run says so, with its engine)
+            if (copies := self.hub.copies) is not None:       # (did it have words: sizeup/cloud/copies.py, only queued)
+                copies.texted(cid, status, bool(text and text.strip()))
             if not key and item is not None:
                 key = traffic_key(item) if isinstance(item, Traffic) else str(getattr(item, "label", "") or "")
             if clip_end is None and item is not None:
@@ -5408,7 +5415,7 @@ class HubApp(SecondReading, App):
         left = self.sttpool.stop(fall_back=False)   # (what a GPU worker had stays "pending": the next start routes it)
         if left:
             self.hub.log(f"stt pool: stopping with {left} clip(s) still out: the next start sends them the AWS way")
-        steps = [("catch-up", self.catchup.stop), ("perf", self.perf.stop)]
+        steps = [("catch-up", self.catchup.stop), ("perf", self.perf.stop), ("copies", self.hub.comparing.stop)]
         if self.prealert is not None:
             steps.append(("pre-alert", self.prealert.stop))
         # then what start_sources() started, as App.stop does (after the layers, which keep their turn in the time

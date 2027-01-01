@@ -223,6 +223,7 @@ class StationRegistry:
         self._mismatch: dict | None = None        # the last id_mismatch refusal: {said, token, at, since, n}
         self._refusals: dict[str, dict] = {}      # each token id's refusals now (refused()): its row says so
         self.on_delete: Callable[[str], None] | None = None        # the hub's: drop what it keeps per station id
+        self.on_listen: Callable[[], None] | None = None           # ... and told when who listens has changed
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
         self._letting = threading.Lock()          # station_listen's read-modify-writes
@@ -515,7 +516,9 @@ class StationRegistry:
                 self.mdb.put(META_LISTEN, json.dumps(d, separators=(",", ":")))
             else:
                 self.forget_meta(META_LISTEN)
-            return True
+        if self.on_listen is not None:
+            self.on_listen()
+        return True
 
     def listen(self, sid, by: str = "") -> None:
         sid = self._id(sid)

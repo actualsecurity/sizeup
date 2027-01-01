@@ -31,7 +31,6 @@ import re
 import threading
 import time
 import zlib
-from collections import deque
 
 from sizeup import perf
 from sizeup.app import PENDING_CAP
@@ -46,69 +45,12 @@ COMPARED = ("traffic", "page", "page_text", "retext")
 SOURCE = "source_"                       # an incident source's events (hub.py SOURCE_KINDS), a later kind too
 AHEAD_S = 60.0                           # an event this far in the future: its time isn't usable
 ADAPTER_HOLD_S = 300.0                   # its adapter runs: one of its events this recent (health every 60 s, seen every 120)
-SAY_S = 3600.0
 P25_ID = re.compile(r"\d+-(\d{10})_")     # a P25 clip's id: "<talkgroup>-<epoch s>_<frequency>..."
 MAX_STOP = 64                            # streams an answer to a live post stops (contracts: station-live-answer)
-LANE_N, LANE_BYTES = 500, 16 * 1024 * 1024    # events waiting for Hub.copies at most, and their size
 
 
 def _nothing() -> None:
     pass
-
-
-class Lane:
-    """What is compared, on a thread of its own: Hub.copies never holds up an ingest. Full: the new one is left out."""
-
-    def __init__(self, log):
-        self.log = log
-        self._cv = threading.Condition()
-        self._q: deque = deque()
-        self._bytes = 0
-        self._thread: threading.Thread | None = None
-        self._said: dict[str, float] = {}
-        self.dropped = self.failed = 0
-
-    def put(self, note, kw: dict) -> None:
-        n = len(kw["audio"] or b"") + len(json.dumps(kw.get("data"), default=str))
-        with self._cv:
-            full = len(self._q) >= LANE_N or self._bytes + n > LANE_BYTES
-            if full:
-                self.dropped += 1
-            else:
-                self._q.append((note, kw, n))
-                self._bytes += n
-                if self._thread is None:
-                    self._thread = threading.Thread(target=self._run, name="hub-compare", daemon=True)
-                    self._thread.start()
-                self._cv.notify()
-        if full:
-            self._say("copies: behind, an event left out")
-
-    def _run(self) -> None:
-        while True:
-            with self._cv:
-                while not self._q:
-                    self._cv.wait()
-                note, kw, n = self._q[0]
-            try:
-                note(**kw)
-            except Exception as e:  # noqa: BLE001 - a comparison: never in the way of anything
-                self.failed += 1
-                self._say(f"copies: an event not compared: {type(e).__name__}")
-            with self._cv:                       # (taken off once done: idle() is then true)
-                self._q.popleft()
-                self._bytes -= n
-                self._cv.notify_all()
-
-    def idle(self, wait_s: float) -> bool:
-        with self._cv:
-            return self._cv.wait_for(lambda: not self._q, timeout=wait_s)
-
-    def _say(self, text: str) -> None:
-        now = time.time()
-        if now - self._said.get(text, 0.0) >= SAY_S:
-            self._said[text] = now
-            self.log(f"hub: {text}")
 
 
 def began(ev: dict, skew: float | None, now: float) -> float | None:
@@ -130,7 +72,6 @@ def began(ev: dict, skew: float | None, now: float) -> float | None:
 class Listen:
     def __init__(self, hub):
         self.hub = hub
-        self.lane = Lane(hub.log)
         self._lock = threading.Lock()
         self._seen: dict[str, dict] = {}         # id -> {at: its acceptance, events: {type: n}, old: n, adapter: {since, at}}
 
@@ -259,6 +200,7 @@ class Listen:
         code, out, ctype = self.hub._state(raw, p, me)   # (what is the primary's alone goes by the primary there)
         if code != 200:
             return code, out, ctype
+        self.hub.comparing.check()
         d = json.loads(out)
         d.update(role=ROLE, caps=[c for c in d["caps"] if c in CAPS], pool=dict(POOL_OFF), **self._want())
         return code, wire.dumps(d, default=None), ctype

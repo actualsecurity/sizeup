@@ -105,6 +105,8 @@ POST /api/cad/health/dismiss {kind}  the hub only, admins: Health's Dismiss on a
 GET  /api/cad/health           the hub only: Settings > Station > Health (sizeup/cloud/health.py, #79, #203): the station's
                                health, its alerts and 24 h of their history; admins only (sizeup/cad/api.py
                                ADMIN_READS), polled by the tab while open, never in the state push
+GET  /api/cad/health/copies    the hub only: Settings > Platform > Stations' table while a second station listens: what each
+                               heard and missed per channel (sizeup/cloud/compare.py); admins only (ADMIN_READS)
 GET  /api/cad/adapter-password the hub only: Settings > Station > Adapter's password card (sizeup/cloud/adapterpass.py):
                                its SSM version, when and who saved it, the next save, the adapter's state; admins only
                                (ADMIN_READS); never the value, which the hub can't read
@@ -1362,6 +1364,11 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
                     return self._send(*no)
                 return self._send(200, json.dumps(station_health.panel(), separators=(",", ":"), default=str).encode(),
                                   "application/json")
+            if path == "/api/cad/health/copies" and station_health is not None:
+                if cad is not None and (no := cad.read_refused(path, self.who)) is not None:
+                    return self._send(*no)
+                return self._send(200, json.dumps(station_health.copies(), separators=(",", ":")).encode(),
+                                  "application/json", {"Cache-Control": "no-store"})
             if path in ("/api/cad/perf", "/api/cad/perf/profile", MEM_PATH) and perf is not None:     # #425, admins only
                 if cad is not None and (no := cad.read_refused(path, self.who)) is not None:
                     return self._send(*no)

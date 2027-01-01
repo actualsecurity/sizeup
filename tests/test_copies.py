@@ -568,6 +568,114 @@ def test_p25_takes_a_quarter_fewer_errors(rig):
     assert b["best"] == A and b[A]["score"] == -1 and "errors/s" in b["why"]
 
 
+def test_a_challenger_is_measured_against_the_choice_not_the_best_of_the_others():
+    """A and C alike, B 15 dB worse and the choice: two that are as good as each other still replace it."""
+    r = Rig(stations=(A, B, C))
+    for i in range(14):
+        both(r, i, la=30, lb=15, gap=60)
+        r.fm(C, T0 + i * 60 + 0.1, 3, level=30)
+    r.c._best[FG] = {"best": B, "changes": []}
+    r.settle()
+    b = r.c.best(FG, r.now + 400)
+    assert b["best"] in (A, C) and "15.0 dB ahead, 14 transmissions" in b["why"], b
+    one = b["best"]
+    for more in range(500, 9000, 500):                          # ... and between those two nothing moves
+        assert r.c.best(FG, r.now + more)["best"] == one
+    r.c._best.clear()
+    assert "about the same" in r.c.best(FG, r.now)["why"]
+
+
+def test_two_that_lead_in_turn_share_no_hold_but_lose_none():
+    """The one that led first goes on leading: a second, a little better today, doesn't start the time again."""
+    r = Rig(stations=(A, B, C))
+    for i in range(14):
+        both(r, i, la=30, lb=15, gap=60)
+        r.fm(C, T0 + i * 60 + 0.1, 3, level=31)
+    r.settle()
+    r.c._best[FG] = {"best": B, "changes": []}
+    r.c._lead[FG] = (A, r.now - 200)
+    assert r.c.best(FG, r.now + 101)["best"] == A
+
+
+@pytest.mark.parametrize("n,found", [(60, None), (260, "A")])
+def test_the_window_grows_while_a_lead_is_not_sure(n, found):
+    """B misses one in five: 4 dB ahead on average, sure only after more than WINDOW_N."""
+    r = Rig()
+    for i in range(n):
+        at = T0 + i * 120
+        r.fm(A, at, 3)
+        if i % 5 != 2:
+            r.fm(B, at + 0.1, 3)
+    r.settle()
+    b = r.c.best(FG, r.now)
+    assert b["best"] == (A if found else None), b
+    assert b[A]["n"] > (mod.WINDOW_N if found else 0)
+
+
+def test_a_choice_made_of_misses_there_were_none_of_is_dropped(rig):
+    for i in range(12):
+        rig.fm(A, T0 + i * 40, 3)
+    rig.settle()
+    assert rig.c.best(FG, rig.now)["best"] == A
+    for i in range(3):
+        rig.fm(B, T0 + i * 40, 3, came=rig.now - (T0 + i * 40))
+    rig.c.step(rig.now)
+    assert rig.c._best == {} and rig.c.best(FG, rig.now)["best"] is None
+
+
+# -- what one station's trouble hides -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad", ["ahead", "unreadable", "no channel"])
+def test_one_stations_bad_events_hide_no_deaf_one(bad):
+    r = Rig(stations=(A, B, C))
+    for i in range(20):
+        at = T0 + i * 30
+        r.fm(A, at, 3)
+        if bad == "ahead":
+            r.fm(C, at + 86400, 3, came=-86395)
+        else:
+            d = {"id": f"c{i}", "source": "Test 1" if bad == "unreadable" else None, "start": None, "end": None}
+            r.send(C, "traffic", d, None, 0.0, at + 5)
+    r.settle()
+    d = r.day()
+    assert d[B]["missed"] == 20 and d[C]["missed"] == 0 and d[C]["unsure"] == 20
+
+
+def test_an_unreadable_event_hides_its_own_channel_alone(rig):
+    rig.fm(A, T0, 3)
+    rig.fm(A, T0, 3, label="Test 2")
+    rig.send(B, "traffic", {"id": "b", "source": "Test 1", "start": None, "end": None}, None, 0.0, T0 + 5)
+    rig.settle()
+    assert (rig.day()[B]["missed"], rig.day()[B]["unsure"]) == (0, 1) and rig.day("fm:Test 2")[B]["missed"] == 1
+
+
+def test_dropped_events_hide_their_stations_channel_alone(monkeypatch):
+    monkeypatch.setattr(mod, "QUEUE_N", 2)
+    r = Rig(stations=(A, B, C))
+    r.tick(T0 + 5)
+    r.live = False
+    r.fm(B, T0, 3, came=5)                                      # (the two dropped: B's and C's other channel's)
+    r.fm(C, T0, 3, came=5, label="Test 2")
+    r.fm(A, T0, 3, came=5)
+    r.fm(A, T0, 3, came=5, label="Test 2")
+    assert r.c._dropped == 2
+    r.settle()
+    d, e = r.day(), r.day("fm:Test 2")
+    assert (d[B]["missed"], d[C]["missed"], e[B]["missed"], e[C]["missed"]) == (0, 1, 1, 0)
+
+
+def test_a_channel_without_text_says_so(rig):
+    off = {"status": "off", "raw": "", "text": ""}
+    for i in range(12):
+        rig.fm(A, T0 + i * 60, 3, **off)
+        rig.fm(A, T0 + i * 60, 3, label="Test 2", radio_id="1234", **off)        # (an id: real, text or not)
+    rig.settle()
+    b = rig.c.best(FG, rig.now)
+    assert rig.day()[B]["missed"] == 0 and b["best"] is None and b["why"].endswith("no text: misses not known")
+    b = rig.c.best("fm:Test 2", rig.now)
+    assert rig.day("fm:Test 2")[B]["missed"] == 12 and b["best"] == A and "no text" not in b["why"]
+
+
 # -- kept ----------------------------------------------------------------------------------------------------------------
 
 def test_a_restart_keeps_the_buckets_and_nothing_private_is_kept(tmp_path):
