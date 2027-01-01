@@ -64,6 +64,7 @@ No `[cloud]` section = today's all-in-one, unchanged.
 - [Auth and security](#auth-and-security)
 - [How station authentication works](#how-station-authentication-works)
   - [The tokens and where each lives](#the-tokens-and-where-each-lives)
+  - [Each channel from one station (#1071, step 3: decided, not wired in yet)](#each-channel-from-one-station-1071-step-3-decided-not-wired-in-yet)
   - [What happens on each request](#what-happens-on-each-request)
   - [Managing stations](#managing-stations)
   - [Moving the existing station to its own token](#moving-the-existing-station-to-its-own-token)
@@ -987,6 +988,49 @@ among those whose token isn't revoked, whichever posts first; it is written down
 (at its start, else at the first station request), and then stays through a revoke. With more than one live station,
 Health and the Stations card say which one the hub takes. A record naming a station
 that has no token yet still stands: Add that id (the card's Add form starts with it). To move the hub to another station: Revoke the old one, then Delete it (which clears the record).
+
+### Each channel from one station (#1071, step 3: decided, not wired in yet)
+
+`sizeup/cloud/choice.py` decides which station a channel is taken from when several receive it, moves it when that one is
+down or hears it worse, and says what becomes of the others' events. A page lost is the worst outcome, one alerted twice
+the second worst. Nothing on the hub calls it yet.
+
+- **Unit:** `fm:<label>`, `airband:<label>`, `p25:<system>` (a whole system, its talkgroups, ids and activity). Each is the
+  primary's until an admin sets it: to a station (a pin; `failover`, on unless taken off, lets it move while that one is
+  down), or to `auto` with an order. A unit nobody set costs and changes nothing.
+- **Moves:** at once when the carrier is unheard or its job doesn't work and another is *known* to work; for reception
+  only on `Copies.best()` (a system: best on talkgroups with 2/3 of the transmissions compared); back, and for reception,
+  after 10, 30, then 60 min of working without a break. Each is kept with from, to, when and why.
+- **Events** go by who carried the unit when they were on the air, on the hub's clock. The carrier's are applied, unless
+  another's copy was: then they join it. Another's are kept 5 min (3000 events, 24 MB). At a move, what it heard since the
+  carrier last provably worked is applied in order, as `filled`. An old carrier's backlog fills what nobody else heard.
+- **A page or an emergency only another station heard** is applied 2 s after the carrier's copy should have been there (a
+  page: 5 s after its end, the station's own hold), at once when the carrier is down. A late copy joins and never alerts.
+- **In doubt** whether two are one, a page or an emergency is applied and names what it may repeat; traffic is a repeat.
+- **After a takeover:** the choices, timelines, what was applied and the pages that wait are in `hub.sqlite`. Ordinary
+  traffic kept for a gap is in memory and lost; so is a waiting page's sound. A hub that dies between applying an event and
+  `done()` may alert it twice, never lose it.
+
+**What the wiring touches in `hub.py`:**
+
+| Where | What |
+|---|---|
+| `Hub._events`, `Listen._events` | rename (`RENAMED`), then `decide()` before `HubApp.apply`, `done()` after it, the cursor as today (also for `keep`, `join`, `drop`); `FencedWrite` acks nothing. `due()` before each batch and, under `_ingest`, every second; `step()` every second with the `turn()` of each in `Hub.taken()` |
+| `HubApp.apply` | `Decision.kind`, `.data`, `.audio`; a `join` that is `better`: the sound and, for a page, the words replaced under `to` |
+| Times | `_hub_time`, `cad.station_skew`, `cad.heard_cut_off` go by the primary's skew and outages: an event needs its own station's (`Decision.heard`, `.late`), or a filled page is dated wrong |
+| `_apply_page`, `_apply_page_text`, `_apply_traffic`, `_apply_alarm` | `late` and `maybe` shown and said; `late` for a page is `_page_late`'s job today |
+| `RemoteLive`: `cad.live`, `cad.live_talkers`, `paging_state` | talkers and the tones going out, per unit from its carrier; the "page going out" of another only while the carrier is down |
+| `Hub.relay` (`_live`, `may_stream`, `live_want`, `station_live`) | live sound from each unit's carrier; ids mapped through `Decision.to` at the hand-over to the clip |
+| `HubApp.state` radio rows, `cad.station_report` | each channel's row from its carrier, and which station that is |
+| Health (`health.py` coverage alerts, `trunk_now`) | a job down on one station while another carries it: a warning, not "channel down"; the moves, and no cover left, on the page |
+| Jobs by a clip's station: `clip_origin`, `Hub.remote`, `stt_held`, `station_wait`'s boot, `_flag_waiting`, re-runs, `origin_station` | asked of the station the clip came from, under that station's own id for it |
+| `channels_check`, `channel_desired`, `chan_push` | the channel choices to every taken station, each judged by its own answer |
+| `Hub.talkgroups` (`cad.source_rows`, `state`) | the rows of the system's carrier; a switch goes to both |
+| `_stt_inputs`, `station_of`, the pool, `stt_queue` | inputs, caps and the queue per station; a clip that is kept or joined is not transcribed here |
+| `listen.py` | a station let in to carry is taken, not only listened to; `Copies` gets `running()` and both stations' events as now |
+| Settings, the Stations card | the choice per unit, `table()` |
+
+Tests: `tests/test_choice.py`; `python -m tests.choice_sim 300` runs two stations with everything that goes wrong.
 
 ### What happens on each request
 
