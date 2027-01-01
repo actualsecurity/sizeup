@@ -408,6 +408,7 @@ class Hub:
         # who each request is (sizeup/cloud/stations.py): stations' own tokens (hub.sqlite, made on first use)
         self.stations = StationRegistry(app.mdb, self.status_token, log=log)
         self.stations.on_delete = self._station_deleted
+        self.stations.heard = self._heard_at
         self.builds_pass = BuildsPass()
         self._refused_said: dict[tuple[str, str], float] = {}
         self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
@@ -626,6 +627,11 @@ class Hub:
 
     def connected(self, me: StationState | None = None) -> bool:
         return (me or self._primary).connected(self.offline_s)
+
+    def _heard_at(self, sid: str, now: float) -> float | None:
+        """When this process last heard of a station; `now` while it is connected."""
+        me = self.station(sid)
+        return None if me is None else now if me.connected(self.offline_s) else me.last_seen
 
     def _seen(self, me: StationState) -> None:
         me.last_seen = time.time()
@@ -1483,7 +1489,7 @@ class Hub:
         ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it).
 
         A station that took over from another one may hold what it heard while that one was the primary: acked, never
-        applied, when it began before the other's revoke (StationRegistry.primary_since). Without a usable time it is
+        applied, when it began while the other was still there (StationRegistry.primary_since). Without a usable time it is
         applied: a new page missed is worse than an old one shown. 503 until its first state post says its clock."""
         got = self._batch(raw, p)
         if isinstance(got[0], int):

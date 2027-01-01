@@ -1,15 +1,19 @@
-"""Another station becomes the hub's (#1071): what its outbox holds from before the old one's Revoke is acked and dropped,
-never applied as new. Every id and channel here is made up."""
+"""Another station becomes the hub's (#1071): what its outbox holds from before the old one's Revoke (or, if that was
+silent by then, from before it was last heard) is acked and dropped, never applied as new. Every id and channel here is made up."""
 
 from __future__ import annotations
 
 import json
 import time
 
+import numpy as np
 import pytest
 
-from sizeup.cloud.stations import META_BEFORE
-from tests.test_cloud import HubRun, bare, call, enrol, hub_cfg, token_for
+from sizeup.app import make_app
+from sizeup.cloud.stations import META_BEFORE, META_UNTIL, SILENT_MAX_S
+from sizeup.radio.fm import RATE, Channel, Segment
+from tests.test_app import PAGE_TEXT, FakeWhisper, tone, voice, wait
+from tests.test_cloud import HubRun, bare, call, enrol, hub_cfg, station_cfg, token_for
 from tests.test_station_state import in_flight
 from tests.test_station_view import status
 
@@ -49,12 +53,13 @@ def post_state(h, token=B, sid="st-b", clock=0.0, pending=5) -> int:
     return call(h.url + STATE, "POST", {"at": time.time() + clock, "status": st}, token=token)[0]
 
 
-def swap(h, old="t", ago=0.0) -> float:
-    """The old station revoked (`ago` s ago) and deleted: when it was revoked."""
-    reg = h.app.hub.stations
+def swap(h, old="t", ago=0.0, silent=0.0) -> float:
+    """The old station revoked `ago` s ago, last heard `silent` s before that, and deleted: when it was revoked."""
+    reg, at = h.app.hub.stations, time.time() - ago
+    h.app.hub._take(old).last_seen = at - silent
+    clock, reg.clock = reg.clock, lambda: at
     reg.revoke(old)
-    at = time.time() - ago
-    reg._w("UPDATE stations SET revoked = ? WHERE id = ?", (at, old))
+    reg.clock = clock
     reg.delete(old)
     return at
 
@@ -85,6 +90,79 @@ def test_what_it_heard_before_is_dropped(hub, route, clock):
     assert post(hub, evs) == (200, {"ok": True, "acked": 6, "applied": 3})
     assert hub.applied == [3, 5, 6] and hub.app.hub.station("st-b").old == 3
     assert post(hub, evs)[1] == {"ok": True, "acked": 6, "applied": 0}
+
+
+@pytest.mark.parametrize("silent, limit", [(0, 0), (180, 180), (3 * 3600, 600)])
+def test_an_old_station_that_was_silent_counts_until_it_was_last_heard(hub, silent, limit):
+    """What only the new one heard since is applied, and nothing from hours ago."""
+    at = swap(hub, ago=60, silent=silent)
+    assert hub.app.hub.stations.primary_since("st-b") == pytest.approx(at - limit)
+    post_state(hub)
+    post(hub, [ev(1, at - 7200), ev(2, at - limit - 90), ev(3, at - limit + 5), ev(4, at + 5)])
+    assert hub.applied == [3, 4]
+
+
+def test_connected_or_never_heard(hub):
+    reg = hub.app.hub.stations
+    assert reg._until("t", reg.row("t"), 5000.0) == 5000.0 - SILENT_MAX_S
+    assert post_state(hub, token=T, sid="t") == 200
+    now = time.time()
+    assert reg._until("t", reg.row("t"), now) == now
+
+
+@pytest.mark.parametrize("ago, limit", [(180, 180), (3 * 3600, 600)])
+def test_a_hub_restart_after_it_went_silent(tmp_path, ago, limit):
+    """Its token's last use is in hub.sqlite; and what the Revoke wrote down holds over a restart before the Delete."""
+    h = run(tmp_path)
+    assert post_state(h, token=T, sid="t") == 200
+    h.app.hub.stations._w("UPDATE stations SET last_used = ? WHERE id = 't'", (time.time() - ago,))
+    h.close()
+    h = run(tmp_path)
+    h.app.hub.stations.revoke("t")
+    at = h.app.hub.stations.row("t")["revoked"]
+    h.close()
+    h = run(tmp_path)
+    h.app.hub.stations.delete("t")
+    assert h.app.hub.stations.primary_since("st-b") == pytest.approx(at - limit, abs=30)
+    h.close()
+
+
+def test_revoked_by_an_older_build(hub):
+    reg = hub.app.hub.stations
+    reg.revoke("t")
+    at = reg.row("t")["revoked"]
+    reg.forget_meta(META_UNTIL)
+    reg.delete("t")
+    assert reg.primary_since("st-b") == at - SILENT_MAX_S
+
+
+def test_a_page_only_the_new_one_heard_makes_its_card(tmp_path):
+    """The old one dead for three minutes: a real station, its outbox, and the hub's own matching."""
+    h = HubRun(hub_cfg(tmp_path))
+    enrol(h.app.hub.stations, B, primary=False)
+    app = make_app(station_cfg(tmp_path, h.url, station_id="st-b", cloud_token=B))
+    app.stt.client = FakeWhisper({6: PAGE_TEXT})
+    app.stt.start()
+
+    def queued(cad):
+        return [i for i in cad.state()["incidents"] if i["status"] == "queued"]
+    try:
+        now = time.time()
+        app.link.outbox.add("page", {"id": "old", "label": "South 2", "start": now - 7200, "end": now - 7190, "raw": PAGE_TEXT,
+                                     "status": "done"}, None, at=now - 7190)
+        audio = np.concatenate([tone(349.1, 1.0), tone(311.1, 3.0), np.zeros(int(0.2 * RATE)), voice(6.0)]).astype(np.float32)
+        app._segment(Channel(470.2, "South 2"), Segment(now, now + len(audio) / RATE, audio, 25.0))
+        assert wait(lambda: queued(app.cad), 60)
+        swap(h, silent=180)
+        app.link.start()
+        assert wait(lambda: app.link.outbox.pending()[0] == 0, 90)
+        assert wait(lambda: queued(h.app.cad), 30)
+        (card,) = queued(h.app.cad)
+        assert card["address"] == queued(app.cad)[0]["address"] and h.app.hub.station("st-b").old == 1
+        assert abs(card["created_at"] - now) < 120
+    finally:
+        app.stop()
+        h.close()
 
 
 def test_exactly_at_the_revoke_it_is_applied(hub):

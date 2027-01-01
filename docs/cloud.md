@@ -997,10 +997,10 @@ among those whose token isn't revoked, whichever posts first; it is written down
 (at its start, else at the first station request), and then stays through a revoke. With more than one live station,
 Health and the Stations card say which one the hub takes. A record naming a station
 that has no token yet still stands: Add that id (the card's Add form starts with it). To move the hub to another station: Revoke the old one, then Delete it (which clears the record).
-The new one's outbox may hold what it heard before: events that began before the old one's Revoke are acked and dropped,
-never applied as new (`hub.sqlite` meta `station_primary_before`; one without a usable time is applied). Its events get a
-503 until its first state post says its clock. The rule ends once its outbox is empty, and never applies to the same
-station added again.
+The new one's outbox may hold what it heard before: events that began before the old one's Revoke are acked and dropped
+(if it was silent by then: before it was last heard, at most 10 min before the Revoke), never applied as new
+(`hub.sqlite` meta `station_primary_before`; one without a usable time is applied). Its events get a 503 until its first
+state post says its clock. The rule ends once its outbox is empty, and never applies to the same station added again.
 
 ### What happens on each request
 

@@ -117,7 +117,9 @@ META_LEGACY = "station_legacy_id"
 META_ALIASES = "station_legacy_aliases"
 META_RENAMES = "station_renames"
 META_LISTEN = "station_listen"       # the stations let in to listen: id -> {at, by} (listening())
-META_BEFORE = "station_primary_before"     # the primary deleted last: {was: [its ids], at: its revoke} (primary_since())
+META_BEFORE = "station_primary_before"     # the primary deleted last: {was: [its ids], at: until when it was there} (primary_since())
+META_UNTIL = "station_primary_until"       # the primary revoked last: {id, revoked, at: until when it was there} (_until())
+SILENT_MAX_S = 600.0        # ... this long before its revoke at most
 META_DELETED = "station_deleted"     # deleted stations: id -> {at, by, hash} (its token still refused as revoked)
 DELETED_MAX = 32                     # ... the newest kept
 _DUMMY = hashlib.sha256(b"sizeup: no such station").hexdigest()
@@ -223,6 +225,7 @@ class StationRegistry:
         self._others: dict[str, float] = {}       # other stations refused (multi-station off): id -> when
         self._mismatch: dict | None = None        # the last id_mismatch refusal: {said, token, at, since, n}
         self._refusals: dict[str, dict] = {}      # each token id's refusals now (refused()): its row says so
+        self.heard: Callable[[str, float], float | None] | None = None    # the hub's: when it was last heard
         self.on_delete: Callable[[str], None] | None = None        # the hub's: drop what it keeps per station id
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
@@ -273,8 +276,9 @@ class StationRegistry:
         return self._own(self.primary_id())
 
     def primary_since(self, sid: str) -> float | None:
-        """Since when the hub counts on this station, when it took over from a DIFFERENT one: that one's revoke. What it
-        heard before, the other one had (Hub._events drops it). None: no limit: not the primary, the same station again
+        """Since when the hub counts on this station, when it took over from a DIFFERENT one: that one's revoke, or
+        when it was last heard if it was silent by then (_until). What it heard before, the other one had (Hub._events
+        drops it). None: no limit: not the primary, the same station again
         after a delete, or all it kept from before has come (backlog_over)."""
         try:
             d = json.loads(self.mdb.get(META_BEFORE, "") or "{}")
@@ -282,6 +286,14 @@ class StationRegistry:
         except (ValueError, TypeError, KeyError):
             return None
         return at if sid and sid not in was and sid == self.primary_id() else None
+
+    def _until(self, sid: str, row: dict, now: float) -> float:
+        """Until when a station revoked `now` was there: now while it is connected, else when it was last heard, but at
+        most SILENT_MAX_S ago (also when that isn't known). The hub's word (heard); before its first post to this
+        process, its token's last use as kept in hub.sqlite (up to TOUCH_S too early: an old event more, none lost)."""
+        t = self.heard(sid, now) if self.heard is not None else None
+        t = self.last_used(sid, row) if t is None else t
+        return min(now, max(now - SILENT_MAX_S, t or 0.0))
 
     def backlog_over(self, sid: str) -> None:
         """The primary's outbox is empty: all it hears from now on is new, whatever its clock says."""
@@ -625,8 +637,15 @@ class StationRegistry:
         if row["revoked"] is not None:
             raise StationError(f"{sid} is revoked already")
         self._listen(sid, None)
+        now = self.clock()
         self._w("UPDATE stations SET revoked = ?, prev_hash = NULL, prev_status_hash = NULL, prev_until = NULL "
-                "WHERE id = ?", (self.clock(), sid))
+                "WHERE id = ?", (now, sid))
+        if sid == self.mdb.get(META_LEGACY, ""):         # (now: by the Delete this may be another process)
+            try:
+                self.mdb.put(META_UNTIL, json.dumps({"id": sid, "revoked": now, "at": self._until(sid, row, now)},
+                                                    separators=(",", ":")))
+            except Exception as e:  # noqa: BLE001 - it is revoked; the Delete goes by SILENT_MAX_S then
+                self.log(f"stations: {sid}: when it was last heard not saved: {type(e).__name__}")
         self.log(f"stations: {sid} revoked by {by or 'someone'}")
 
     def deleted(self) -> dict[str, dict]:
@@ -672,7 +691,13 @@ class StationRegistry:
             raise StationError(f"{sid} is active: revoke it first")
         self._listen(sid, None)
         if sid == self.mdb.get(META_LEGACY, ""):         # (written first: while the record stands, it says nothing)
-            self.mdb.put(META_BEFORE, json.dumps({"was": [sid, *self.aliases()], "at": row["revoked"]},
+            try:
+                d = json.loads(self.mdb.get(META_UNTIL, "") or "{}")
+                at = float(d["at"]) if (d["id"], d["revoked"]) == (sid, row["revoked"]) else None
+            except (ValueError, TypeError, KeyError):
+                at = None                                # (revoked by a build from before this)
+            self.mdb.put(META_BEFORE, json.dumps({"was": [sid, *self.aliases()],
+                                                  "at": row["revoked"] - SILENT_MAX_S if at is None else at},
                                                  separators=(",", ":")))
         with self._deleting:             # (the janitor's deletion_done meanwhile must not drop this entry)
             self._w("DELETE FROM stations WHERE id = ?", (sid,))
