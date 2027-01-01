@@ -218,6 +218,8 @@ class SecondReading:
         vocab_v = str(job.extra.get("vocab_v") or "")
         if ctx == "list":
             vocab_v = str(job.extra.get("list_vocab_v") or "")
+        elif ctx == "none":
+            vocab_v = ""                                # (no prompt reached it: no term list in it, #1730)
         sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""
         text, _ = judge(raw, job.seconds, prompt=sent, vocab_v=(vocab_v or "list") if ctx == "list" and sent
                         else vocab_v if ctx == "prompt" else "")
