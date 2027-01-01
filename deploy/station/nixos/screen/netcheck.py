@@ -3,7 +3,7 @@
 be set by hand (a fixed address, the network's own time server, Wi-Fi: wifi.py), tried first and put back when it doesn't
 work. A certificate that isn't the site's own is only ever reported: checking is never turned off and nothing is added.
 
-    netcheck.py status | auto | fixed ADDRESS/PREFIX GATEWAY DNS[,DNS] | time [SERVER]        (root)
+    netcheck.py status | auto | fixed ADDRESS/PREFIX GATEWAY DNS[,DNS] | time [SERVER] | rejoin        (root)
 """
 from __future__ import annotations
 
@@ -28,7 +28,8 @@ SYS = Path("/sys/class/net")
 FIXED = Path("/etc/systemd/network/10-sizeup-fixed.network")
 TRIAL = Path("/var/lib/sizeup-net/trial.json")
 CHRONY = Path("/var/lib/sizeup-net/site.sources")
-CHECK_URL = "http://connectivity-check.ubuntu.com/"      # answers 204, unless a sign-in page sits in the way
+AWAY = Path("/run/sizeup-screen/wifi-away")             # Wi-Fi was not joined at the last look (rejoin)
+CHECK_URL = "http://cp.cloudflare.com/generate_204"      # answers 204, unless a sign-in page sits in the way
 # what a running station needs; the hub first
 HUB = "sizeup.actualsecurity.org"
 HOSTS = ((HUB, 443), ("cache.nixos.org", 443))
@@ -114,10 +115,25 @@ def challenged(tls) -> bool:
                for name, _, value in (ln.partition(b":") for ln in lines))
 
 
-def probe(host: str, port: int) -> str:
+def connect(host: str, port: int, card: str = "") -> socket.socket:
+    """card: over this card whatever the routes say (host is an address then)."""
+    if not card:
+        return socket.create_connection((host, port), timeout=8)
+    s = socket.socket()
+    try:
+        s.settimeout(8)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, card.encode())
+        s.connect((host, port))
+    except BaseException:
+        s.close()
+        raise
+    return s
+
+
+def probe(host: str, port: int, address: str = "", card: str = "") -> str:
     """ok | name | blocked | certificate | clock | challenge (Cloudflare's bot protection answers, not the hub)"""
     try:
-        with socket.create_connection((host, port), timeout=8) as s:
+        with connect(address or host, port, card) as s:
             if port == 443:
                 with ssl.create_default_context().wrap_socket(s, server_hostname=host) as t:
                     if host == HUB and challenged(t):
@@ -216,7 +232,7 @@ def usable(ip) -> bool:
 def network(mac: str, address: str, gateway: str, dns: list[str]) -> str:
     """Its name sorts before 50-wired (machine.nix), so it wins for this card."""
     return "\n".join(["[Match]", f"MACAddress={mac}", "", "[Network]", "DHCP=no", f"Address={address}",
-                      f"Gateway={gateway}", *(f"DNS={d}" for d in dns)]) + "\n"
+                      f"Gateway={gateway}", *(f"DNS={d}" for d in dns), "Domains=~."]) + "\n"
 
 
 def apply() -> bool:
@@ -277,14 +293,15 @@ def revert_trial() -> bool:
         return False
     try:
         marker = json.loads(TRIAL.read_text())
-        if "wifi" in marker:
-            return revert_wifi(str(marker["wifi"]), [str(n) for n in marker["kept"]])
-        old = marker["old"]
-        if old is not None and not isinstance(old, str):
+        radio = "wifi" in marker
+        old = (str(marker["wifi"]), [str(n) for n in marker["kept"]]) if radio else marker["old"]
+        if not radio and old is not None and not isinstance(old, str):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         remove(TRIAL)
         return False
+    if radio:
+        return revert_wifi(*old)                             # (an error of the disk leaves the marker: tried again)
     if old is None:
         remove(FIXED)
     else:
@@ -304,6 +321,25 @@ def revert_wifi(new: str, kept: list[str]) -> bool:
     return True
 
 
+def on_wifi() -> str:
+    """The Wi-Fi card that is joined and has an address, or ""."""
+    return next((c["name"] for c in cards() if c["wifi"] and c["cable"] and c["addresses"]), "")
+
+
+def over_wifi(wait: float = 30) -> bool:
+    """The hub answers over Wi-Fi itself: its DNS, its way out, the cable left aside. (A wrong clock is not its fault.)"""
+    end = time.monotonic() + wait
+    while True:
+        if card := on_wifi():
+            said = wifi.command("resolvectl", f"--interface={card}", "-4", "--legend=no", "query", HUB, timeout=15)
+            for address in re.findall(r"\b\d+\.\d+\.\d+\.\d+\b", said)[:2]:
+                if probe(HUB, 443, address, card) in ("ok", "challenge", "clock"):
+                    return True
+        if time.monotonic() > end:
+            return False
+        time.sleep(3)
+
+
 def joined(name: str, kind: str, wait: float = 60) -> str:
     """"" once the network is joined and gave an address, else what went wrong."""
     wifi.start()
@@ -313,7 +349,7 @@ def joined(name: str, kind: str, wait: float = 60) -> str:
         found = found or bool(saved.get("found"))
         if saved.get("connected"):
             got_in = True
-            if any(c["wifi"] and c["cable"] and (c["addresses"] or c["addresses6"]) for c in cards()):
+            if on_wifi():
                 return ""
         if time.monotonic() > end:
             break
@@ -325,26 +361,49 @@ def joined(name: str, kind: str, wait: float = 60) -> str:
     return "It did not let this PC in" + (": check the password" if kind == "psk" else "")
 
 
-def set_wifi(name: str, kind: str, password: str, hidden: bool = False, tried=joined) -> str:
-    """Join this network: "" and kept, or why not, with what was there before put back."""
+NO_HUB = "the hub can't be reached through it (a sign-in page, or no internet)"
+
+
+def set_wifi(name: str, kind: str, password: str, hidden: bool = False, tried=joined, reaches=over_wifi) -> tuple[bool, str]:
+    """Join this network. (kept, plain words); not kept: what was there before is put back. One that doesn't reach the
+    hub never replaces a saved one. With none saved it is kept, and said: its owner may still have to let this PC in."""
     file, text = wifi.file_name(name, kind), wifi.contents(kind, password, hidden)
     names = radios(cards())
     if not names:
         raise ValueError("This PC has no Wi-Fi card")
     revert_trial()                                           # (one left over, before its way back is overwritten)
     wifi.stop(names)
-    write(TRIAL, json.dumps({"wifi": file, "kept": wifi.keep_aside()}))
+    kept = wifi.keep_aside()
+    write(TRIAL, json.dumps({"wifi": file, "kept": kept}))
     why = "It did not work"
     try:
         wifi.only(file, text)
-        why = tried(name, kind)
+        said = tried(name, kind)
+        out = not said and reaches()
+        why = said or (f"Joined, but {NO_HUB}" if kept and not out else "")
     finally:
         if why:
             revert_trial()
-    if not why:
-        remove(TRIAL)                                        # first: from here on the new one stays
-        wifi.drop_aside()
-    return why
+    if why:
+        return False, f"{why}. Put back as before."
+    remove(TRIAL)                                            # first: from here on the new one stays
+    wifi.drop_aside()
+    return True, "Kept." if out else f"Kept, but {NO_HUB}."
+
+
+def rejoin() -> bool:
+    """Every few minutes (machine.nix): a saved network that isn't joined at two looks in a row gets iwd started afresh.
+    iwd itself never tries a network again after one failed handshake (a router that is starting, say)."""
+    if not wifi.saved() or TRIAL.exists() or wifi.LOOKING.exists() or ((wifi.state() or {}).get("connected") and on_wifi()):
+        AWAY.unlink(missing_ok=True)
+        return False
+    if not AWAY.exists():
+        AWAY.parent.mkdir(parents=True, exist_ok=True)
+        AWAY.touch()
+        return False
+    AWAY.unlink()
+    wifi.start()
+    return True
 
 
 def forget_wifi() -> None:
@@ -358,6 +417,7 @@ def set_fixed(address: str, gateway: str, dns: str, tried=works) -> bool:
     with_cable = [c for c in wired(cards()) if c["cable"]]
     if not with_cable:
         raise ValueError("Plug the cable in first")
+    revert_trial()                                           # (one left over, before its way back is overwritten)
     write(TRIAL, json.dumps({"old": FIXED.read_text() if FIXED.exists() else None}))     # what to go back to
     write(FIXED, network(with_cable[0]["mac"], address, gateway, servers))
     if apply() and tried():
@@ -368,7 +428,7 @@ def set_fixed(address: str, gateway: str, dns: str, tried=works) -> bool:
 
 
 def set_auto() -> None:
-    remove(TRIAL)
+    revert_trial()
     remove(FIXED)
     apply()
 
@@ -411,6 +471,9 @@ def main(argv: list[str]) -> int:
             print("\n".join(describe(cards(), FIXED.exists()) + [check()[1] or "All reachable"]))
         elif what == "auto" and not args:
             set_auto()
+        elif what == "rejoin" and not args:
+            if rejoin():
+                print("Wi-Fi was not joined: started again")
         elif what == "fixed" and len(args) == 3:
             if not set_fixed(*args):
                 print("That did not work: put back as before.")

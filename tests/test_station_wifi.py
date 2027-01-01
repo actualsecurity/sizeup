@@ -49,8 +49,10 @@ def files() -> dict:
     return {p.name: p.read_text() for p in wifi.IWD.iterdir()} if wifi.IWD.is_dir() else {}
 
 
-def join(name="Home", password=SECRET, why="", hidden=False, kind="psk") -> str:
-    return net.set_wifi(name, kind, password, hidden, tried=lambda *a: why)
+def join(name="Home", password=SECRET, why="", hidden=False, kind="psk", hub=True) -> str:
+    """"" when it is kept, else what the screen says."""
+    kept, words = net.set_wifi(name, kind, password, hidden, tried=lambda *a: why, reaches=lambda: hub)
+    return "" if kept else words
 
 
 @pytest.mark.parametrize("name,kind,file", [
@@ -94,7 +96,8 @@ def test_a_joined_network_is_kept_in_one_file_only_root_reads(station):
 def test_the_password_is_nowhere_but_in_iwds_file(station, tmp_path, capfd):
     assert join() == ""
     marker = []
-    assert net.set_wifi("Home", "psk", SECRET + "x", tried=lambda *a: marker.append(net.TRIAL.read_text()) or "no") == "no"
+    assert net.set_wifi("Home", "psk", SECRET + "x", tried=lambda *a: marker.append(net.TRIAL.read_text()) or "no") == \
+        (False, "no. Put back as before.")
     assert SECRET not in marker[0] and not any(SECRET in a for argv in station for a in argv)
     assert SECRET not in "".join(os.environ.values()) and SECRET not in "".join(capfd.readouterr())
     assert [p for p in tmp_path.rglob("*") if p.is_file() and SECRET in p.read_text()] == [wifi.IWD / "Home.psk"]
@@ -104,17 +107,33 @@ def test_the_password_is_nowhere_but_in_iwds_file(station, tmp_path, capfd):
 def test_a_failed_try_puts_back_what_was_there(station, new):
     assert join() == ""
     before = files()
-    assert join(new, "another password", why="nope") == "nope"
+    assert join(new, "another password", why="nope") == "nope. Put back as before."
     assert files() == before and not net.TRIAL.exists()
     assert station[-1] == ("systemctl", "restart", "iwd.service")
 
 
 def test_a_failed_first_try_leaves_iwd_off_and_nothing_behind(station):
-    assert join(why="nope") == "nope" and files() == {}
+    assert join(why="nope") == "nope. Put back as before." and files() == {}
     assert ("systemctl", "restart", "iwd.service") not in station and ("systemctl", "stop", "iwd.service") in station
 
 
-def test_an_error_during_a_try_puts_back_too(station):
+@pytest.mark.parametrize("new", ["Home", "Guest"])
+def test_a_network_without_the_hub_never_replaces_a_saved_one(station, new):
+    assert join() == ""
+    before = files()
+    assert join(new, "another password", hub=False) == f"Joined, but {net.NO_HUB}. Put back as before."
+    assert files() == before and not net.TRIAL.exists() and station[-1] == ("systemctl", "restart", "iwd.service")
+
+
+def test_with_none_saved_it_is_kept_and_said(station):
+    got = net.set_wifi("Guest", "open", "", tried=lambda *a: "", reaches=lambda: False)
+    assert got == (True, f"Kept, but {net.NO_HUB}.") and list(files()) == ["Guest.open"] and not net.TRIAL.exists()
+    net.forget_wifi()
+    assert net.set_wifi("Guest", "open", "", tried=lambda *a: "", reaches=lambda: True) == (True, "Kept.")
+
+
+@pytest.mark.parametrize("where", ["tried", "reaches"])
+def test_an_error_during_a_try_puts_back_too(station, where):
     assert join() == ""
     before = files()
 
@@ -122,8 +141,86 @@ def test_an_error_during_a_try_puts_back_too(station):
         raise OSError("gone")
 
     with pytest.raises(OSError):
-        net.set_wifi("Neighbour", "psk", "another password", tried=breaks)
+        net.set_wifi("Neighbour", "psk", "another password", **{"tried": lambda *a: "", "reaches": lambda: True, where: breaks})
     assert files() == before and not net.TRIAL.exists()
+
+
+def test_a_disk_error_while_putting_back_keeps_the_way_back(station, monkeypatch):
+    assert join() == ""
+    before, real = files(), wifi.put_back
+
+    def full(*a):
+        raise OSError("no space")
+
+    monkeypatch.setattr(wifi, "put_back", full)
+    with pytest.raises(OSError):
+        join("Neighbour", "another password", why="nope")
+    assert net.TRIAL.exists() and "Home.psk.before" in files()
+    with pytest.raises(OSError):                                         # (and nothing else is tried over it)
+        join("Third", "another password")
+    monkeypatch.setattr(wifi, "put_back", real)
+    assert net.revert_trial() and files() == before and not net.TRIAL.exists()
+
+
+def test_the_hub_is_asked_over_wifi_itself(station, monkeypatch):
+    asked, answers = [], iter(["blocked", "certificate", "ok"])
+    clock = iter(range(0, 10_000, 10))
+    monkeypatch.setattr(net.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(net.time, "sleep", lambda s: None)
+    monkeypatch.setattr(net, "cards", lambda: [WIRED, JOINED])
+    monkeypatch.setattr(wifi, "command", lambda *a, **kw: asked.append(a) or "hub: 198.51.100.7 -- link: wlan0\n     198.51.100.8\n")
+    monkeypatch.setattr(net, "probe", lambda *a: asked.append(a) or next(answers, "blocked"))
+    assert net.over_wifi() and "--interface=wlan0" in asked[0]
+    assert asked[1] == (net.HUB, 443, "198.51.100.7", "wlan0") and asked[2][2] == "198.51.100.8"
+    assert not net.over_wifi()                                           # (only "blocked" from here on)
+    monkeypatch.setattr(net, "cards", lambda: [WIRED, RADIO])
+    asked.clear()
+    assert not net.over_wifi() and not asked                             # never over the cable instead
+
+
+def test_a_card_is_bound_before_it_connects(monkeypatch):
+    did = []
+
+    class Sock:
+        def settimeout(self, s): pass
+        def setsockopt(self, *a): did.append(a[2])
+        def connect(self, where): did.append(where); raise OSError("no way")
+        def close(self): did.append("closed")
+
+    monkeypatch.setattr(net.socket, "SO_BINDTODEVICE", 25, raising=False)
+    monkeypatch.setattr(net.socket, "socket", Sock)
+    assert net.probe(net.HUB, 443, "198.51.100.7", "wlan0") == "blocked"
+    assert did == [b"wlan0", ("198.51.100.7", 443), "closed"]
+
+
+def test_wifi_that_stays_away_gets_iwd_started_afresh(station, tmp_path, monkeypatch):
+    monkeypatch.setattr(net, "AWAY", tmp_path / "run" / "wifi-away")
+    again = ("systemctl", "restart", "iwd.service")
+    joined = {"connected": False}
+    monkeypatch.setattr(wifi, "state", lambda: joined)
+    assert not net.rejoin() and not net.AWAY.exists()                    # none saved
+    assert join() == ""
+    station.clear()
+    assert not net.rejoin() and net.AWAY.exists() and station == []      # once is not enough
+    assert net.rejoin() and station == [again] and not net.AWAY.exists()
+    assert not net.rejoin()
+    joined["connected"] = True
+    monkeypatch.setattr(net, "cards", lambda: [NO_CABLE, JOINED])
+    assert not net.rejoin() and not net.AWAY.exists()                    # back: counted afresh
+    monkeypatch.setattr(net, "cards", lambda: [NO_CABLE, {**JOINED, "addresses": []}])
+    assert not net.rejoin() and net.rejoin()                             # joined, but without an address
+    for busy in (net.TRIAL, wifi.LOOKING):                               # somebody is at the screen
+        busy.parent.mkdir(parents=True, exist_ok=True)
+        busy.touch()
+        assert not net.rejoin() and not net.rejoin() and not net.AWAY.exists()
+        busy.unlink()
+
+
+def test_the_cable_comes_first_for_names_too():
+    machine = (NIXOS / "machine.nix").read_text()
+    assert 'networkConfig = { DHCP = "yes"; Domains = "~."; }' in machine
+    assert "Domains=~." in net.network("02:00:00:00:00:01", "192.0.2.20/24", "192.0.2.1", ["192.0.2.53"]).splitlines()
+    assert 'networkConfig = { DHCP = "ipv4"; IPv6AcceptRA = false; }' in machine and "Blacklist.MaximumTimeout" in machine
 
 
 @pytest.mark.parametrize("new", ["Home", "Neighbour"])
@@ -265,7 +362,7 @@ def menu(station, monkeypatch):
     typed, hidden, tried = [], [], []
     monkeypatch.setattr(wifi, "look", lambda: [{"name": "Home\x1b[2J", "kind": "psk"}, {"name": "Guest", "kind": "open"},
                                                {"name": "Corp", "kind": "8021x"}])
-    monkeypatch.setattr(net, "set_wifi", lambda *a: tried.append(a) or "")
+    monkeypatch.setattr(net, "set_wifi", lambda *a: tried.append(a) or (True, "Kept."))
     monkeypatch.setattr(screen, "ask", lambda q: typed.pop(0))
     monkeypatch.setattr(screen, "ask_hidden", lambda q: hidden.pop(0))
     return typed, hidden, tried

@@ -25,7 +25,10 @@ let
     ip netns add ap
     iw phy "$(cat /sys/class/net/wlan0/phy80211/name)" set netns name ap
     ip -n ap addr add 192.0.2.1/24 dev wlan0
+    ip -n ap addr add 198.51.100.1/32 dev lo        # (an address further out)
+    ip -n ap link set lo up
   '';
+  emptyPage = pkgs.writeTextDir "index.html" "further out";
   inAp = more: {
     wantedBy = [ "multi-user.target" ];
     requires = [ "ap-away.service" ];
@@ -41,7 +44,7 @@ pkgs.testers.runNixOSTest {
     boot.consoleLogLevel = lib.mkForce 3;                      # (the test's own tools set another)
     sizeup.station.build = "1111111111111111111111111111111111111111";
     boot.kernelModules = [ "mac80211_hwsim" ];
-    environment.systemPackages = [ pkgs.iw pkgs.tcpdump ];
+    environment.systemPackages = [ pkgs.curl pkgs.iw pkgs.tcpdump ];
 
     systemd.services.ap-away = {
       wantedBy = [ "multi-user.target" ];
@@ -53,9 +56,10 @@ pkgs.testers.runNixOSTest {
     };
     systemd.services.ap = inAp { ExecStart = "${pkgs.hostapd}/bin/hostapd ${access}"; };
     systemd.services.ap-addresses = inAp {
-      ExecStart = "${pkgs.dnsmasq}/bin/dnsmasq -k --port=0 --user=root --interface=wlan0 --bind-dynamic"
+      ExecStart = "${pkgs.dnsmasq}/bin/dnsmasq -k --no-resolv --no-hosts --address=/#/198.51.100.1 --user=root --interface=wlan0 --bind-dynamic"
         + " --dhcp-range=192.0.2.10,192.0.2.50,1h --dhcp-option=3,192.0.2.1 --dhcp-leasefile=/run/ap.leases";
     };
+    systemd.services.ap-web = inAp { ExecStart = "${pkgs.python3}/bin/python3 -m http.server --directory ${emptyPage} 80"; };
   };
 
   testScript = ''
@@ -118,13 +122,20 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the right one is kept, in one file only root reads"):
         join(PASSWORD)
-        see("Kept\\.")
+        see("Kept, but the hub", timeout=240)      # (there is no hub here, and no saved network it would replace)
         machine.succeed(f"test \"$(stat -c '%U %a' \"{FILE}\")\" = 'root 600'")
         machine.succeed("test \"$(stat -c '%U %a' /var/lib/iwd)\" = 'root 700'")
         machine.succeed("systemctl is-active iwd.service")
         go_on()
         machine.succeed("iw reg get | grep -q 'country US'")
         machine.succeed("iw dev wlan1 get power_save | grep -q 'Power save: off'")
+
+    with subtest("a network without the hub does not replace a saved one"):
+        join(PASSWORD)
+        see("To use it anyway", timeout=240)
+        machine.succeed(f"test -f \"{FILE}\"")
+        machine.succeed("test \"$(find /var/lib/iwd -name '*.before' | wc -l)\" = 0")
+        go_on()
 
     with subtest("the password is nowhere else"):
         for p in (PASSWORD, WRONG):
@@ -136,14 +147,40 @@ pkgs.testers.runNixOSTest {
     with subtest("the cable goes first, Wi-Fi takes over when it is out, and back"):
         machine.wait_until_succeeds("ip -4 route show default | grep -q 'dev wlan1 .*metric 2048'", timeout=60)
         assert "dev eth0" in defaults()[0], defaults()
+        machine.wait_until_succeeds("resolvectl --interface=wlan1 -4 query further.example.org | grep -q 198.51.100.1", timeout=60)
+        machine.succeed("curl -sS -m 10 --interface wlan1 http://198.51.100.1/ | grep -q 'further out'")
+        # names are asked over the cable alone (its DNS has no answer here: none is right, Wi-Fi's would be wrong)
+        machine.fail("timeout 30 resolvectl -4 query other.example.org | grep -q 198.51.100.1")
+        machine.succeed("test -z \"$(ip -6 addr show dev wlan1 scope global)\"")
         machine.send_monitor_command("set_link user.0 off")
         machine.wait_until_succeeds("test \"$(ip -4 route show default | grep -c .)\" = 1", timeout=60)
         assert "dev wlan1" in defaults()[0], defaults()
         machine.succeed("ping -c 1 -W 5 192.0.2.1")
+        machine.wait_until_succeeds("resolvectl -4 query third.example.org | grep -q 198.51.100.1", timeout=60)
         said = machine.succeed("python3 -I ${./screen}/netcheck.py status")
         assert "No network" not in said and "No address" not in said, said
         machine.send_monitor_command("set_link user.0 on")
         machine.wait_until_succeeds("ip -4 route show default | head -1 | grep -q 'dev eth0'", timeout=60)
+
+    with subtest("the access point goes and comes back"):
+        machine.succeed("systemctl stop ap.service")
+        machine.wait_until_fails("ip -4 addr show wlan1 | grep -q 'inet 192.0.2'", timeout=120)
+        machine.succeed("systemctl start ap.service")
+        machine.wait_until_succeeds("ip -4 addr show wlan1 | grep -q 'inet 192.0.2'", timeout=240)
+
+    with subtest("not joined at two looks: iwd starts afresh"):
+        machine.succeed("systemctl stop sizeup-wifi.timer; rm -f /run/sizeup-screen/wifi-away")
+        machine.succeed("systemctl stop ap.service")
+        machine.wait_until_fails("ip -4 addr show wlan1 | grep -q 'inet 192.0.2'", timeout=120)
+        before = machine.succeed("systemctl show -P MainPID iwd.service")
+        machine.succeed("systemctl start sizeup-wifi.service")
+        assert machine.succeed("systemctl show -P MainPID iwd.service") == before
+        machine.succeed("systemctl start sizeup-wifi.service")
+        assert machine.succeed("systemctl show -P MainPID iwd.service") != before
+        machine.succeed("systemctl start ap.service")
+        machine.wait_until_succeeds("ip -4 addr show wlan1 | grep -q 'inet 192.0.2'", timeout=240)
+        machine.succeed("systemctl start sizeup-wifi.service")
+        machine.succeed("test ! -e /run/sizeup-screen/wifi-away")
 
     with subtest("it is joined again after a restart"):
         machine.shutdown()

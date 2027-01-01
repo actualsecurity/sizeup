@@ -39,14 +39,15 @@
   networking.hostName = "sizeup-station";
   networking.useNetworkd = true;
   networking.useDHCP = false;
-  systemd.network.networks."50-wired" = { matchConfig.Name = "e*"; networkConfig.DHCP = "yes"; };
-  # Wi-Fi's routes count for less (a higher number): the cable always goes first. Only iwd brings the card up.
+  systemd.network.networks."50-wired" = { matchConfig.Name = "e*"; networkConfig = { DHCP = "yes"; Domains = "~."; }; };
+  # The cable always goes first: Wi-Fi's routes count for less (a higher number), every name is asked over the cable while
+  # it gives a DNS server ("~.", also in netcheck.py's fixed address), and Wi-Fi has no IPv6, which could be the only IPv6
+  # way out beside a cable without it. Only iwd brings the card up.
   systemd.network.networks."60-wireless" = {
     matchConfig.Name = "wl*";
     linkConfig = { ActivationPolicy = "manual"; RequiredForOnline = "routable"; };
-    networkConfig.DHCP = "yes";
+    networkConfig = { DHCP = "ipv4"; IPv6AcceptRA = false; };
     dhcpV4Config.RouteMetric = 2048;
-    ipv6AcceptRAConfig.RouteMetric = 2048;
   };
   systemd.network.wait-online = { anyInterface = true; timeout = 20; };
 
@@ -57,6 +58,7 @@
     settings = {
       General = { EnableNetworkConfiguration = false; Country = "US"; };
       DriverQuirks = { DefaultInterface = "?*"; PowerSaveDisable = "?*"; };
+      Blacklist.MaximumTimeout = 300;          # (an access point that failed is left alone for up to a day otherwise)
     };
   };
   hardware.wirelessRegulatoryDatabase = true;
@@ -67,6 +69,17 @@
       ConditionPathExistsGlob = [ "|/var/lib/iwd/*.psk" "|/var/lib/iwd/*.open" ];
       ConditionPathExists = "|/run/sizeup-screen/wifi-looking";
     };
+  };
+  # A saved network that isn't joined for a while: iwd afresh (netcheck.py, rejoin).
+  systemd.services.sizeup-wifi = {
+    description = "sizeup station: Wi-Fi joined again when it was lost";
+    unitConfig.ConditionPathExistsGlob = [ "|/var/lib/iwd/*.psk" "|/var/lib/iwd/*.open" ];
+    environment.PATH = lib.mkForce "/run/current-system/sw/bin";
+    serviceConfig = { Type = "oneshot"; ExecStart = "${pkgs.python3}/bin/python3 -I ${./screen}/netcheck.py rejoin"; };
+  };
+  systemd.timers.sizeup-wifi = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = { OnBootSec = "5min"; OnUnitInactiveSec = "5min"; AccuracySec = "30s"; };
   };
   services.resolved.settings.Resolve = { LLMNR = false; MulticastDNS = false; };
   services.chrony.extraConfig = "sourcedir /var/lib/sizeup-net";

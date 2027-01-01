@@ -263,8 +263,10 @@ def wifi_menu() -> bool:
             if hidden and not password:
                 kind = "open"
         print("Trying it (up to a minute)...", flush=True)
-        why = netcheck.set_wifi(name, kind, password, hidden)
-        print(f"{why}. Put back as before." if why else "Kept.")
+        kept, words = netcheck.set_wifi(name, kind, password, hidden)
+        print(words)
+        if not kept and netcheck.NO_HUB in words:
+            print("To use it anyway, forget the saved one first (5).")
         return True
     finally:
         wifi.done_looking(names)
@@ -344,7 +346,10 @@ def main() -> int:
     shown: list[str] = []
     drawn_at = 0.0
     RUN.mkdir(parents=True, exist_ok=True)
-    netcheck.revert_trial()                                     # the power went while a setting was being tried
+    try:
+        netcheck.revert_trial()                                 # the power went while a setting was being tried
+    except OSError as e:                                        # (its marker stays; the screen goes on)
+        print(f"netcheck: {e}", file=sys.stderr)
     wifi.done_looking(netcheck.radios(netcheck.cards()))        # (the screen went while looking for networks)
     network, seen = Network(), {}
     while True:
