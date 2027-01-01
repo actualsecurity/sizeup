@@ -912,3 +912,18 @@ def test_the_kernels_errors_too_and_only_so_many(tmp_path):
     r.once()
     assert [x["MESSAGE"] for x in handed()] == ["usb error 0"]
     assert logread.KERNEL == ("-p", "err", "_TRANSPORT=kernel")
+
+
+def test_a_flood_of_kernel_errors_is_read_only_once(tmp_path):
+    from sizeup.cloud import logread
+
+    asked = []
+
+    def kernel(cursor, since, limit):
+        asked.append(cursor)
+        return [{"__CURSOR": f"k{len(asked)}-{i}", "PRIORITY": "3", "MESSAGE": "x"} for i in range(logread.KERNEL_MAX + 5)]
+
+    r = logread.Reader(tmp_path, read=lambda c, s, n: [], clock=lambda: 1_800_000_000.0, kernel=kernel)
+    for _ in range(3):
+        r.once()
+    assert asked == ["", f"k1-{logread.KERNEL_MAX + 4}", f"k2-{logread.KERNEL_MAX + 4}"]

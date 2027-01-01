@@ -96,7 +96,7 @@ pkgs.testers.runNixOSTest {
         machine.shutdown()
         machine.start(allow_reboot=True)                         # (else the driver's machine just stops)
         up("${first}")
-        assert machine.succeed("sysctl -n kernel.panic_on_oops kernel.hung_task_panic").split() == ["1", "1"]
+        assert machine.succeed("sysctl -n kernel.panic_on_oops kernel.hung_task_panic").split() == ["1", "0"]
         before = machine.succeed("cat /proc/sys/kernel/random/boot_id")
         machine.succeed("sync && systemd-run --on-active=3 sh -c 'echo c > /proc/sysrq-trigger'")
         machine.connected = False

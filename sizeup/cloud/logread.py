@@ -186,9 +186,9 @@ class Reader:
             _write(self.dir, f"{seq:015d}.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
             if last:
                 _write(self.dir, "cursor", last)
-            if last_kernel:
-                _write(self.dir, "cursor-kernel", last_kernel)
             self.st["written"] += len(rows)
+        if last_kernel:                                # (also when all of them stay here: not read again)
+            _write(self.dir, "cursor-kernel", last_kernel)
         self._status()
         return "ok"
 

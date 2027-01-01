@@ -210,14 +210,13 @@ in
     # Nobody sits at it: never asleep, and restarted by the hardware when the system hangs.
     systemd.targets = lib.genAttrs [ "sleep" "suspend" "hibernate" "hybrid-sleep" ] (_: { enable = false; });
     systemd.settings.Manager.RuntimeWatchdogSec = "60s";
-    # A kernel that locks up, hangs or oopses panics, and a panic restarts the PC (machine.nix: panic=30). What the kernel
-    # said is kept over the restart by systemd-pstore (on by itself), where the PC can keep it (UEFI).
+    # A kernel that locks up or oopses panics, and a panic restarts the PC (machine.nix: panic=30). What the kernel said is
+    # kept over the restart by systemd-pstore (on by itself), where the PC can keep it (UEFI). One program that hangs on a
+    # broken dongle doesn't: the other radios go on, and the kernel's line about it reaches the hub.
     boot.kernel.sysctl = {
       "kernel.panic_on_oops" = 1;
       "kernel.softlockup_panic" = 1;
       "kernel.hardlockup_panic" = 1;
-      "kernel.hung_task_panic" = 1;
-      "kernel.hung_task_timeout_secs" = lib.mkDefault 300;   # (a slow disk or USB stick is not a hang)
     };
 
     # How the last run ended, said at every start (alive.py).
