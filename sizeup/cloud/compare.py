@@ -125,13 +125,14 @@ class Compare:
         if c is None or not hasattr(c, "report"):
             return {"on": False, "stations": [], "rows": []}
         with self._reporting:
-            now, got = time.monotonic(), self._report
-            if got is not None and now - got[0] < REPORT_S:
+            now, got, ids = time.monotonic(), self._report, self.stations()
+            if got is not None and now - got[0] < REPORT_S and got[1]["stations"] == ids:
                 return got[1]
-            ids = self.stations()
             rows = []
             for r in c.report():
                 r["stations"] = [s for s in r["stations"] if s["station"] in ids]     # (not one that is gone)
+                if r["best"] not in ids:
+                    r["best"], r["why"] = None, r["why"] if r["best"] is None else ""
                 if r["stations"]:
                     rows.append({"name": self.hub._live_name(r["channel"]), **r})
             out = {"on": True, "at": time.time(), "stations": ids, "rows": rows}

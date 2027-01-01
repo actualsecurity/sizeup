@@ -166,6 +166,28 @@ def test_one_look_serves_a_whole_round(hub, monkeypatch):
     assert c.running("st-b", FG) is None
 
 
+def test_the_table_names_no_station_that_is_gone(hub, monkeypatch):
+    c, ids = hub.app.hub.comparing, ["t", "st-b"]
+    row = {"channel": FG, "best": "st-b", "why": "st-b 9 dB ahead", "stations": [{"station": "t"}, {"station": "st-b"}]}
+
+    class Fake:
+        def report(self): return [dict(row, stations=list(row["stations"]))]
+    hub.app.hub.copies = Fake()
+    monkeypatch.setattr(c, "stations", lambda: list(ids))
+    assert c.report()["rows"][0]["best"] == "st-b"
+    ids.remove("st-b")                                   # (within the half minute the answer is kept)
+    r = c.report()["rows"][0]
+    assert r["best"] is None and r["why"] == "" and [s["station"] for s in r["stations"]] == ["t"]
+
+
+def test_the_hub_stops_it_last(hub, monkeypatch):
+    from sizeup.cloud import hub as hub_mod
+    steps, real = [], hub_mod._bounded
+    monkeypatch.setattr(hub_mod, "_bounded", lambda s, *a: steps.append([n for n, _f in s]) or real(s, *a))
+    hub.app.stop()
+    assert steps[0][-1] == "copies"
+
+
 def test_the_hubs_own_text_is_handed_on(hub):
     got = []
 

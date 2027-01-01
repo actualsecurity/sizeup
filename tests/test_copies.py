@@ -623,6 +623,83 @@ def test_a_choice_made_of_misses_there_were_none_of_is_dropped(rig):
     assert rig.c._best == {} and rig.c.best(FG, rig.now)["best"] is None
 
 
+@pytest.mark.parametrize("text_for", [A, B])                     # (A is the primary)
+@pytest.mark.parametrize("missing", ["both", "the other"])
+def test_text_for_one_stations_clips_alone(text_for, missing):
+    """Equal, each missing one in four at its own moments: nobody, though only one's misses are known. The same where
+    only the other one misses: found."""
+    r, other = Rig(), B if text_for == A else A
+    mute = {"status": "off", "raw": "", "text": ""}
+    for i in range(240):
+        at = T0 + i * 60
+        if not (missing == "both" and i % 4 == 0):
+            r.fm(text_for, at, 3)
+        if i % 4 != 2:
+            r.fm(other, at + 0.1, 3, **mute)
+    r.settle()
+    b = r.c.best(FG, r.now)
+    assert r.day()[other]["missed"] == 60 and r.day()[text_for]["missed"] == 0
+    assert b["best"] == (None if missing == "both" else text_for), b
+
+
+def test_a_deaf_one_is_found_by_the_others_text():
+    for deaf in (A, B):
+        r = Rig()
+        for i in range(30):
+            r.fm(B if deaf == A else A, T0 + i * 60, 3)
+        r.settle()
+        assert r.c.best(FG, r.now)["best"] == (B if deaf == A else A)
+
+
+def test_a_late_copy_takes_an_unknown_miss_back_too(rig):
+    rig.fm(A, T0, 3, status="off", raw="", text="")
+    rig.settle()
+    assert rig.c._rows[(FG, B)][int(T0 // 3600)]["n|" + A] == 1
+    rig.fm(B, T0, 3, came=rig.now - T0)
+    rig.c.step(rig.now)
+    assert rig.c._rows[(FG, B)][int(T0 // 3600)]["n|" + A] == 0
+
+
+def test_a_station_that_is_gone_is_no_best():
+    names = [A, B, C]
+    r = Rig(stations=names)
+    for i in range(14):
+        both(r, i, la=20, lb=20, gap=60)
+        r.fm(C, T0 + i * 60 + 0.1, 3, level=40)
+    r.settle()
+    assert r.c.best(FG, r.now)["best"] == C and r.c._best
+    names.remove(C)
+    r.tick(r.now + 20)
+    b = r.c.best(FG, r.now)
+    assert b["best"] is None and C not in b and C not in b["why"] and r.c._best == {}
+
+
+def test_a_stop_waits_for_little(monkeypatch):
+    """Its thread in the middle of a full queue, each event slow."""
+    done = []
+    c = Copies(MonitorDb(":memory:"), lambda m: None)
+    monkeypatch.setattr(c, "_take", lambda *a: (time.sleep(0.05), done.append(1)))
+    for i in range(500):
+        c.note(A, True, "traffic", {"id": f"x{i}", "source": "Test 1", "start": T0, "end": T0 + 1}, None, 0.0, T0)
+    until = time.monotonic() + 10
+    while not done and time.monotonic() < until:
+        time.sleep(0.01)
+    t = time.monotonic()
+    c.stop()
+    assert time.monotonic() - t < 2 and not c._thread.is_alive() and len(done) < 100
+
+
+def test_what_waits_is_small_whatever_was_sent(rig):
+    big = "x" * 1_000_000
+    for i in range(20):
+        rig.c.note(A, True, "traffic", {"id": f"b{i}", "source": "Test 1", "start": T0, "end": T0 + 3, "status": "done", "raw": big,
+                                        "text": big, "alt": big, "radio_id": big, "q": {"q20": 1.0, "more": big},
+                                        "tones": [{"a_hz": 1.0, "names": [big]}] * 5000}, None, 0.0, T0)
+    rig.c.note(A, True, "retext", {"id": big, "status": "done", "text": big}, None, 0.0, T0)
+    assert sum(len(repr(x)) for x in rig.c._q) < 20 * 8000
+    assert big not in repr(rig.c._q)
+
+
 # -- what one station's trouble hides -------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("bad", ["ahead", "unreadable", "no channel"])

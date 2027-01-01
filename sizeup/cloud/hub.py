@@ -5415,14 +5415,15 @@ class HubApp(SecondReading, App):
         left = self.sttpool.stop(fall_back=False)   # (what a GPU worker had stays "pending": the next start routes it)
         if left:
             self.hub.log(f"stt pool: stopping with {left} clip(s) still out: the next start sends them the AWS way")
-        steps = [("catch-up", self.catchup.stop), ("perf", self.perf.stop), ("copies", self.hub.comparing.stop)]
+        steps = [("catch-up", self.catchup.stop), ("perf", self.perf.stop)]
         if self.prealert is not None:
             steps.append(("pre-alert", self.prealert.stop))
         # then what start_sources() started, as App.stop does (after the layers, which keep their turn in the time
         # given): the address history's thread, left running, kept the whole hub alive after its stop (#984: a test
         # worker kept every hub it had made, GBs, and CI's runner ran out of memory)
         steps += [("sources", self.cad.sources.stop), ("layers", self.stop_layers),
-                  ("radio log", self.cad.radiolog.stop), ("address history", self.cad.addrs.stop)]
+                  ("radio log", self.cad.radiolog.stop), ("address history", self.cad.addrs.stop),
+                  ("copies", self.hub.comparing.stop)]       # (last: only a measurement)
         late = _bounded(steps, STOP_LAYERS_S, self.hub.log)
         # the writers to cad.sqlite that App.stop() stops too, with a budget of their own (they don't eat the layers'):
         # the radio log's worker and backfills joined (up to WRITERS_STOP_S), the address history's thread joined and its
