@@ -10,9 +10,9 @@ On the station PC itself the journal is read as before: `sizeup-station logs -f`
 ## How it gets there
 
 ```
-station journald (sizeup-* units)
+station journald (sizeup-* units, kernel errors)
   -> sizeup-logread (user sizeup-logs, in systemd-journal, no network)     sizeup/cloud/logread.py
-     -> /var/lib/sizeup-logs/*.jsonl (only the sizeup-* units' entries, every 10 s, 20 MB cap)
+     -> /var/lib/sizeup-logs/*.jsonl (those entries only, every 10 s, 20 MB cap)
   -> sizeup-station: filter, leave the adapter's lines, scrub, cut repeats  sizeup/cloud/logship.py, sizeup/logscrub.py
   -> <state>/logspool/*.json.gz (a batch every ~45 s or at 5000 lines / 512 KB; 50 MB cap)
   -> POST /api/station/logs (the station token + Access service token)     the link the station already has
@@ -23,7 +23,8 @@ station journald (sizeup-* units)
 - **No AWS key on the station.** The hub writes with its task role.
 - **No third-party log service.** Everything stays in the department's account: county CAD app details never leave it.
 - **Only the reader reads the journal.** `sizeup-logread` runs as its own user and group (`sizeup-logs`, in `systemd-journal`)
-  with no network, and hands over only the `sizeup-*` units' entries. The sizeup user (the web UI, the adapter) is
+  with no network, and hands over only the `sizeup-*` units' entries and the kernel's errors (priority error and worse, at
+  most 60 in 10 min; one line says when more stayed on the station). The sizeup user (the web UI, the adapter) is
   not in `systemd-journal`: it never sees sshd, sudo or anything else in the journal.
 - **The adapter's own lines stay on the station** unless an admin turns on *Ship the adapter's own lines* (with a
   warning): lines naming an installed adapter (entry point, module, distribution, source id or label, read at

@@ -210,6 +210,49 @@ in
     # Nobody sits at it: never asleep, and restarted by the hardware when the system hangs.
     systemd.targets = lib.genAttrs [ "sleep" "suspend" "hibernate" "hybrid-sleep" ] (_: { enable = false; });
     systemd.settings.Manager.RuntimeWatchdogSec = "60s";
+    # A kernel that locks up, hangs or oopses panics, and a panic restarts the PC (machine.nix: panic=30). What the kernel
+    # said is kept over the restart by systemd-pstore (on by itself), where the PC can keep it (UEFI).
+    boot.kernel.sysctl = {
+      "kernel.panic_on_oops" = 1;
+      "kernel.softlockup_panic" = 1;
+      "kernel.hardlockup_panic" = 1;
+      "kernel.hung_task_panic" = 1;
+      "kernel.hung_task_timeout_secs" = lib.mkDefault 300;   # (a slow disk or USB stick is not a hang)
+    };
+
+    # How the last run ended, said at every start (alive.py).
+    systemd.services.sizeup-alive = {
+      description = "sizeup station: how the last run ended, and a sign of life every minute";
+      after = [ "local-fs.target" "systemd-pstore.service" ];
+      wantedBy = [ "multi-user.target" ];
+      path = [ config.systemd.package ];
+      serviceConfig = {
+        ExecStart = "${python}/bin/python3 -I ${./alive.py}";
+        SyslogIdentifier = "sizeup-alive";
+        StateDirectory = "sizeup-boot";
+        Restart = "always";
+        RestartSec = 60;
+        ProtectSystem = "strict";
+        PrivateNetwork = true;
+      };
+    };
+
+    # A wired card that lost its address or gateway (netheal.py).
+    systemd.services.sizeup-network = lib.mkIf config.networking.useNetworkd {
+      description = "sizeup station: sets up a wired card afresh when it lost its address or gateway";
+      after = [ "systemd-networkd.service" ];
+      wantedBy = [ "multi-user.target" ];
+      path = [ config.systemd.package pkgs.iproute2 ];
+      startLimitIntervalSec = 0;
+      serviceConfig = {
+        ExecStart = "${python}/bin/python3 -I ${./netheal.py}";
+        SyslogIdentifier = "sizeup-network";
+        Restart = "always";
+        RestartSec = 30;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+      };
+    };
     networking.firewall.enable = true;                         # nothing comes in: a station only calls out
     documentation.enable = false;
   };

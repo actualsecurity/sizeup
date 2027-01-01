@@ -878,3 +878,37 @@ def test_the_hub_takes_a_batch_over_the_station_link(tmp_path, monkeypatch):
         assert code == 401
     finally:
         app.close() if hasattr(app, "close") else None
+
+
+def test_the_kernels_errors_too_and_only_so_many(tmp_path):
+    """#1724: kernel errors reach the hub; a broken part's flood mostly stays on the station."""
+    from sizeup.cloud import logread
+
+    now = [T0]
+    new = [{"__CURSOR": f"k{i}", "SYSLOG_IDENTIFIER": "kernel", "PRIORITY": "3", "MESSAGE": f"usb error {i}"}
+           for i in range(500)]
+    asked = []
+
+    def kernel(cursor, since, limit):
+        asked.append(cursor)
+        return list(new)
+
+    def handed():
+        out = []
+        for p in sorted(tmp_path.glob("*.jsonl")):
+            out += [json.loads(x) for x in p.read_text().splitlines()]
+            p.unlink()
+        return out
+
+    r = logread.Reader(tmp_path, read=lambda c, s, n: [], clock=lambda: now[0], kernel=kernel)
+    r.once()
+    rows = handed()
+    assert len(rows) == logread.KERNEL_MAX + 1 and "the rest stay on the station" in rows[-1]["MESSAGE"]
+    now[0] += 10
+    r.once()
+    assert handed() == [] and asked == ["", "k499"]              # past what stayed behind
+    now[0] += logread.KERNEL_S
+    new[:] = new[:1]
+    r.once()
+    assert [x["MESSAGE"] for x in handed()] == ["usb error 0"]
+    assert logread.KERNEL == ("-p", "err", "_TRANSPORT=kernel")
