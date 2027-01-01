@@ -469,10 +469,14 @@ GET  /api/cad/stt/corrections.jsonl     ?since=&until=&channel=&reference=1: the
                                           sttfix.py; + system, service, correction.based_on); admins only (ADMIN_READS);
                                           in the person's activity (kind "search"). Over 50,000 clips: X-Sizeup-Truncated,
                                           X-Sizeup-Next-Since and a last line {truncated, limit, next_since} (?since= that)
+GET  /api/cad/stt/queue                 ?skip=<id,id>: {channels: [{key, label, done, target}], clips}: the next
+                                          transmissions to correct (sttfix.py: the queue); admins (ADMIN_READS); police
+                                          channels only behind a verified sign-in
 GET  /api/cad/stt/correction/<id>       a transmission's transcripts, what the editor starts from (prefill: {text, engine})
                                           and its correction (null: none); admins
 POST /api/cad/stt/correction/<id>       {corrected, domain?, tags?: [{kind, start, end, value?}], reference?, based_on?} |
-                                          {delete: true}: admins; in the Settings audit log (section stt_corrections: the
+                                          {delete: true} | the queue's {corrected, queue: true} or {cant: true}:
+                                          admins; in the Settings audit log (section stt_corrections: the
                                           admin, counts, no words; another system's: redacted for a reader with no sign-in)
 POST /api/cad/settings/stt_corrections  {action: set, key: keep, value: true | false} | {action: reset, key: keep}: a
                                           corrected clip is a keeper (its transcript never pruned, its audio a record): admins
@@ -622,6 +626,7 @@ ADMIN_READS = {
     "/api/cad/hydrants": "the hydrant list is for admins (Settings > Hydrants)",          # #799 (a card: anyone)
     "/api/cad/hydrants.csv": "the hydrant export is for admins",
     "/api/cad/stt/corrections": "transcript corrections are for admins",      # the STT reference set (sttfix.py)
+    "/api/cad/stt/queue": "the transcript correction queue is for admins",    # #1735
     "/api/cad/stt/corrections.jsonl": "the transcript corrections export is for admins",   # #428's JSONL
     "/api/cad/adapter-password": "the station adapter's password is for admins (Settings > Platform > Stations > Adapter)",   # server.py
     "/api/cad/stations": "stations and their tokens are for admins (Settings > Platform > Stations)",
@@ -1341,7 +1346,7 @@ class CadApi:
         return 200, json.dumps(out, separators=(",", ":")).encode(), JSON, nostore
 
     def _stt_fix(self, path: str, query: str, who) -> tuple:
-        """The hand-corrected transcripts (sizeup/cad/sttfix.py): admins only. The counts and the JSONL are in ADMIN_READS
+        """The hand-corrected transcripts (sizeup/cad/sttfix.py): admins only. The counts, the queue and the JSONL are in ADMIN_READS
         (read_refused has checked them); one transmission's is checked here. The export is in the person's activity
         (kind "search": the count only) and never cached."""
         if self._may(who) != "admin":
@@ -1351,6 +1356,8 @@ class CadApi:
             return _json(200, fx.get(m.group(1)))
         if path == "/api/cad/stt/corrections":
             return _json(200, fx.counts())
+        if path == "/api/cad/stt/queue":
+            return 200, json.dumps(fx.queue(parse_qs(query)), separators=(",", ":")).encode(), JSON, {"Cache-Control": "no-store"}
         data, n, more = fx.export_jsonl(parse_qs(query))
         if who is not None and who.email:
             self.cad.activity.record(who.email, "search", "GET /api/cad/stt/corrections.jsonl",
@@ -1892,7 +1899,8 @@ class CadApi:
                 return _json(200, self.cad.premise.listing(parse_qs(query), self._may(who)))
             if path in ("/api/cad/preplan", "/api/cad/preplan/where", "/api/cad/preplan.csv"):
                 return self._preplan(path, query, who)
-            if path in ("/api/cad/stt/corrections", "/api/cad/stt/corrections.jsonl") or STT_CORRECTION.fullmatch(path):
+            if path in ("/api/cad/stt/corrections", "/api/cad/stt/corrections.jsonl", "/api/cad/stt/queue") \
+                    or STT_CORRECTION.fullmatch(path):
                 return self._stt_fix(path, query, who)
             if path.startswith("/api/cad/preplan/docs"):
                 return self._docs_get(path, query, who)

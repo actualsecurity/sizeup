@@ -127,6 +127,7 @@ def test_every_admin_only_get_the_scripts_make_is_in_the_read_map():
                                   ("/api/cad/preplan.csv", '"/api/cad/preplan.csv"', "site-info.js"),   # (#456; #1448: Site information's)
                                   ("/api/cad/stt/corrections", '"/api/cad/stt/corrections"', "stt-fix.js"),   # the STT
                                   ("/api/cad/stt/corrections.jsonl", '"/api/cad/stt/corrections.jsonl"', "stt-fix.js"),
+                                  ("/api/cad/stt/queue", "`/api/cad/stt/queue?", "stt-fix.js"),
                                   ("/api/cad/intel", '"/api/cad/intel"', "intel.js"),      # the pre-alert rules (#411)
                                   ("/api/cad/hydrants", "`/api/cad/hydrants?", "hydrants.js"),            # Settings > Hydrants (#799)
                                   ("/api/cad/hydrants.csv", "`/api/cad/hydrants.csv?", "hydrants.js"),
@@ -148,7 +149,8 @@ def test_every_admin_only_get_the_scripts_make_is_in_the_read_map():
                                 "/api/cad/tapout",           # the ring detector's key (sizeup/cloud/tapout.py)
                                 "/api/cad/metrics",          # the station's signal metrics (#605; graphs: #606)
                                 "/api/cad/intel/export.csv", "/api/cad/intel/export.jsonl",   # notes, transcripts at once
-                                "/api/cad/area/checks"}      # a phone's automatic duty checks (#1680)
+                                "/api/cad/area/checks",      # a phone's automatic duty checks (#1680)
+                                    "/api/cad/stt/queue"}        # the transcript correction queue (#1735)
     # #606: the Signal tab, the Squelch card's suggestions and Health's sparks read it, nothing else
     assert '"/api/cad/metrics"' in js("signal-panel.js") and '"/api/cad/metrics?view=squelch"' in js("squelch-panel.js")
     assert '"/api/cad/metrics?view=spark"' in js("health.js")

@@ -5115,8 +5115,18 @@ is created `IF NOT EXISTS` at open (no schema bump, no backfill). Saves and dele
 that is not the leader answers 503) and in the Settings audit log under the admin, with counts only: never the
 words nor a hash of them; a correction of another system's transmission is redacted there for a reader without a
 verified sign-in. They leave the hub only through the admin-only JSONL export (`GET
-/api/cad/stt/corrections.jsonl`: #428's line shape plus `system`, `service` and `correction.based_on`; past 50,000
+/api/cad/stt/corrections.jsonl`: #428's line shape plus `system`, `service`, `correction.based_on`, `split` and `pick`; past 50,000
 clips it says so and `?since=` continues), which is recorded in the person's activity.
+
+**The correction queue** (#1735): **Work through**, on the same card, shows one clip at a time (it plays; its text in
+an editable field), then **Save**, **Right as is**, **Can't tell** (never offered again) or **Skip** (offered again
+later). Keys: Enter saves (Shift+Enter: a new line), Alt+P plays again, Alt+A right as is, Alt+C can't tell. The
+channels (75 corrections each): the county's dispatch talkgroup, South 2, HPN Tower and each police talkgroup on the
+alert tier; clips of the last 14 days, 1.5 to 20 s, audio still there. Half are random by a hash of the clip id
+(`pick: random` in the export: the only ones an error rate may be stated from), half are ones likely wrong (the
+trailing-time check mismatched, or two engines differ). Each export line also has `split` (`test` | `train`, by a hash
+of the clip id): test clips are never used for training. Saves are ordinary corrections (kept, audited) and change
+nothing on the radio log, alerts or calls.
 
 **What it costs**: the card's first line is what is kept now: the live audio (clips, GB, its S3 Standard storage a
 month at $0.023/GB), the transcripts (rows) and the incident audio (radio clips copied to incidents' attachments:
