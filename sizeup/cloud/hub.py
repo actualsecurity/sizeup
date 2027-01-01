@@ -3455,7 +3455,10 @@ class HubApp(SecondReading, App):
         model = sttpool.model_label(str(res.get("model") or ""), job.worker, kind)
         catchup = bool(job.extra.get("catchup"))
         done_at = time.time()
-        if catchup:
+        if job.extra.get("reread") and (status != "done" or not text or stt_quality.assess(
+                text, job.seconds, str(res.get("language") or ""))):
+            self._rerun_finish(job.id, "failed: no clear words")      # (#1732: the words the row has stay; a failed try)
+        elif catchup:
             changed = self._retext(job.id, text, status, conf, model, why="pool worker catch-up", quiet=True,
                                    vocab_v=vocab_v)
             self._rerun_finish(job.id, "changed" if changed or text else "same", model)
@@ -3573,7 +3576,8 @@ class HubApp(SecondReading, App):
                           clip_end=self._hub_time(float(end) + float(row.get("seconds") or 0.0))
                           if isinstance(end, (int, float)) else None,
                           bg=True,       # (#878: on a GPU only while no priority work is there)
-                          extra={"pcm": pcm, "catchup": True, "origin": self.clip_origin, "vocab_v": vocab_v})
+                          extra={"pcm": pcm, "catchup": True, "origin": self.clip_origin, "vocab_v": vocab_v,
+                                 "reread": bool(row.get("reread"))})
         if item is not None:
             self._pool_models(job, item, key)
         elif getattr(self, "stt_choices", None) is not None and self.stt_choices.catalog:
