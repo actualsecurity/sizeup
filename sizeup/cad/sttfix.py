@@ -30,7 +30,7 @@ A queue save is a correction like any other (the same POST, with queue: true), m
 save from the dialog does to test pages (testnotice.py): the queue changes nothing on the radio log, alerts or calls.
 
 Split: split_of(clip id) puts half the clips in "test" and half in "train", by a stable hash (independent of the
-queue's halves). TEST CLIPS ARE NEVER USED FOR TRAINING (fine-tuning, prompts, vocabularies, repair rules).
+queue's halves) of the whole call: every turn of one P25 call is on the same side. TEST CLIPS ARE NEVER USED FOR TRAINING (fine-tuning, prompts, vocabularies, repair rules).
 
 In cad.sqlite, beside radio_traffic, created IF NOT EXISTS on open (no schema version: an older release leaves the
 table alone), keyed by the clip id: the transcripts it corrects live there, and so does everything that decides what
@@ -128,13 +128,17 @@ DISPATCH_TG = 307                      # the county's dispatch talkgroup
 QUEUE_ANALOG = ("South 2", "HPN Tower")
 
 
+TURN = re.compile(r"-t\d+$")
+
+
 def _hash(salt: str, tid: str) -> bytes:
     return hashlib.sha256(f"{salt}:{tid}".encode()).digest()
 
 
 def split_of(tid: str) -> str:
-    """"test" or "train", half and half, the same for a clip forever. Test clips are never for training."""
-    return "test" if _hash("split", tid)[0] & 1 else "train"
+    """"test" or "train", half and half, the same for a clip forever. Test clips are never for training. By the whole
+    P25 call (an id's "-t3" is its turn): the same voices and the same words are never on both sides."""
+    return "test" if _hash("split", TURN.sub("", tid))[0] & 1 else "train"
 
 
 def pick_of(tid: str) -> str:

@@ -195,3 +195,10 @@ def test_the_api_is_for_admins(cad):
     assert status == 403 and a.encode() not in body
     status, body, *_ = api.get("/api/cad/stt/queue", "skip=", Identity(email=CASEY))
     assert status == 200 and [c["traffic_id"] for c in json.loads(body)["clips"]] == [a]
+
+
+def test_every_turn_of_one_call_is_on_the_same_side_of_the_split():
+    from sizeup.cad.sttfix import split_of
+    calls = [f"307-17988276{n:02d}.886_476112500.1-call_{n}" for n in range(40)]
+    assert all(len({split_of(c), *(split_of(f"{c}-t{i}") for i in range(12))}) == 1 for c in calls)
+    assert {split_of(c) for c in calls} == {"test", "train"}
