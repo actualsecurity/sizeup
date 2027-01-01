@@ -202,7 +202,7 @@ from urllib.parse import quote
 
 from sizeup import tz
 from sizeup.channels import CHATTER_PER_MIN
-from sizeup.cloud.autoupdate import public, same_build, short
+from sizeup.cloud.autoupdate import public, same_build, short, waiting_text
 from sizeup.cloud.outbox import CRITICAL_KINDS
 
 TICK_S = 5.0
@@ -1230,6 +1230,7 @@ class StationHealth:
                         "update": dict({k: upd.get(k) for k in ("state", "phase", "since", "to", "from", "paused")
                                         if k in upd},
                                        **_hold_until(upd)),
+                        "waiting": waiting_text(upd),      # (Health only: status() leaves it out, its log is public)
                         "last": upd.get("last") if isinstance(upd.get("last"), dict) else None,
                         "failed": upd.get("failed") if isinstance(upd.get("failed"), dict) else {},
                         "behind_since": self._first.get("behind"), "adapter": station_adapter(v.get("adapter"))}

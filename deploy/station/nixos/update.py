@@ -451,7 +451,7 @@ class NixUpdater(base.Updater):
             for p in (self.p.opt / "adapter-for").glob("*"):
                 p.unlink(missing_ok=True)
         self.tidy_adapters()
-        self.result(f"{tag}: ok in {self.clock() - t0:.0f} s; went: {how['why']}")
+        self.result(f"{tag}: ok in {self.clock() - t0:.0f} s", detail=base.quiet_words(how))
         self.save(st, state="current", current=build, last=dict(last, result="ok", why=""), adapter_switch=None)
         return 0
 
@@ -509,6 +509,13 @@ class NixUpdater(base.Updater):
             return self.pointer(sha) if base.FULL_SHA.fullmatch(sha or "") else None
         except base.StepError:
             return None
+
+    def older(self, build: str, sha: str) -> bool:
+        """The hub went back: fewer commits on main than this build's. No note on either: a build this station ran."""
+        new, old = self._look(sha), self._look(build)
+        if new and old:
+            return new["n"] < old["n"]
+        return not base.same_build(build, sha) and self.ran_before(sha)
 
     def urgent(self, build: str, sha: str) -> str:
         new, old = self._look(sha), self._look(build)
@@ -820,9 +827,9 @@ class NixUpdater(base.Updater):
         if not why:
             radios = self.radios_back(before, t1)
             secs = self.clock() - t0
-            self.result(f"{tag}: ok in {secs:.0f} s (downloaded {staged:.0f} s, waited {base._mins(how['waited'])}; went: "
-                        f"{how['why']}; web back {up:.0f} s after the switch"
-                        + (f", radios {radios:.0f} s" if radios is not None else "") + ")")
+            self.result(f"{tag}: ok in {secs:.0f} s (downloaded {staged:.0f} s, waited {base._mins(how['waited'])} for a "
+                        f"quiet moment; web back {up:.0f} s after the switch"
+                        + (f", radios {radios:.0f} s" if radios is not None else "") + ")", detail=base.quiet_words(how))
             self.save(st, state="current", current=want, hub=want, pending=None, cuts=None,
                       last=dict(last, result="ok", why="", seconds=round(secs), staged_s=round(staged),
                                 waited_s=round(how["waited"]), went=how["why"][:200], up_s=round(up, 1),

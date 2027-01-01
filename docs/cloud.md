@@ -494,7 +494,7 @@ The Linux station (deploy/station/README.md "Updating") runs exactly the commit 
   (imports, the config, the databases in a scratch dir, the units, the programs); waits for the moment
   to switch (the hub's build held still 10 min, so a burst of deploys is one restart; no page, dispatch,
   carrier or talker; few transcriptions waiting; at most 45 min behind, or at once for an urgent build;
-  never into a page or an open call of ours (`open_calls` in the hub's answer), a forgotten call for 12 h:
+  not into a page or an open call of ours (`open_calls` in the hub's answer), a fix 10 min at most:
   deploy/station/README.md "Updating"); swaps
   `/opt/sizeup/current` by rename and restarts once; and swaps back if `/healthz` doesn't answer with
   the new build within 90 s. A failed build is not tried again until the hub moves on. 3 releases kept.

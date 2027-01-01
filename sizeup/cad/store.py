@@ -72,6 +72,11 @@ OPERATOR_MAX = 320
 SCHEMA_VERSION = 10        # 6-9 unused (other branches); v10: the department's own codes
 
 OPEN = ("queued", "pending", "active")
+CALL_LIVE_S = 12 * 3600.0     # open_calls(): an open call nobody touched this long holds no station update
+CARD_LIVE_S = 1800.0          # ... nor does a card nobody accepted, after this long
+CALL_CHANGES = ("created", "accepted", "reopened", "dispatch", "status", "note", "remarks", "edit", "tones", "attach",
+                "auto", "feed", "radio",
+                "alarm")      # the timeline lines that are a change to a call (not "system", not "prealert")
 # The queue's Closed section: closed or dismissed in the last CLOSED_HOURS, the newest CLOSED_MAX of them (a day
 # here is well under that; the cap also bounds the radio links the state fetches for them, comms.for_incidents).
 CLOSED_HOURS = 24
@@ -658,7 +663,7 @@ class Store:
         self.state_rev = 0
         self._guess_tables = False          # auto_talking, auto_onscene and auto_steps are all there (_guess_column)
         self._state_quiet = False
-        self._open_calls = (-1, 0)     # open_calls() at that rev
+        self._open_calls = (-1, 0.0, 0.0, 0)      # open_calls(): (rev, made at, good until, the count)
         self.rev = 0          # bumped on every committed change (a row written): the page refetches nothing, it's pushed
         # after a transaction is committed / rolled back (tx()); touch(id, system): a row of the radio log changed in
         # the open transaction (the Radio page's change notes: set by Comms, sizeup/cad/comms.py)
@@ -2447,13 +2452,23 @@ class Store:
         return bool(rows and rows[0]["notice"])
 
     def open_calls(self) -> int:
-        """Events of ours still open that are calls, not notices (the stations' updates wait for them)."""
-        with self.lock:                                   # (asked by every station post: counted once per change)
-            if self._open_calls[0] != self.rev:
-                rows = self.q("SELECT id, type, subtype, emergency FROM incidents WHERE status IN ('queued', 'pending', 'active')")
+        """Calls of ours open now, for the stations' updates (never notices): accepted and opened or changed (units,
+        status, comments) in the last CALL_LIVE_S, or a card nobody accepted yet in its first CARD_LIVE_S."""
+        with self.lock:                  # (asked by every station post: counted again on a change, or as one runs out)
+            now = self.clock()
+            rev, at, until, n = self._open_calls
+            if rev != self.rev or not at <= now < until:
+                kinds = ",".join("?" * len(CALL_CHANGES))
+                rows = self.q("SELECT id, type, subtype, emergency, status, created_at, (SELECT MAX(at) FROM events e "
+                              f"WHERE e.incident_id = i.id AND e.kind IN ({kinds})) AS changed_at FROM incidents i "
+                              "WHERE status IN ('queued', 'pending', 'active')", CALL_CHANGES)
                 self._mark_notices(rows)
-                self._open_calls = (self.rev, sum(not r["notice"] for r in rows))
-            return self._open_calls[1]
+                ends = [r["created_at"] + CARD_LIVE_S if r["status"] == "queued" else
+                        max(r["created_at"], r["changed_at"] or 0) + CALL_LIVE_S for r in rows if not r["notice"]]
+                live = [t for t in ends if t > now]
+                n = len(live)
+                self._open_calls = (self.rev, now, min([*live, now + 60.0]), n)     # (60 s: the notice types may change)
+            return n
 
     def _mark_notices(self, events: list[dict]) -> None:
         """`notice` on each event (#1349): a type marked so, and no emergency by the event or by a page on it."""

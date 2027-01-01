@@ -79,28 +79,12 @@ def test_moment_has_a_ceiling_and_an_urgent_path():
         "", "45 min behind the hub (the most it waits: 45 min), 400 transcription(s) waiting")
     assert moment(2700, 2690, 0, busy) == ("busy", "carrier open on FG1")
     assert moment(2999, 2690, 0, busy)[0] == "busy"
-    ph, why = moment(3000, 2690, 0, busy)
+    ph, why = moment(3000, 2690, 0, busy, traffic_at=2700)
     assert ph == "" and why == "still carrier open on FG1 after 5 min, only radio traffic: switching anyway"
     # urgent: no settling, no queue; on the air 5 min at most from when it became urgent
     assert moment(10, 5, 0, {"hard": [], "stt": 400}, urgent_at=5) == ("", "urgent, 400 transcription(s) waiting")
     assert moment(200, 5, 0, busy, urgent_at=5)[0] == "busy"
-    assert moment(305, 5, 0, busy, urgent_at=5)[0] == ""
-
-
-def test_moment_never_cuts_into_a_page_or_an_open_call_by_itself():
-    call, page = {"hard": [], "calls": 1}, {"hard": ["page on South 2"]}
-    for kw in ({}, {"urgent_at": 0}):                              # the ceiling, and an urgent build: neither overrules
-        assert moment(90000, 0, 0, call, call_since=90000 - 60, **kw) == ("call", "an open call of ours")
-        assert moment(90000, 0, 0, page, **kw) == ("busy", "page on South 2")
-    # a forgotten call: no longer holds after CALL_MAX_S, but then only a quiet radio will do
-    old = {"call_since": 90000 - au.CALL_MAX_S}
-    assert moment(90000, 0, 0, call, **old) == (
-        "", "a call has been open 12 h: taken as forgotten, switching while the radio is quiet")
-    assert moment(90000, 0, 0, {"hard": ["carrier open on FG1"], "calls": 1}, **old) == ("busy", "carrier open on FG1")
-    # a person's "now": no call holds it; a page 5 min at most
-    assert moment(10, 5, 0, call, 5, asked_at=5) == ("", "urgent")
-    assert moment(200, 5, 0, page, 5, asked_at=5)[0] == "busy"
-    assert moment(305, 5, 0, page, 5, asked_at=5) == ("", "still page on South 2 after 5 min, asked for now: switching anyway")
+    assert moment(305, 5, 0, busy, urgent_at=5, traffic_at=5)[0] == ""
 
 
 def test_hold_of_reads_the_station_and_an_older_one():
@@ -856,7 +840,8 @@ def test_a_burst_of_hub_deploys_is_one_switch_to_the_newest(station):
     assert st["state"] == "current" and "pending" not in st and "hold" not in st
     assert st["last"]["skipped"] == [b1[:7], b2[:7]] and st["last"]["went"] == "a quiet moment"
     line = st["last"]["line"]
-    assert f"-> {b3[:7]}: ok in " in line and "2 hub build(s) in between skipped" in line and "settle " in line
+    assert f"-> {b3[:7]}: ok in " in line and "2 hub build(s) in between skipped" in line
+    assert "settle " in u.p.log.read_text()
     said = "\n".join(u.lines)
     assert f"the hub moved on to {b2[:7]} while this waited: {b1[:7]} skipped" in said
     assert "waiting (settle): the hub's build is 0 s old: switching once it has held still 10 min" in said
@@ -885,7 +870,7 @@ def test_it_waits_out_a_page_and_a_long_queue_and_says_why(station):
     said = "\n".join(u.lines)
     assert "waiting (busy): carrier open on FG1" in said
     assert "waiting (stt): 80 transcription(s) waiting: switching at 5 or fewer" in said
-    assert "at the switch: 12 transcription(s) in flight" in said and "at the switch: 12" in st["last"]["line"]
+    assert "at the switch: 12 transcription(s) in flight" in said and "at the switch: 12" in u.p.log.read_text()
     # never a hold() poll while settling: the station isn't asked until the build has held still
     assert len(u.holds) < 400
 
@@ -899,46 +884,10 @@ def test_the_ceiling_switches_anyway_and_says_so(station):
     u.busy_for = 10 ** 6                                     # someone on the air for ever
     u.want(new)
     assert u.run() == 0 and u.current()[1] == new
-    assert t0 + au.CEILING_S + au.QUIET_MAX_S <= u.t[0] < t0 + au.CEILING_S + au.QUIET_MAX_S + 10
+    assert t0 + au.CEILING_S <= u.t[0] < t0 + au.CEILING_S + 10        # (on since long before: no more grace)
     st = u.load()
-    assert st["last"]["went"] == "still carrier open on FG1 after 5 min, only radio traffic: switching anyway"
+    assert st["last"]["went"] == "still carrier open on FG1 after 35 min, only radio traffic: switching anyway"
     assert st["last"]["stt_at_switch"] == 500
-
-
-def test_an_open_call_holds_the_update_past_the_ceiling_and_across_runs(station):
-    repo, u = station
-    u.settle_s = au.SETTLE_S
-    new = repo.commit("two")
-    t0, closed = u.t[0], []
-    u.hold = lambda: {"hard": [], "stt": 0, "text": "", "calls": 0 if closed else 1}
-    u.want(new)
-    assert u.run() == 0 and u.calls == [("stage", new)]          # an hour in, the run ends (its unit has 3 h)
-    st = u.load()
-    assert st["state"] == "deferred" and st["hold"]["phase"] == "call" and st["call_wait"]["since"] < t0 + 700
-    assert "waiting for an open call of ours" in describe(st["current"] if "current" in st else A, new, st, u.t[0])["text"]
-    u.turn_waited = 0.0
-    closed.append(True)
-    t1 = u.t[0]
-    u.want(new)
-    assert u.run() == 0 and u.current()[1] == new and u.t[0] - t1 < 5 and "call_wait" not in u.load()
-
-
-def test_a_forgotten_call_and_a_silent_station(station, monkeypatch):
-    repo, u = station
-    monkeypatch.setattr(au, "CALL_MAX_S", 1800.0)
-    new = repo.commit("two")
-    t0 = u.t[0]
-    first = {"hard": [], "stt": 0, "text": "", "calls": 1}
-    said = [first]
-    u.hold = lambda: said.pop() if said else {"hard": [], "stt": 0, "text": "", "silent": True}
-    u.want(new)                                                  # one word, then the station is silent
-    assert u.run() == 0 and au.NO_WORD_S <= u.t[0] - t0 < au.NO_WORD_S + 10
-    newer = repo.commit("three")
-    u.hold = lambda: {"hard": [], "stt": 0, "text": "", "calls": 1}   # and one nobody ever closes
-    t1 = u.t[0]
-    u.want(newer)
-    assert u.run() == 0 and u.current()[1] == newer and 1800 <= u.t[0] - t1 < 1900
-    assert "taken as forgotten" in u.load()["last"]["went"]
 
 
 def test_the_ceiling_counts_from_when_it_first_fell_behind(station):
@@ -1016,7 +965,7 @@ def test_a_deferred_switch_is_shown_and_counts_for_the_deploy_check(station):
     assert v["hold"]["phase"] == "settle"
     d = describe(old, new, v, now=st["since"] + 10)
     assert d["state"] == "deferred" and d["text"].startswith(f"updating {old[:7]} -> {new[:7]}: staged, switching by ")
-    assert "held still 10 min" in d["text"]
+    assert "(waiting for a quiet moment)" in d["text"] and "held still 10 min" in au.waiting_text(v)
     assert describe(old, new, v, now=st["hold"]["until"] + 600)["state"] == "behind"     # past it: something's wrong
     spec = importlib.util.spec_from_file_location("deploy_check", Path(__file__).parent.parent / "tools" / "deploy_check.py")
     dc = importlib.util.module_from_spec(spec)
@@ -1252,17 +1201,141 @@ def test_settle_and_ceiling_can_come_from_the_updaters_environment(monkeypatch):
     assert "Environment=SIZEUP_UPDATE_SETTLE_S=0" in text                  # CI's real station: no 10 min per step
 
 
-def test_the_station_passes_on_the_hubs_open_calls(tmp_path):
-    from sizeup.cloud.station import StationLink
+# -- an open call and a page (#1574) ------------------------------------------------------------------------
+
+def quiet(**kw):
+    return dict({"hard": [], "stt": 0, "text": ""}, **kw)
+
+
+def test_a_fix_waits_ten_minutes_for_a_page_or_a_call_then_goes_between_pages(station):
+    call, page = quiet(calls=1), quiet(hard=["page on South 2"], calls=1)
+    assert moment(90000, 0, 0, call) == ("call", "an open call of ours")          # the ceiling doesn't overrule
+    assert moment(90000, 0, 0, quiet(hard=["page on South 2"])) == ("busy", "page on South 2")
+    fix = {"urgent_at": 0, "fix_at": 0}
+    assert moment(599, 0, 0, call, **fix)[0] == "call"
+    assert moment(600, 0, 0, call, **fix) == ("", "a fix has waited 10 min: switching")
+    assert moment(899, 0, 0, page, **fix)[0] == "busy" and moment(900, 0, 0, page, **fix)[0] == ""
+    assert moment(10, 5, 0, call, 5, asked_at=5) == ("", "urgent")                # a person's "now"
+    # the hub gone back to an older build: a fix, with no word of it in any commit
+    repo, u = station
+    old, new = repo.shas[0], repo.commit("two")
+    u.make_release(new, new)
+    u.switch(new)
+    u.settle_s = au.SETTLE_S
+    u.hold = lambda: quiet(calls=1)
+    t0 = u.t[0]
+    u.want(old)
+    assert u.run() == 0 and u.current()[1] == old and au.FIX_MAX_S <= u.t[0] - t0 < au.FIX_MAX_S + 10
+    assert u.older(new, old) and not u.older(old, new)
+
+
+def test_only_a_recently_touched_call_or_a_fresh_card_counts_and_notices_never():
+    from tests.test_cad import make_cad
+    t = [1_800_000_000.0]
+    store = make_cad(clock=lambda: t[0]).store
+    store.create_incident(type="NOTIF", address="2 Example Rd", operator="test")          # a notice
+    call = store.create_incident(type="RESCUE", subtype="WATER", address="1 Example Rd", operator="test")
+    store.create_incident(status="queued", source="60 Control page", address="3 Example Rd")
+    assert store.open_calls() == 2
+    t[0] += 1800                                              # the card nobody took: 30 min
+    assert store.open_calls() == 1                            # (time alone: nothing was written)
+    t[0] += 10 * 3600
+    with store.tx() as db:
+        store._event(db, call, "note", "still here", "test")
+    t[0] += 11 * 3600
+    assert store.open_calls() == 1
+    t[0] += 3600
+    assert store.open_calls() == 0
+
+
+def test_a_page_stuck_on_the_air_holds_nothing_and_the_status_says_so(station):
+    from sizeup.cloud.stationmode import station_hold
+    app = SimpleNamespace(radio_status=lambda: [], live=None, stt=None, _rerun_ids=set(), pagehold=None,
+                          paging_state=lambda: [{"channel": "South 2", "started": time.time() - 700, "ended": False}])
+    stuck = station_hold(app)
+    assert stuck["hard"] == [] and stuck["stuck"] == ["a page on South 2 (on the air over 10 min)"]
+    app.paging_state = lambda: [{"channel": "South 2", "started": time.time() - 30, "ended": False}]
+    assert station_hold(app)["hard"] == ["page on South 2"]
+    repo, u = station
+    new = repo.commit("two")
+    u.hold = lambda: quiet(stuck=stuck["stuck"])
+    u.want(new)
+    assert u.run() == 0 and u.current()[1] == new
+    said = au.status_lines(dict(u.report(), releases=[], previous=""))
+    assert any("stuck, not waited for: a page on South 2" in line for line in said)
+
+
+def test_radio_traffic_gets_its_full_grace_from_when_it_began(station):
+    repo, u = station
+    new = repo.commit("two")
+    t0 = u.t[0]
+    u.settle_s = au.SETTLE_S
+    u.save({}, pending={"sha": new, "seen": t0 - 7200, "behind": t0 - 7200, "skipped": []})       # hours behind
+    u.hold = lambda: quiet(calls=1) if u.t[0] - t0 < 900 else quiet(hard=["carrier open on FG1"], calls=0)
+    u.want(new)
+    assert u.run() == 0 and u.current()[1] == new
+    assert 900 + au.QUIET_MAX_S <= u.t[0] - t0 < 900 + au.QUIET_MAX_S + 10
+
+
+def test_the_hubs_count_is_good_for_five_minutes_then_waited_for_an_hour(station, monkeypatch):
+    from sizeup.cloud import station as stn
     from sizeup.cloud.stationmode import StationMode
-    link = SimpleNamespace(open_calls=None, updates=SimpleNamespace(turn=lambda w: None, hub=lambda b: None),
-                           _good=lambda f: None, _wrong=lambda f: None, adopt=lambda v: None, _set_caps=lambda v: None,
-                           _set_services=lambda v: None, _set_pool=lambda v: None, _take_want_doc=lambda v: None, log=print)
-    StationLink.apply_answer(link, {"open_calls": 2})
-    assert link.open_calls == 2
-    StationLink.apply_answer(link, {"open_calls": "2"})          # (nonsense: the last good one stays)
-    assert link.open_calls == 2
+    t = [100.0]
+    monkeypatch.setattr(stn.time, "monotonic", lambda: t[0])
+    link = stn.StationLink.__new__(stn.StationLink)
+    link.open_calls, link.calls_at, link.answered, link.calls_since, link.not_taken = 0, None, False, t[0], False
+    link.log = print
+    assert link.calls_word() == {"calls_unknown_s": 0}              # just started: no word yet
+    link.answered = True
+    assert link.calls_word() == {}                                  # a hub that counts none: not waited for
+    link._set_open_calls(2)
+    t[0] += stn.CALLS_GOOD_S
+    assert link.calls_word() == {"calls": 2}
+    t[0] += 10
+    assert link.calls_word() == {"calls_unknown_s": 10}
     app = SimpleNamespace(radio_status=lambda: [], live=None, stt=None, _rerun_ids=set())
-    assert StationMode.update_hold(SimpleNamespace(app=app, link=link))["hold"] == {"hard": [], "stt": 0, "calls": 2}
-    StationLink.apply_answer(link, {})                           # an older hub: not known
-    assert "calls" not in StationMode.update_hold(SimpleNamespace(app=app, link=link))["hold"]
+    assert StationMode.update_hold(SimpleNamespace(app=app, link=link))["hold"]["calls_unknown_s"] == 10
+    unknown = lambda s: moment(90000, 0, 0, quiet(calls_unknown_s=s))          # noqa: E731
+    assert unknown(3599) == ("call", "no word from the hub on open calls") and unknown(3600)[0] == ""
+    repo, u = station
+    new = repo.commit("two")
+    t0 = u.t[0]
+    u.hold = lambda: quiet(calls_unknown_s=u.t[0] - t0)
+    u.want(new)
+    assert u.run() == 0 and u.current()[1] == new and 3600 <= u.t[0] - t0 < 3700
+
+
+def test_an_adapter_change_never_holds_the_lock_while_a_call_is_open(station):
+    repo, u = station
+    old = repo.shas[0]
+    u.hold = lambda: quiet(calls=1)
+    t0 = u.t[0]
+    u.p.work.mkdir(parents=True, exist_ok=True)
+    go, _ = u.pick_moment(u.load(), "adapter rebuild", old, old, old, True)
+    assert not go and u.t[0] == t0                                  # at once: the timer tries again
+    u.p.now_mark.touch()                                            # a "now" between the runs is still for it
+    u.want(old)
+    st = u.load()
+    assert st["adapter_waiting"]
+    u.adapter_check = lambda *a: 0
+    assert u.run() == 0 and u.p.now_mark.exists()
+
+
+def test_public_texts_say_a_quiet_moment_and_only_health_and_status_say_a_call(station):
+    repo, u = station
+    new = repo.commit("two")
+    t0, seen = u.t[0], []
+    u.hold = lambda: quiet(calls=1 if u.t[0] - t0 < 7200 else 0)
+    u.on_sleep = lambda now: seen or now - t0 < 120 or seen.append(u.load())
+    u.want(new)
+    assert u.run() == 0 and u.calls == [("stage", new)]             # an hour on a call ends the run (3 h unit)
+    st = u.load()
+    assert st["state"] == "deferred"
+    d = describe(repo.shas[0], new, seen[0], u.t[0] - 3000)
+    assert d["state"] == "deferred" and "waiting for a quiet moment" in d["text"] and "call" not in d["text"]
+    assert au.waiting_text(st).startswith("waiting since ") and au.waiting_text(st).endswith("an open call of ours")
+    assert any("an open call of ours" in x for x in au.status_lines(dict(u.report(), releases=[], previous="")))
+    u.turn_waited = 0.0
+    u.want(new)
+    assert u.run() == 0 and u.current()[1] == new                   # the next runs wait on, then switch
+    assert "call" not in u.load()["last"]["line"]
