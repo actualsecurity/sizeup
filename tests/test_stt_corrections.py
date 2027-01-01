@@ -18,7 +18,7 @@ from tests.test_roles import CASEY, JORDAN, people
 CONTRACT = {"clip_id", "channel", "talkgroup", "talker", "start", "end", "asr", "fixed_text", "correction"}
 # ours, beside #428's fields (and correction.based_on); radio_id and talker_recorded (#977): "talker" is the label the
 # Radio IDs table gives at the export, so a snapshot keeps the ID and the label the row was recorded with
-EXTENSIONS = {"system", "service", "radio_id", "talker_recorded"}
+EXTENSIONS = {"system", "service", "radio_id", "talker_recorded", "split", "pick"}
 
 
 def tx(cad, tid, text, *, start=1_800_000_000.0, channel="Fire/EMS 15", talkgroup=307, system="westchester",

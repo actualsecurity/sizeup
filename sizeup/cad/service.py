@@ -549,6 +549,7 @@ class Cad:
         self.preplan = Preplan(self)
         # Hand-corrected transcripts (sizeup/cad/sttfix.py): the private reference set for speech-to-text evaluation (#428)
         self.stt_fix = SttCorrections(self)
+        self.stt_runs = None                            # the hub's (sizeup/sttruns.py): the correction queue reads it
         # The department's own buildings (#1181, sizeup/cad/ownbuildings.py): the layer over the county's footprints
         self.own_buildings = OwnBuildings(self)
         self.gis = None

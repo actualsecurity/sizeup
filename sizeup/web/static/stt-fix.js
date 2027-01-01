@@ -6,6 +6,9 @@
 //                    GET /api/cad/stt/correction/<id>; POST the same {corrected, domain, tags, reference, based_on} |
 //                    {delete}. The box starts from the text of the engine that produced the row (prefill), and the
 //                    correction records which engine that was (based_on).
+//   SttFix.queue()   the correction queue (#1735), from the card's "Work through": one clip at a time, played, its text
+//                    to fix; Save (Enter), Right as is (Alt+A), Can't tell (Alt+C), Skip; Alt+P plays again.
+//                    GET /api/cad/stt/queue?skip=; the saves are the same POST, with queue: true | {cant: true}.
 //   SttFix.card()    Settings > App > Console > Records: the counts, "Keep corrected clips" (POST /api/cad/settings/stt_corrections) and
 //                    the JSONL export (GET /api/cad/stt/corrections, .jsonl)
 //
@@ -184,6 +187,132 @@ window.SttFix = (() => {
     UI.dialog.open(ov, { focus: area, onClose: () => ov.remove() });
   }
 
+  // The queue. Skipped clips are left out until nothing else is left (this page's memory only).
+  const skipped = [];
+  async function queue(done) {
+    const ov = el("div", "overlay");
+    const panel = el("div", "dialog narrow");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-labelledby", "sttq-title");
+    const head = el("div", "dialog-head");
+    const h = el("h2", "dialog-title", "Correction queue");
+    h.id = "sttq-title";
+    head.append(h);
+    const body = el("form", "dialog-body");
+    const tally = el("p", "dim small");
+    const meta = el("div", "row");
+    const about = el("span", "dim small");
+    const playB = el("button", "mini", "Play");
+    playB.type = "button";
+    playB.title = "Play again (Alt+P)";
+    meta.append(playB, about);
+    const area = el("textarea");
+    Object.assign(area, { rows: 3, maxLength: 2000, spellcheck: true });
+    area.setAttribute("aria-label", "As said");
+    const err = el("p", "error small");
+    err.hidden = true;
+    const foot = el("div", "dialog-foot");
+    const button = (label, title, cls = "") => {
+      const b = el("button", cls, label);
+      b.type = "button";
+      b.title = title;
+      foot.append(b);
+      return b;
+    };
+    const close = button("Close", "Esc");
+    foot.append(el("span", "spacer"));
+    const skip = button("Skip", "Offered again later");
+    const cant = button("Can't tell", "Alt+C");
+    const asis = button("Right as is", "Alt+A");
+    const save = button("Save", "Enter", "primary");
+    body.append(tally, meta, area, err, foot);
+    panel.append(head, body);
+    ov.append(panel);
+    document.body.append(ov);
+
+    let clips = [], cur = null, channels = [], busy = true, shut = false;
+    const url = () => `/api/audio/${enc(cur.traffic_id)}.wav`;
+    const quiet = () => { player.pause(); stopPlay(); };
+    const replay = () => { if (cur) { quiet(); play(url()); } };
+    const lock = (on) => {
+      busy = on;
+      for (const b of [playB, skip, cant, asis, save]) b.disabled = on || !cur;
+      if (!on && cur) asis.disabled = !cur.prefill.text;
+    };
+    const drawTally = () => {
+      tally.textContent = channels.map((c) => `${c.label} ${c.done}/${c.target}`).join(" · ");
+    };
+    async function next() {
+      lock(true);
+      quiet();
+      err.hidden = true;
+      try {
+        if (!clips.length) {
+          let d = await api("GET", `/api/cad/stt/queue?skip=${skipped.slice(-100).map(enc).join(",")}`);
+          if (!d.clips.length && skipped.length) {          // only the skipped ones are left: offered again
+            skipped.length = 0;
+            d = await api("GET", `/api/cad/stt/queue?skip=`);
+          }
+          clips = d.clips;
+          channels = d.channels;
+        }
+      } catch (ex) {
+        cur = null;
+        err.textContent = ex.message;
+        err.hidden = false;
+      }
+      if (shut) return;
+      cur = clips.shift() || null;
+      drawTally();
+      area.value = cur ? cur.prefill.text : "";
+      area.disabled = !cur;
+      about.textContent = cur ? [fmtTime(cur.start, true), typeof chName === "function" ? chName(cur) : cur.channel,
+                                 cur.talker, `${Math.round(cur.end - cur.start)} s`].filter(Boolean).join(" · ")
+        : err.hidden ? "Nothing left" : "";
+      lock(false);
+      if (cur) { area.focus(); play(url()); }
+    }
+    async function send(what, b) {
+      if (busy || !cur) return;
+      lock(true);
+      err.hidden = true;
+      const clip = cur;
+      try {
+        await UI.busy(api("POST", `/api/cad/stt/correction/${enc(clip.traffic_id)}`, { ...what, operator: operator() }), b);
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.hidden = false;
+        lock(false);
+        return;
+      }
+      if (!what.cant) { const c = channels.find((x) => x.key === clip.key); if (c) c.done++; }
+      await next();
+    }
+    const words = (text) => ({ corrected: text, reference: true, based_on: cur.prefill.engine || "", queue: true });
+    const doSave = () => {
+      if (!area.value.trim()) { err.textContent = "Type the words as said"; err.hidden = false; return; }
+      if (cur) send(words(area.value.trim()), save);
+    };
+    playB.addEventListener("click", replay);
+    save.addEventListener("click", doSave);
+    asis.addEventListener("click", () => { if (cur && cur.prefill.text) send(words(cur.prefill.text), asis); });
+    cant.addEventListener("click", () => send({ cant: true }, cant));
+    skip.addEventListener("click", () => { if (!busy && cur) { skipped.push(cur.traffic_id); next(); } });
+    close.addEventListener("click", () => UI.dialog.close(ov));
+    body.addEventListener("submit", (e) => e.preventDefault());
+    panel.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter" && e.target === area && !e.shiftKey) { e.preventDefault(); if (!e.repeat) doSave(); return; }
+      if (e.repeat) return;
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const act = { KeyP: () => replay(), KeyA: () => asis.click(), KeyC: () => cant.click() }[e.code];
+      if (act) { e.preventDefault(); act(); }
+    });
+    UI.dialog.open(ov, { focus: area, onClose: () => { shut = true; quiet(); ov.remove(); if (done) done(); } });
+    await next();
+  }
+
   // Settings > App > Console > Records (admins): counts and the export; the corrections themselves open from a transmission's menu
   function card() {
     const info = el("span", "dim small", "…");
@@ -224,12 +353,15 @@ window.SttFix = (() => {
       }
     });
     const row = el("div", "row");
-    row.append(info, el("span", "spacer"), keepL, a, refOnly);
+    const work = el("button", "mini", "Work through");
+    work.type = "button";
+    work.addEventListener("click", () => queue(() => api("GET", "/api/cad/stt/corrections").then(show).catch(() => {})));
+    row.append(info, el("span", "spacer"), keepL, work, a, refOnly);
     const box = sCard(sCardHead("Transcript corrections"), row);
     box.id = "s-stt-fix";
     api("GET", "/api/cad/stt/corrections").then(show).catch(() => { info.textContent = "—"; });
     return box;
   }
 
-  return { open, card, refit };
+  return { open, queue, card, refit };
 })();

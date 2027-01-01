@@ -1701,6 +1701,7 @@ class HubApp(SecondReading, App):
                                      backup=S3Copies.from_env("stt") if state else None, exists=self._clips_logged,
                                      log=log)
         self.stt_latency = sttruns.LatencyBook()
+        self.cad.stt_runs = self.stt_runs              # the correction queue's picks (sizeup/cad/sttfix.py)
         # the LLM lane (sizeup/cloud/infer.py): a worker's local model for the intel engine's JSON classifications; its own
         # queue, after the pre-alert clips, off unless a worker advertises an LLM. Prompts and answers never kept
         self.infer_lane = infer_mod.Lane(stt_busy=self.sttpool.holds_prealert, may_write=self._may_write_audio, log=log,

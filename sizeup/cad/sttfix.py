@@ -14,6 +14,24 @@ admin-only JSONL export below.
                       reference      1: checked, a reference for the evaluation (#428's correction.checked)
                       based_on       the engine (radio_traffic.model / alt_model) whose text the editor started from
 
+    stt_queue         what the correction queue did with a clip: pick (random | checked, below), verdict (saved: the
+                      words fixed | asis: the text was right | cant: can't tell), by, at. No words. Goes with its
+                      transmission (ON DELETE CASCADE) and keeps nothing; deleting the correction removes it.
+
+The queue (GET /api/cad/stt/queue, #1735): clips to correct one after another, QUEUE_TARGET per channel: the county's
+dispatch talkgroup, South 2, HPN Tower and each police talkgroup on the alert tier (a reader who may see police). A
+clip of the last QUEUE_DAYS, transcribed (done | unclear), QUEUE_MIN_S to QUEUE_MAX_S long, its audio still there, not
+corrected and not marked "can't tell". Every clip id falls by its hash into one of two halves, whatever it says:
+    random    any clip of that half, in hash order (no reshuffling): a uniform sample. ONLY these (pick "random") may
+              be used to state an error rate.
+    checked   of the other half, only a clip whose trailing-time check says mismatch or whose engines' texts differ
+              (chosen for being likely wrong: good to train on, never a measure).
+A queue save is a correction like any other (the same POST, with queue: true), marked a reference; it skips what a
+save from the dialog does to test pages (testnotice.py): the queue changes nothing on the radio log, alerts or calls.
+
+Split: split_of(clip id) puts half the clips in "test" and half in "train", by a stable hash (independent of the
+queue's halves) of the whole call: every turn of one P25 call is on the same side. TEST CLIPS ARE NEVER USED FOR TRAINING (fine-tuning, prompts, vocabularies, repair rules).
+
 In cad.sqlite, beside radio_traffic, created IF NOT EXISTS on open (no schema version: an older release leaves the
 table alone), keyed by the clip id: the transcripts it corrects live there, and so does everything that decides what
 is kept (below). Written only through the CAD API's POSTs (admins), which the web server refuses while the hub's
@@ -42,6 +60,8 @@ JSONL export (#428's agreed contract, one line per corrected clip):
     {clip_id, channel, talkgroup, talker, start, end, asr: {engine: text}, fixed_text,
      correction: {text, checked, by, at} | null}
 
+    `split` (test | train: above) and `pick` (random | checked | "": not corrected through the queue) on each line.
+
     Extensions of that contract (a reader of #428's shape ignores them): `system` and `service` on each line (which
     radio system and service the clip is from: westchester / fire, another system / police ...), and
     `correction.based_on` (the engine whose text the editor started from). At most EXPORT_MAX lines: when there are
@@ -58,8 +78,9 @@ import hashlib
 import json
 import re
 from datetime import datetime
+from itertools import zip_longest
 
-from sizeup import sourcekeys
+from sizeup import sourcekeys, tiers
 from sizeup.cad.comms import CORRECTIONS_KEEP, CORRECTIONS_SECTION
 from sizeup.cad.premise import who
 from sizeup.cad.settings import REMOVE, Editor
@@ -89,7 +110,51 @@ CREATE TABLE IF NOT EXISTS stt_corrections (
   based_on TEXT NOT NULL DEFAULT ''        -- the engine whose text the editor started from (a model name), '' unknown
 );
 CREATE INDEX IF NOT EXISTS stt_corrections_at ON stt_corrections(at);
+CREATE TABLE IF NOT EXISTS stt_queue (
+  traffic_id TEXT PRIMARY KEY REFERENCES radio_traffic(id) ON DELETE CASCADE,
+  pick TEXT NOT NULL,                      -- random | checked: the clip's half (pick_of)
+  verdict TEXT NOT NULL,                   -- saved | asis | cant
+  "by" TEXT NOT NULL DEFAULT '',
+  at REAL NOT NULL
+);
 """
+
+QUEUE_TARGET = 75                      # corrections wanted per channel
+QUEUE_DAYS = 14
+QUEUE_MIN_S, QUEUE_MAX_S = 1.5, 20.0
+QUEUE_BATCH = 10
+QUEUE_SKIP_MAX = 200
+DISPATCH_TG = 307                      # the county's dispatch talkgroup
+QUEUE_ANALOG = ("South 2", "HPN Tower")
+
+
+TURN = re.compile(r"-t\d+$")
+
+
+def _hash(salt: str, tid: str) -> bytes:
+    return hashlib.sha256(f"{salt}:{tid}".encode()).digest()
+
+
+def split_of(tid: str) -> str:
+    """"test" or "train", half and half, the same for a clip forever. Test clips are never for training. By the whole
+    P25 call (an id's "-t3" is its turn): the same voices and the same words are never on both sides."""
+    return "test" if _hash("split", TURN.sub("", tid))[0] & 1 else "train"
+
+
+def pick_of(tid: str) -> str:
+    """The clip's half in the queue: "random" (a uniform sample) or "checked" (offered only when likely wrong)."""
+    return "random" if _hash("pick", tid)[0] & 1 else "checked"
+
+
+def _plain(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def _shown(r: dict) -> dict:
+    """The text a queue clip's field starts with, and its engine: as the dialog's, else an unclear one's words."""
+    if r["text"] or r["alt_text"]:
+        return ({"text": r["text"], "engine": r["model"]} if r["text"] else {"text": r["alt_text"], "engine": r["alt_model"]})
+    return {"text": r.get("unclear_text") or "", "engine": r["model"]}
 
 
 def text_hash(text: str) -> str:
@@ -234,6 +299,104 @@ class SttCorrections:
                 "prefill": first,
                 "domain": domain_of(r), "correction": out, "domains": list(DOMAINS), "tag_kinds": list(TAG_KINDS)}
 
+    # -- the queue (#1735) ---------------------------------------------------------------------------------------------
+
+    def _queue_channels(self) -> list[dict]:
+        """[{key, label, where, args}] of the queue's channels, each condition on one index of radio_traffic."""
+        rows = self.cad.source_rows() or []
+        name = next((r.get("name") for r in rows if r.get("key") == f"tg:{DISPATCH_TG}"), "")
+        out = [{"key": f"tg:{DISPATCH_TG}", "label": name or "Fire/EMS 15",
+                "where": "t INDEXED BY radio_traffic_tg_start WHERE t.talkgroup = ? AND +t.system IN ('', "
+                         f"{sourcekeys.OURS_SQL[1:-1]})", "args": (DISPATCH_TG,)}]
+        out += [{"key": c, "label": c, "where": "t INDEXED BY radio_traffic_channel_start WHERE t.channel = ? AND "
+                 "t.talkgroup IS NULL", "args": (c,)} for c in QUEUE_ANALOG]
+        if sourcekeys.may_see_context():
+            police = [r for r in rows if r.get("tier") == tiers.ALERT and r.get("service") == "police"
+                      and sourcekeys.is_context(r) and r.get("source")]
+            out += [{"key": r["source"], "label": r.get("name") or r["source"],
+                     "where": "t INDEXED BY radio_traffic_source_start WHERE t.source = ?", "args": (r["source"],)}
+                    for r in sorted(police, key=lambda r: str(r["source"]))]
+        return out
+
+    @staticmethod
+    def _queue_sql(ch: dict) -> str:
+        return ("SELECT t.id, t.start, t.end, t.channel, t.talkgroup, t.talker, t.radio_id, t.system, t.source, t.text, "
+                f"t.model, t.alt_text, t.alt_model, t.unclear_text FROM radio_traffic {ch['where']} AND t.start >= ? "
+                f"AND t.status IN ('done', 'unclear') AND t.end - t.start BETWEEN {QUEUE_MIN_S} AND {QUEUE_MAX_S} "
+                "AND NOT EXISTS (SELECT 1 FROM stt_corrections c WHERE c.traffic_id = t.id) "
+                "AND NOT EXISTS (SELECT 1 FROM stt_queue q WHERE q.traffic_id = t.id AND q.verdict = 'cant')")
+
+    def _done(self, channels: list[dict]) -> tuple[dict, dict]:
+        """(corrections per queue channel, {(channel, pick): clips the queue has been through}). Walks the
+        corrections and the queue's marks (both small), each clip by its primary key."""
+        keys = {c["key"] for c in channels}
+
+        def key(r: dict) -> str:
+            if r["talkgroup"] == DISPATCH_TG and not sourcekeys.is_context(r):
+                return f"tg:{DISPATCH_TG}"
+            if r["talkgroup"] is None and r["channel"] in QUEUE_ANALOG:
+                return r["channel"]
+            return r["source"]
+        done, picked = {k: 0 for k in keys}, {}
+        for r in self.store.look("SELECT t.talkgroup, t.channel, t.system, t.source FROM stt_corrections c "
+                                 "CROSS JOIN radio_traffic t ON t.id = c.traffic_id"):
+            if (k := key(r)) in keys:
+                done[k] += 1
+        for r in self.store.look("SELECT t.talkgroup, t.channel, t.system, t.source, q.pick FROM stt_queue q "
+                                 "CROSS JOIN radio_traffic t ON t.id = q.traffic_id"):
+            k = (key(r), r["pick"])
+            picked[k] = picked.get(k, 0) + 1
+        return done, picked
+
+    def _likely_wrong(self, rows: list[dict], mismatched: set) -> list[dict]:
+        """Of these clips, the ones whose time check says mismatch or whose engines' texts differ."""
+        runs = self.cad.stt_runs
+        differ = {r["id"] for r in rows if r["text"] and r["alt_text"] and _plain(r["text"]) != _plain(r["alt_text"])}
+        if runs is not None:
+            differ |= runs.disagreeing([r["id"] for r in rows if r["id"] not in differ], _plain)
+        return [r for r in rows if r["id"] in differ or r["id"] in mismatched]
+
+    def queue(self, q: dict) -> dict:
+        """GET /api/cad/stt/queue?skip=<id,id>: {channels: [{key, label, done, target}], clips: the next QUEUE_BATCH
+        to correct (the channels in turn, the fewest done first; in each, its random and checked halves in turn)}.
+        Reads on the store's read-only connection, each channel by its own index over QUEUE_DAYS."""
+        skip = set(",".join(q.get("skip") or []).split(",")[:QUEUE_SKIP_MAX])
+        channels = self._queue_channels()
+        done, picked = self._done(channels)
+        since = self.store.clock() - QUEUE_DAYS * 86400.0
+        mismatched = self.cad.stt_runs.mismatched(since) if self.cad.stt_runs is not None else set()
+        lanes = []                                              # (done, channel, its clips in order)
+        for ch in channels:
+            want = QUEUE_TARGET - done[ch["key"]]
+            if want <= 0:
+                continue
+            rows = [r for r in self.store.look(self._queue_sql(ch), (*ch["args"], since)) if r["id"] not in skip]
+            rows.sort(key=lambda r: _hash("pick", r["id"])[1:])
+            arms = {"random": [r for r in rows if pick_of(r["id"]) == "random"],
+                    "checked": self._likely_wrong([r for r in rows if pick_of(r["id"]) == "checked"], mismatched)}
+            turn = sorted(arms, key=lambda a: (picked.get((ch["key"], a), 0), a != "random"))
+            order = [r for pair in zip_longest(*(arms[a] for a in turn)) for r in pair if r is not None]
+            lanes.append((done[ch["key"]], ch, iter(order), want))
+        lanes.sort(key=lambda x: x[0])
+        clips, taken = [], {}
+        while len(clips) < QUEUE_BATCH and lanes:
+            for lane in list(lanes):
+                _n, ch, order, want = lane
+                r = next((r for r in order if self.cad.has_clip(r["id"])), None) if taken.get(ch["key"], 0) < want else None
+                if r is None:
+                    lanes.remove(lane)
+                    continue
+                taken[ch["key"]] = taken.get(ch["key"], 0) + 1
+                clips.append((ch["key"], r))
+                if len(clips) == QUEUE_BATCH:
+                    break
+        self._talkers([r for _k, r in clips])
+        return {"channels": [{"key": c["key"], "label": c["label"], "done": done[c["key"]], "target": QUEUE_TARGET}
+                             for c in channels],
+                "clips": [{"traffic_id": r["id"], "key": k, "start": r["start"], "end": r["end"], "channel": r["channel"],
+                           "talkgroup": r["talkgroup"], "system": r["system"], "talker": r["talker"],
+                           "pick": pick_of(r["id"]), "prefill": _shown(r)} for k, r in clips]}
+
     def counts(self) -> dict:
         """GET /api/cad/stt/corrections: how many, how many references, per domain (Settings > App > Console > Records)."""
         visible = "" if sourcekeys.may_see_context() else f"AND t.system IN {sourcekeys.OURS_SQL}"
@@ -247,13 +410,17 @@ class SttCorrections:
     # -- writing (admins; fenced by the server) -------------------------------------------------------------------------
 
     def save(self, tid: str, body: dict) -> dict:
-        """POST /api/cad/stt/correction/<id> {corrected, domain?, tags?, reference?, based_on?} | {delete: true}."""
+        """POST /api/cad/stt/correction/<id> {corrected, domain?, tags?, reference?, based_on?} | {delete: true}; from
+        the queue: {corrected, based_on?, reference?, queue: true} | {cant: true}."""
         admin = str(body.get("operator") or "")[:200]           # the audit's: who, as every section records them
         op = name_only(admin)                                    # the correction's `by`: the name only, never an email
         r = self._traffic(tid)
         context = sourcekeys.is_context(r)
         if body.get("delete") is True:
             return self.delete(tid, admin, context)
+        if body.get("cant") is True:
+            return self.cant(tid, admin, context)
+        queued = body.get("queue") is True
         corrected = body.get("corrected")
         if not isinstance(corrected, str) or not corrected.strip() or len(corrected) > TEXT_MAX:
             raise CadError(f"corrected: the words as said, 1 to {TEXT_MAX} characters")
@@ -272,8 +439,17 @@ class SttCorrections:
             raise CadError("based_on: one of this transmission's engines")
         now = self.store.clock()
         h = text_hash(r["text"])
+        if queued:
+            u = self.store.one("SELECT unclear_text FROM radio_traffic WHERE id = ?", (tid,))
+            verdict = "asis" if corrected == _shown({**r, **u})["text"].strip() else "saved"
         with self.store.tx() as db:
             old = db.execute("SELECT * FROM stt_corrections WHERE traffic_id = ?", (tid,)).fetchone()
+            if queued and old is not None:
+                raise CadError("already corrected")
+            if queued:
+                self._mark(db, tid, verdict, op, now)
+            else:
+                db.execute("DELETE FROM stt_queue WHERE traffic_id = ? AND verdict = 'cant'", (tid,))
             if not based and old is not None:
                 based = old["based_on"]              # an edit of a correction: still from the text it started from
             db.execute('INSERT INTO stt_corrections (traffic_id, original_hash, corrected, domain, tags, "by", at, reference, '
@@ -285,8 +461,25 @@ class SttCorrections:
             Editor._audit(db, now, admin, SECTION, tid, self._audit_view(dict(old), context) if old else None,
                           self._audit_view({"corrected": corrected, "domain": domain, "tags": tags, "reference": ref,
                                             "based_on": based}, context))
-        self.cad.tests.said(tid, corrected)                  # a test page's words put right: a card (testnotice.py)
+        if not queued:                                       # (the queue changes nothing on alerts or calls)
+            self.cad.tests.said(tid, corrected)              # a test page's words put right: a card (testnotice.py)
         return {"ok": True, **self.get(tid)}
+
+    @staticmethod
+    def _mark(db, tid: str, verdict: str, by: str, now: float) -> None:
+        db.execute('INSERT OR REPLACE INTO stt_queue (traffic_id, pick, verdict, "by", at) VALUES (?, ?, ?, ?, ?)',
+                   (tid, pick_of(tid), verdict, by, now))
+
+    def cant(self, tid: str, admin: str, context: bool = False) -> dict:
+        """The queue's "Can't tell": remembered, never offered again."""
+        now = self.store.clock()
+        with self.store.tx() as db:
+            if db.execute("SELECT 1 FROM stt_corrections WHERE traffic_id = ?", (tid,)).fetchone():
+                raise CadError("already corrected")
+            self._mark(db, tid, "cant", name_only(admin), now)
+            Editor._audit(db, now, admin, SECTION, tid, None,
+                          {"cant_tell": True, **({"context": True} if context else {})})
+        return {"ok": True}
 
     def delete(self, tid: str, admin: str, context: bool = False) -> dict:
         """An admin's explicit delete: the correction goes now (and its clip is an ordinary one again)."""
@@ -296,6 +489,7 @@ class SttCorrections:
             if old is None:
                 raise CadError("no correction to delete")
             db.execute("DELETE FROM stt_corrections WHERE traffic_id = ?", (tid,))
+            db.execute("DELETE FROM stt_queue WHERE traffic_id = ?", (tid,))
             Editor._audit(db, now, admin, SECTION, tid, self._audit_view(dict(old), context), None)
         return {"ok": True, **self.get(tid)}
 
@@ -374,8 +568,9 @@ class SttCorrections:
         rows = self.store.q("SELECT t.id, t.channel, t.talkgroup, t.talker, t.radio_id, t.start, t.end, t.text, t.model, t.alt_text, "
                             "t.alt_model, t.dispatcher, t.rig, t.source, t.system, t.service, "
                             "t.corr_text, t.corr_rules, c.corrected, c.reference, "
-                            "c.\"by\", c.at, c.based_on "
+                            "c.\"by\", c.at, c.based_on, q.pick "
                             "FROM stt_corrections c JOIN radio_traffic t ON t.id = c.traffic_id "
+                            "LEFT JOIN stt_queue q ON q.traffic_id = c.traffic_id "
                             f"WHERE {' AND '.join(where)} ORDER BY t.start, t.id LIMIT ?", (*args, limit + 1))
         more = len(rows) > limit
         more_start = rows[limit]["start"] if more else None
@@ -424,4 +619,5 @@ def record(r: dict) -> dict:
             # names it at the export)
             "radio_id": r.get("radio_id") or "", "talker_recorded": r.get("talker_recorded", r.get("talker")) or "",
             "fixed_text": r.get("fixed_text") or r.get("text") or "", "correction": corr,
-            "system": r.get("system") or "", "service": r.get("service") or ""}      # (extensions of #428's contract)
+            "system": r.get("system") or "", "service": r.get("service") or "",      # (extensions of #428's contract)
+            "split": split_of(r["id"]), "pick": r.get("pick") or ""}

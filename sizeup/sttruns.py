@@ -397,6 +397,40 @@ class Runs:
             self._say(f"stt runs: prune: {errkind(e)}")
         return n
 
+    # -- the correction queue's picks (#1735, sizeup/cad/sttfix.py) -------------------------------------------------------
+
+    def _look(self, sql: str, args=()) -> list[tuple]:
+        """A read on the read-only connection (never the writer's lock); [] with no file or on an error."""
+        if not self._exists():
+            return []
+        try:
+            if self._db is None:
+                with self._lock:
+                    self._open()                  # (made and migrated once: its columns and indexes there)
+            rdb = self._reader()
+            with self._rlock if rdb is not None else self._lock:
+                return (rdb or self._open()).execute(sql, args).fetchall()
+        except Exception as e:  # noqa: BLE001 - none this time
+            self._say(f"stt runs: read: {errkind(e)}")
+            return []
+
+    def mismatched(self, since: float) -> set[str]:
+        """The clips whose trailing-time check said mismatch, runs done since then (the partial time index)."""
+        return {r[0] for r in self._look("SELECT clip_id FROM stt_runs WHERE time_check != '' AND done_at > ? AND "
+                                         "time_check = 'time_mismatch'", (since,))}
+
+    def disagreeing(self, ids: list[str], plain: Callable[[str], list]) -> set[str]:
+        """Of these clips, the ones two engines (or models) wrote different words for (plain(text): the words
+        compared). By the clip index, 500 at a time."""
+        got: dict[str, dict] = {}
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            for clip, engine, model, text in self._look(
+                    f"SELECT clip_id, engine, model, text FROM stt_runs WHERE clip_id IN ({', '.join('?' * len(part))}) "
+                    "AND role IN ('text', 'alt', 'late', 'second', 'shadow') AND text != ''", part):
+                got.setdefault(clip, {})[(engine, model)] = plain(text)
+        return {c for c, by in got.items() if len({tuple(w) for w in by.values()}) > 1}
+
     # -- the dispatcher's trailing time (#727, sizeup/stt_time.py) -------------------------------------------------------
 
     def time_rates(self, now: float | None = None, days: int = TIME_DAYS) -> list[dict]:
