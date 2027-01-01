@@ -49,6 +49,8 @@ IX = T.load_index()
     ("Westchester Towers 203 on the R9834.", "Westchester Tower 203 on the RNAV Yankee 34."),
     ("Fairlane 34 jet speed 168.", "Fairlane 34 Jet Speed 168."),
     ("34 clear to landing such 583.", "34 cleared to land such 583."),
+    ("Runway 34, clear land, N123AB.", "Runway 34, cleared to land, N123AB."),              # (#1733)
+    ("Cleared land 34.", "Cleared to land 34."),
     ("Sun Country 8766", "Sun Country 8766"),                                 # already right: untouched
     # the forms the issue names
     ("R nav yankee 34", "RNAV Yankee 34"),
