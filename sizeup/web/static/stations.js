@@ -314,8 +314,8 @@ const StationsCard = (() => {
             if (await UI.confirm(`Delete ${s.id}? Its entry and its signal metrics go; its token stays refused.${more}`, { ok: "Delete" })) act({ action: "delete", id: s.id }, `${s.id} deleted`);
           } }];
         const items = [];
-        if (isHubs && s.pool_whisper !== undefined) {     // its whisper in the STT pool (#639 phase 2), off by default; the
-          // hub's station alone can take its clips
+        if (s.pool_whisper !== undefined && (isHubs || s.pool_whisper)) {     // its whisper in the STT pool
+          // (#639 phase 2), off by default; on another station only to take it out again
           items.push({ label: "Whisper in pool", checked: !!s.pool_whisper,
             hint: "Its whisper takes other stations' clips while it has none of its own",
             run: () => act({ action: "pool_whisper", id: s.id, on: !s.pool_whisper }, "") }, "-");
