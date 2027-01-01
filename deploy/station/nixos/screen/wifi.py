@@ -209,9 +209,22 @@ def networks() -> list[dict]:
     return sorted(out, key=lambda n: -n["signal"])
 
 
-def look() -> list[dict]:
+def somebody() -> None:
+    """Somebody is at the Wi-Fi screen from now."""
     LOOKING.parent.mkdir(parents=True, exist_ok=True)
     LOOKING.touch()
+
+
+def busy(most: float = 900) -> bool:
+    """Is somebody at the Wi-Fi screen? (Not one who walked away from a question on it.)"""
+    try:
+        return abs(time.time() - LOOKING.stat().st_mtime) < most
+    except OSError:
+        return False
+
+
+def look() -> list[dict]:
+    somebody()
     command("systemctl", "start", SERVICE)
     return networks()
 

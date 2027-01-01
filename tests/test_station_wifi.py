@@ -200,6 +200,7 @@ def test_wifi_that_stays_away_gets_iwd_started_afresh(station, tmp_path, monkeyp
     monkeypatch.setattr(wifi, "state", lambda: joined)
     assert not net.rejoin() and not net.AWAY.exists()                    # none saved
     assert join() == ""
+    wifi.done_looking(["wlan0"])                                         # (as the screen does)
     station.clear()
     assert not net.rejoin() and net.AWAY.exists() and station == []      # once is not enough
     assert net.rejoin() and station == [again] and not net.AWAY.exists()
@@ -214,6 +215,34 @@ def test_wifi_that_stays_away_gets_iwd_started_afresh(station, tmp_path, monkeyp
         busy.touch()
         assert not net.rejoin() and not net.rejoin() and not net.AWAY.exists()
         busy.unlink()
+    wifi.somebody()
+    os.utime(wifi.LOOKING, (1, 1))                                       # who walked away from a question stops nothing
+    assert not net.rejoin() and net.rejoin()
+
+
+def test_a_try_that_could_not_be_put_back_is_put_back_later(station, tmp_path, monkeypatch):
+    monkeypatch.setattr(net, "AWAY", tmp_path / "run" / "wifi-away")
+    assert join() == ""
+    before, real = files(), wifi.put_back
+
+    def full(*a):
+        raise OSError("no space")
+
+    def looks(*a):                                                       # the timer in the middle of a slow try
+        os.utime(wifi.LOOKING)
+        assert not net.rejoin() and net.TRIAL.exists()
+        return "nope"
+
+    monkeypatch.setattr(wifi, "put_back", full)
+    with pytest.raises(OSError):
+        net.set_wifi("Neighbour", "psk", "another password", tried=looks)
+    monkeypatch.setattr(wifi, "put_back", real)
+    wifi.done_looking(["wlan0"])
+    station.clear()
+    assert net.rejoin() and files() == before and not net.TRIAL.exists()
+    assert station[-1] == ("systemctl", "restart", "iwd.service")
+    net.TRIAL.write_text(json.dumps({"old": None}))                      # a fixed address is being tried: not ours
+    assert not net.rejoin() and net.TRIAL.exists()
 
 
 def test_the_cable_comes_first_for_names_too():

@@ -371,6 +371,7 @@ def set_wifi(name: str, kind: str, password: str, hidden: bool = False, tried=jo
     names = radios(cards())
     if not names:
         raise ValueError("This PC has no Wi-Fi card")
+    wifi.somebody()                                          # (rejoin keeps off while this is tried)
     revert_trial()                                           # (one left over, before its way back is overwritten)
     wifi.stop(names)
     kept = wifi.keep_aside()
@@ -394,7 +395,9 @@ def set_wifi(name: str, kind: str, password: str, hidden: bool = False, tried=jo
 def rejoin() -> bool:
     """Every few minutes (machine.nix): a saved network that isn't joined at two looks in a row gets iwd started afresh.
     iwd itself never tries a network again after one failed handshake (a router that is starting, say)."""
-    if not wifi.saved() or TRIAL.exists() or wifi.LOOKING.exists() or ((wifi.state() or {}).get("connected") and on_wifi()):
+    if not wifi.busy() and '"wifi"' in read(TRIAL):
+        return revert_trial()                                # (a try that could not be put back: a disk error)
+    if not wifi.saved() or TRIAL.exists() or wifi.busy() or ((wifi.state() or {}).get("connected") and on_wifi()):
         AWAY.unlink(missing_ok=True)
         return False
     if not AWAY.exists():
