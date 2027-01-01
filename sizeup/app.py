@@ -3592,7 +3592,7 @@ class App:
             return None
         return s if s > 0 else None
 
-    def _screen(self, item, text: str, status: str, language: str = "") -> tuple[str, str, dict]:
+    def _screen(self, item, text: str, status: str, language: str = "", model: str = "") -> tuple[str, str, dict]:
         """Any engine's words on the CAD of record (a station forwarding to a hub leaves it to the hub, which sees every
         engine's words): (text, status, {}) as they stand, or ("", "unclear", {quality, unclear_text}) for a loop, more
         words than the clip holds or whisper's stock phrase on noise (sizeup/stt_quality.py). The words are kept on the
@@ -3606,7 +3606,8 @@ class App:
                                   "unclear_text": str(getattr(item, "unclear_text", "") or "")}
         if status != "done" or not text or self.forwarding():
             return text, status, {}
-        why = stt_quality.assess(text, self._clip_seconds(item) if item is not None else None, language)
+        why = stt_quality.assess(text, self._clip_seconds(item) if item is not None else None, language,
+                                 model or str(getattr(item, "model", "") or ""))
         if not why:
             return text, status, {}
         if item is not None:
@@ -3687,7 +3688,7 @@ class App:
         had = item is not None and getattr(item, "status", "") == "done" and bool(
             getattr(item, "raw" if page is not None else "text", ""))
         was = (str(getattr(item, "text", "") or ""), str(getattr(item, "model", "") or ""))     # (what it said before)
-        text, status, unclear = self._screen(item, text, status, language)    # (sizeup/stt_quality.py)
+        text, status, unclear = self._screen(item, text, status, language, model)    # (sizeup/stt_quality.py)
         if unclear and had:                  # a re-run (or a late engine) that looped never blanks clean words: they
             for k in ("quality", "unclear_text"):      # stay; only its run is kept (stt_runs, "unclear")
                 vars(item).pop(k, None)
