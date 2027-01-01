@@ -8,9 +8,13 @@ The hub takes from it
               pool and streams nothing. The caps, pool word and live_want replace what it had kept from before.
               The update turns don't count it (Hub.taken): turn is {on: false}, and it updates when it is ready
     events    acked under its own cursor, counted per type, never applied (HubApp.apply isn't reached). COMPARED ones go to
-              Hub.compare, which hands them to Hub.copies when there is one
+              Hub.compare, which hands them to Hub.copies when there is one. Only while the primary has a live token:
+              after its Revoke nobody else is heard and this one may be next, so it is refused as any second station
+              (409) and holds them
     source_*  dropped, with a critical Health alert: its incident adapter polls beside the primary's
-    stt, aircraft, vessels, live   answered so that it drops them; nothing kept
+    aircraft, vessels, live        answered so that it drops them; nothing kept
+    stt       the same, but without the cap a station posts none: inputs its outbox has from before stay there until its
+              budget drops them (or it is the primary)
     jobs, builds, logs, metrics    as any station's; its job queue is its own, and nothing is put there
 
 Its old outbox. A refused station keeps its events, without an age limit (sizeup/cloud/outbox.py drops audio only), and
@@ -45,7 +49,7 @@ ADAPTER_HOLD_S = 300.0                   # its adapter runs: one of its events t
 SAY_S = 3600.0
 P25_ID = re.compile(r"\d+-(\d{10})_")     # a P25 clip's id: "<talkgroup>-<epoch s>_<frequency>..."
 MAX_STOP = 64                            # streams an answer to a live post stops (contracts: station-live-answer)
-LANE_N, LANE_BYTES = 500, 16 * 1024 * 1024    # events waiting for Hub.copies at most, and their audio
+LANE_N, LANE_BYTES = 500, 16 * 1024 * 1024    # events waiting for Hub.copies at most, and their size
 
 
 def _nothing() -> None:
@@ -65,7 +69,7 @@ class Lane:
         self.dropped = self.failed = 0
 
     def put(self, note, kw: dict) -> None:
-        n = len(kw["audio"] or b"")
+        n = len(kw["audio"] or b"") + len(json.dumps(kw.get("data"), default=str))
         with self._cv:
             full = len(self._q) >= LANE_N or self._bytes + n > LANE_BYTES
             if full:
@@ -184,30 +188,42 @@ class Listen:
     # -- its posts -----------------------------------------------------------------------------------------------------
 
     def post(self, what: str, raw: bytes | None, headers, p: Principal, me):
-        """The answer to one of its posts (Hub.handle). Its jobs and builds are answered like any station's."""
+        """The answer to one of its posts, `what` of it (Hub.handle). Its jobs and builds are answered like any station's."""
         from sizeup.cloud import hub as h
         hub = self.hub
         entry = hub.stations.listening().get(p.id)       # (looked up once the body is in: stopped or deleted meanwhile)
-        if hub.is_primary(me):                           # (... or the hub's station meanwhile)
-            if what in ("state", "events"):
-                return hub._with_want((hub._state if what == "state" else hub._events)(raw, p, me))
-        elif entry is None:
+        if hub.is_primary(me) or entry is None and hub.stations.primary_id() == p.id:
+            return self._as_primary(what, raw, headers, p)        # (... or the hub's station meanwhile)
+        if entry is None:
             return self._not_any_more(p)
-        elif what == "state":
+        if what == "state":
             return self._state(raw, p, me)
-        elif what == "events":
-            return self._events(raw, p, me, entry["at"])
+        if what == "events":
+            return self._events(raw, headers, p, me, entry["at"])
         if what == "aircraft":
             return h._json(200, {"ok": True, "every": 10.0})     # (the slowest the station takes)
         if what == "vessels":
             return h._json(200, {"ok": True, "every": 30.0})
         d = self._doc(raw, headers, h.MAX_STT_JSON if what == "stt" else h.liveaudio.MAX_BODY * 2)
-        if what == "stt":                        # (left from before: refused for good, so it deletes them)
+        if what == "stt":                        # (a post that was under way: refused for good, so it deletes them)
             ns = [it.get("n") for it in d.get("items") or [] if isinstance(it, dict)]
             return h._json(200, {"ok": True, "stored": [], "refused": [n for n in ns if type(n) is int]})
         sids = [s.get("sid") for s in d.get("streams") or [] if isinstance(s, dict)]
         stop = list(dict.fromkeys(s for s in sids if isinstance(s, str) and 0 < len(s) <= 80))[:MAX_STOP]
         return h._json(200, {"ok": True, **({"stop": stop} if stop else {}), **self._want()})
+
+    def _as_primary(self, what: str, raw: bytes | None, headers, p: Principal):
+        """A post let in as a listener's, from what is the hub's station by now: as Hub.handle answers that one's."""
+        hub = self.hub
+        hub.stations.record_primary()
+        me = hub._take(p.id)
+        if what in ("state", "events"):
+            return hub._with_want((hub._state if what == "state" else hub._events)(raw, p, me))
+        if what == "live":
+            return hub._with_want(hub._live(raw, headers, p))
+        if what == "stt":
+            return hub._stt_inputs(raw, headers, p)
+        return (hub._aircraft if what == "aircraft" else hub._vessels)(raw, headers)
 
     def _not_any_more(self, p: Principal):
         row = self.hub.stations.row(p.id)
@@ -247,7 +263,7 @@ class Listen:
         d.update(role=ROLE, caps=[c for c in d["caps"] if c in CAPS], pool=dict(POOL_OFF), **self._want())
         return code, wire.dumps(d, default=None), ctype
 
-    def _events(self, raw: bytes | None, p: Principal, me, since: float):
+    def _events(self, raw: bytes | None, headers, p: Principal, me, since: float):
         from sizeup.cloud import hub as h
         hub = self.hub
         got = hub._batch(raw, p)
@@ -262,7 +278,10 @@ class Listen:
         adapter = None
         with hub._ingest:
             was = me.epoch, me.seq
-            if not (took_over := hub.is_primary(me)):
+            took_over = hub.is_primary(me) or hub.stations.primary_id() == p.id
+            if not took_over and not hub.stations.primary_live():
+                return hub._other_station(p)     # (nothing acked: it holds them)
+            if not took_over:
                 hub._epoch(me, epoch)
                 for seq, _i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                     if seq <= me.seq:
@@ -285,7 +304,7 @@ class Listen:
                     me.epoch, me.seq = was
                     raise
         if took_over:
-            return hub._with_want(hub._events(raw, p, me))
+            return self._as_primary("events", raw, headers, p)
         with self._lock:
             c = self._counts(me.id, since)
             first = old and not c["old"]

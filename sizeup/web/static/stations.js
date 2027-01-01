@@ -213,8 +213,8 @@ const StationsCard = (() => {
     warnP = el("p", "small hl-bad st-warn");
     warnP.hidden = true;
     form.append(l1, l2, addBtn);
-    hint = el("p", "dim small", "One station until multi-station: another id is refused");
-    hint.title = "Per-station state, outbox and jobs come with the multi-station work. Until then the hub takes one station";
+    hint = el("p", "dim small", "Another station is refused until you let it listen");
+    hint.title = "The hub uses one station. Another may listen: its posts are taken, nothing it hears changes anything";
   }
 
   function showWarn() {
@@ -314,13 +314,14 @@ const StationsCard = (() => {
             if (await UI.confirm(`Delete ${s.id}? Its entry and its signal metrics go; its token stays refused.${more}`, { ok: "Delete" })) act({ action: "delete", id: s.id }, `${s.id} deleted`);
           } }];
         const items = [];
-        if (s.pool_whisper !== undefined) {               // its whisper in the STT pool (#639 phase 2), off by default
+        if (isHubs && s.pool_whisper !== undefined) {     // its whisper in the STT pool (#639 phase 2), off by default; the
+          // hub's station alone can take its clips
           items.push({ label: "Whisper in pool", checked: !!s.pool_whisper,
             hint: "Its whisper takes other stations' clips while it has none of its own",
             run: () => act({ action: "pool_whisper", id: s.id, on: !s.pool_whisper }, "") }, "-");
         }
-        if (lv.listening) items.push({ label: "Stop", hint: "Its posts are refused again", run: () => act({ action: "stop", id: s.id }, "") });
-        else if (d.primary && !isHubs) items.push({ label: "Listen", hint: "Takes its posts; nothing it hears changes anything",
+        if (lv.listening) items.push({ label: "Stop listening", hint: "Its posts are refused again", run: () => act({ action: "stop", id: s.id }, "") });
+        else if (d.primary && !isHubs) items.push({ label: "Let it listen", hint: "Takes its posts; nothing it hears changes anything",
           run: () => act({ action: "listen", id: s.id }, "") });
         items.push({ label: "Rename", run: () => { editing = s.id; render(); } },
           { label: "Rotate", run: async () => {

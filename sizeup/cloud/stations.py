@@ -267,6 +267,10 @@ class StationRegistry:
         counts at once."""
         return self.mdb.get(META_LEGACY, "") or next(iter(self.live_ids()), "")
 
+    def primary_live(self) -> bool:
+        """The primary's token isn't revoked. After a Revoke the record stays until a Delete or a new token."""
+        return self._own(self.primary_id())
+
     def record_primary(self) -> str:
         """primary_id(), written down the first time it is known, by a task that may write (the leader; never a standby
         or a fenced one): it then stays through a revoke, and a build from before this finds it after a rollback."""

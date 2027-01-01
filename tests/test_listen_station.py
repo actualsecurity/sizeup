@@ -20,7 +20,7 @@ from sizeup.cloud.stations import META_LISTEN, StationError
 from sizeup.cloud.sttinput import CAP as STT_CAP
 from tests import contracts as c
 from tests.test_cloud import HubRun, bare, call, enrol, hub_cfg, station_cfg, token_for
-from tests.test_station_state import in_flight, primary
+from tests.test_station_state import in_flight
 from tests.test_station_view import status
 
 STATE, EVENTS = "/api/station/state", "/api/station/events"
@@ -316,6 +316,8 @@ def test_what_waits_to_be_compared_is_bounded():
     assert lane.idle(10)
     lane.put(lambda **kw: None, {"audio": b"x" * (17 * 1024 * 1024)})
     assert lane.dropped == 101
+    lane.put(lambda **kw: None, {"audio": None, "data": {"text": "x" * (17 * 1024 * 1024)}})      # (its data counts too)
+    assert lane.dropped == 102
 
 
 # -- its old outbox ----------------------------------------------------------------------------------------------------
@@ -417,11 +419,60 @@ def test_the_former_primary_added_again_to_listen(hub):
     assert post(hub, [tx(1, now + 2)])[1] == {"ok": True, "acked": 1, "applied": 1}
 
 
-def test_a_batch_under_way_while_it_becomes_the_primary_is_applied(hub):
+def delete(h, sid: str) -> None:
+    h.stations.revoke(sid)
+    h.stations.delete(sid)
+
+
+@pytest.mark.parametrize("between", [lambda h: delete(h, "t"), lambda h: h.app.mdb.put("station_legacy_id", "st-b")])
+def test_a_batch_under_way_while_it_becomes_the_primary_is_applied(hub, between):
+    """Only the registry changes meanwhile; nobody has posted to the hub since."""
+    h = hub.app.hub
     let_in(hub)
     body = {"epoch": "e1", "events": [tx(1, time.time())]}
-    code, out = in_flight(hub, "st-b", EVENTS, body, lambda: primary(hub, "st-b"))
+    code, out = in_flight(hub, "st-b", EVENTS, body, lambda: between(h))
     assert code == 200 and bare(out) == {"ok": True, "acked": 1, "applied": 1}
+    assert h.is_primary(h.station("st-b")) and h.stations.record_primary() == "st-b"
+    assert not h.stations.refusals() and not h.stations.others()
+
+
+@pytest.mark.parametrize("what", ["state", "aircraft", "vessels", "stt", "live"])
+def test_its_other_posts_under_way_while_it_becomes_the_primary(hub, what):
+    let_in(hub)
+    body = {"v": 1, "at": time.time(), "aircraft": [], "vessels": [], "items": [], "streams": [], "status": status(id="st-b")}
+    body = {k: body[k] for k in ("at", "status")} if what == "state" else body
+    code, out = in_flight(hub, "st-b", f"/api/station/{what}", body, lambda: delete(hub.app.hub, "t"))
+    assert code == 200 and "role" not in out and not hub.app.hub.stations.refusals()
+    if what == "state":
+        assert STT_CAP in out["caps"]
+
+
+def test_after_the_primarys_revoke_it_holds_what_it_hears(hub):
+    """Until the Delete the record still names the old one: what this one hears then is the only copy."""
+    h, now = hub.app.hub, time.time()
+    let_in(hub, ago=60)
+    assert post_state(hub)[0] == 200 and post(hub, [tx(1, now - 9)])[1]["applied"] == 0
+    h.stations.revoke("t")
+    code, out = post(hub, [tx(2, now - 1)])
+    assert code == 409 and out["reason"] == "multi_station_off" and h.station("st-b").seq == 1
+    assert post_state(hub)[1]["role"] == "listening"
+    h.stations.delete("t")
+    assert post(hub, [tx(2, now - 1)]) == (200, {"ok": True, "acked": 2, "applied": 1})
+
+
+def test_a_revoke_while_its_batch_is_under_way(hub):
+    let_in(hub, ago=60)
+    body = {"epoch": "e1", "events": [tx(1, time.time())]}
+    assert in_flight(hub, "st-b", EVENTS, body, lambda: hub.app.hub.stations.revoke("t"))[0] == 409
+    assert hub.app.hub.station("st-b").seq == 0
+
+
+def test_the_primary_on_a_new_token_after_a_revoke_it_listens_on(hub):
+    let_in(hub, ago=60)
+    hub.app.hub.stations.revoke("t")
+    assert post(hub, [tx(1, time.time())])[0] == 409
+    hub.app.hub.stations.rotate("t")
+    assert post(hub, [tx(1, time.time())])[1]["applied"] == 0
 
 
 @pytest.mark.parametrize("path", [EVENTS, STATE])
