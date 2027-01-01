@@ -183,34 +183,26 @@ class Listen:
 
     # -- its posts -----------------------------------------------------------------------------------------------------
 
-    def answer(self, method: str, path: str, headers, body, p: Principal, me):
-        """The answer to one of its requests; None: answered like any station's (jobs, builds, a job's result)."""
+    def post(self, what: str, raw: bytes | None, headers, p: Principal, me):
+        """The answer to one of its posts (Hub.handle). Its jobs and builds are answered like any station's."""
         from sizeup.cloud import hub as h
         hub = self.hub
-        if method != "POST" or path == "/api/station/live" and hub.relay is None:
-            return None
-        limit = {"/api/station/state": h.MAX_STATE_BODY, "/api/station/events": h.MAX_EVENTS_BODY,
-                 "/api/station/stt": h.MAX_STT_BODY, "/api/station/live": h.liveaudio.MAX_BODY,
-                 "/api/station/aircraft": h.MAX_AIRCRAFT_BODY, "/api/station/vessels": h.MAX_VESSELS_BODY}.get(path)
-        if limit is None:
-            return None
-        raw = body(limit)
         entry = hub.stations.listening().get(p.id)       # (looked up once the body is in: stopped or deleted meanwhile)
         if hub.is_primary(me):                           # (... or the hub's station meanwhile)
-            if path in ("/api/station/state", "/api/station/events"):
-                return hub._with_want((hub._state if path == "/api/station/state" else hub._events)(raw, p, me))
+            if what in ("state", "events"):
+                return hub._with_want((hub._state if what == "state" else hub._events)(raw, p, me))
         elif entry is None:
             return self._not_any_more(p)
-        elif path == "/api/station/state":
+        elif what == "state":
             return self._state(raw, p, me)
-        elif path == "/api/station/events":
+        elif what == "events":
             return self._events(raw, p, me, entry["at"])
-        if path == "/api/station/aircraft":
+        if what == "aircraft":
             return h._json(200, {"ok": True, "every": 10.0})     # (the slowest the station takes)
-        if path == "/api/station/vessels":
+        if what == "vessels":
             return h._json(200, {"ok": True, "every": 30.0})
-        d = self._doc(raw, headers, h.MAX_STT_JSON if path == "/api/station/stt" else limit * 2)
-        if path == "/api/station/stt":           # (left from before: refused for good, so it deletes them)
+        d = self._doc(raw, headers, h.MAX_STT_JSON if what == "stt" else h.liveaudio.MAX_BODY * 2)
+        if what == "stt":                        # (left from before: refused for good, so it deletes them)
             ns = [it.get("n") for it in d.get("items") or [] if isinstance(it, dict)]
             return h._json(200, {"ok": True, "stored": [], "refused": [n for n in ns if type(n) is int]})
         sids = [s.get("sid") for s in d.get("streams") or [] if isinstance(s, dict)]

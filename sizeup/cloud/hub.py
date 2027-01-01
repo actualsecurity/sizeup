@@ -1015,6 +1015,7 @@ class Hub:
             # (its status: its row on Settings > Station > Stations, nothing else; the build: it keeps up to date too)
             return self._other_station(p, said, build=self.build if path == "/api/station/state" and not said else "")
         me = None
+        heard = self.listen.post                 # (a listening station's post: answered there, nothing of it applied)
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
             # link works, so a second station or a wedged primary never keeps "connected" up)
@@ -1025,26 +1026,30 @@ class Hub:
                 self.stations.settle(p)          # the station itself is on its new token: the rotated-out one ends
         self.stations.touch(p)
         try:
-            if listens and (out := self.listen.answer(method, path, headers, body, p, me)) is not None:
-                return out
             if method == "GET" and path == "/api/station/jobs":
                 return self._jobs(query, me)
             if method == "POST" and path == "/api/station/events":
-                return self._with_want(self._events(body(MAX_EVENTS_BODY), p, me))
+                return heard("events", body(MAX_EVENTS_BODY), headers, p, me) if listens else \
+                    self._with_want(self._events(body(MAX_EVENTS_BODY), p, me))
             if method == "POST" and path == "/api/station/state":
-                return self._with_want(self._state(body(MAX_STATE_BODY), p, me))
+                return heard("state", body(MAX_STATE_BODY), headers, p, me) if listens else \
+                    self._with_want(self._state(body(MAX_STATE_BODY), p, me))
             if method == "POST" and path == "/api/station/aircraft":
-                return self._aircraft(body(MAX_AIRCRAFT_BODY), headers)
+                return heard("aircraft", body(MAX_AIRCRAFT_BODY), headers, p, me) if listens else \
+                    self._aircraft(body(MAX_AIRCRAFT_BODY), headers)
             if method == "POST" and path == "/api/station/vessels":
-                return self._vessels(body(MAX_VESSELS_BODY), headers)
+                return heard("vessels", body(MAX_VESSELS_BODY), headers, p, me) if listens else \
+                    self._vessels(body(MAX_VESSELS_BODY), headers)
             if method == "POST" and path == "/api/station/logs":
                 return self._logs(body(MAX_LOGS_BODY), headers, p)
             if method == "POST" and path == "/api/station/metrics":
                 return self._metrics(body(MAX_METRICS_BODY), headers, p)
             if method == "POST" and path == "/api/station/stt":           # (sttinput.PATH)
-                return self._stt_inputs(body(MAX_STT_BODY), headers, p)
+                return heard("stt", body(MAX_STT_BODY), headers, p, me) if listens else \
+                    self._stt_inputs(body(MAX_STT_BODY), headers, p)
             if method == "POST" and path == liveaudio.PATH and self.relay is not None:
-                return self._with_want(self._live(body(liveaudio.MAX_BODY), headers, p))
+                return heard("live", body(liveaudio.MAX_BODY), headers, p, me) if listens else \
+                    self._with_want(self._live(body(liveaudio.MAX_BODY), headers, p))
             if method == "POST" and (m := JOB_PATH.fullmatch(path)):
                 raw = body(MAX_RESULT_BODY)
                 if raw is None:
