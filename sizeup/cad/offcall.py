@@ -3,7 +3,10 @@
     never went (no responding or on location time,    at quarters, at the release
       nothing heard on the radio since the page)
     went                                              available; at quarters once its radio says so, its device is at its
-                                                      firehouse, or by itself Settings > Dispatch's minutes after
+                                                      firehouse, or by itself after the drive home from the call plus
+                                                      MARGIN_MIN, Settings > Dispatch's minutes at most (and where
+                                                      there is no drive to estimate, or it was heard out since)
+    a fresh position away from its firehouse          no timer while it lasts
     set Available by a person                         stays (before the call: comes back to it)
 
 Ours: the home department's rigs on the main board. Chiefs' cars (no quarters), placeholders and other departments'
@@ -22,6 +25,7 @@ SCHEMA = "CREATE TABLE IF NOT EXISTS unit_hand (history_id INTEGER PRIMARY KEY)"
 SINCE_KEY = "unit_hand_from"             # meta: unit_history rows from then on are in unit_hand
 OP = "Back in quarters · auto"
 AWAY_S = 3600.0                          # how long a rig that went is still on its way back, with the timer off
+MARGIN_MIN = 15.0                        # past the drive home: a long pick-up, and a rig shown home that isn't is worse
 WENT_TOO = ("ST", "OA", "CE")            # staging, out at, cancelled en route (manning.py's too)
 # what the radio said of a rig that is out, taken or only suggested (status_hints, statushints.py)
 HEARD = ("enroute", "onscene", "staging")

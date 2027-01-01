@@ -14,6 +14,7 @@ from pathlib import Path
 from sizeup import stt_time
 from sizeup.stt_correct import DEFAULT_TOWNS as CORRECT_TOWNS
 from sizeup.api.v1.switches import DEFAULT_MAX_REQUESTS, DEFAULT_MAX_STREAMS
+from sizeup.basemap import parse_box
 from sizeup.cloud.access import team_host
 from sizeup.polly import DEFAULT_VOICE as POLLY_DEFAULT
 from sizeup.polly import VOICES as POLLY_VOICES
@@ -257,6 +258,7 @@ class Config:
     mobile_apple_bundle_ids: tuple = ()
     mobile_android_package: str = ""
     mobile_android_sha256: tuple = ()
+    mobile_map_box: tuple = ()                         # the base map's box (w, s, e, n; private), () = none
     mobile_note: str = ""                              # what of the app was left off, and why (a bad SIZEUP_MOBILE_* value)
     # [prealert] (sizeup/prealert.py): Tapout's ntfy feed, read only, on the CAD of record (hub or
     # all-in-one; never a station forwarding to a hub). Off unless the section is in the config.
@@ -617,7 +619,7 @@ def _mobile(data: dict, role: str) -> dict:
     if role == "station":
         raise ConfigError("[mobile]: the hub's section, not a station's")
     mo = _take(data["mobile"], "mobile", {"enabled", "features", "max_requests", "max_streams", "critical_alerts", "clients", "apple_team_id",
-                                          "apple_bundle_ids", "android_package", "android_sha256"})
+                                          "apple_bundle_ids", "android_package", "android_sha256", "map_box"})
     enabled = mo.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("mobile.enabled: true or false")
@@ -646,7 +648,15 @@ def _mobile(data: dict, role: str) -> dict:
         raise ConfigError('mobile.features: "stream" needs "auth" (who may be told of a change is asked of the sign-in)')
     if "documents" in features and "auth" not in features:
         raise ConfigError('mobile.features: "documents" (site documents) needs "auth", the app\'s sign-in')
-    return dict(mobile_enabled=enabled, mobile_critical_alerts=critical,
+    if "map_base" in features and "auth" not in features:
+        raise ConfigError('mobile.features: "map_base" (the base map) needs "auth", the app\'s sign-in')
+    box = mo.get("map_box", ())
+    if box:
+        try:
+            box = parse_box(box)
+        except ValueError as e:                             # (never the value: the box is private)
+            raise ConfigError(f"mobile.map_box: {e}") from None
+    return dict(mobile_enabled=enabled, mobile_critical_alerts=critical, mobile_map_box=tuple(box),
                 mobile_features=tuple(features),
                 mobile_max_requests=whole("max_requests", DEFAULT_MAX_REQUESTS, MOBILE_REQUESTS_RANGE),
                 mobile_max_streams=whole("max_streams", DEFAULT_MAX_STREAMS, MOBILE_STREAMS_RANGE),
@@ -658,7 +668,9 @@ MOBILE_FEATURES = ("auth", "reads", "stream", "push", "incoming_page", "responde
                    # (known together, each off and without effect until its own change is in)
                    "around", "documents", "listen", "lookup", "site_info", "auto_answers", "area",
                    "dispatching", "listen_clips", "response_location", "rig_follow", "chief_cars",
-                   "driver_lists", "manning", "alert_times", "rig_signs")
+                   "driver_lists", "manning", "alert_times", "rig_signs",
+                   "map_objects", "map_outlines",
+                   "map_base")
 MOBILE_CLIENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MOBILE_HTTPS_URI = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[^\s#*?]*")    # an app link: no wildcard, no query
 MOBILE_STRINGS = {"apple_team_id": re.compile(r"[A-Z0-9]{10}"),
@@ -676,6 +688,9 @@ MOBILE_ENV = {"enabled": "SIZEUP_MOBILE_ENABLED", "features": "SIZEUP_MOBILE_FEA
 # [mobile] critical_alerts from the environment, apart from the others: a bad value means off (time-sensitive), never the
 # app's API off
 MOBILE_CRITICAL_ENV = "SIZEUP_MOBILE_CRITICAL_ALERTS"
+# [mobile] map_box from the environment ("west,south,east,north"; private: an SSM secret on the hub), apart from the
+# others too: a bad value leaves the base map unmade (the file's box, if any), never the app's API off
+MOBILE_MAP_BOX_ENV = "SIZEUP_MAP_BOX"
 
 
 def _mobile_env() -> dict:
@@ -767,10 +782,16 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
     critical = os.environ.get(MOBILE_CRITICAL_ENV, "").strip()
     if critical and critical != "none":
         mobile = {**mobile, "mobile_critical_alerts": critical == "true"}
+    box, box_note = os.environ.get(MOBILE_MAP_BOX_ENV, "").strip(), ""
+    if box and box != "none":
+        try:
+            mobile = {**mobile, "mobile_map_box": parse_box(box)}
+        except ValueError as e:
+            box_note = f"{MOBILE_MAP_BOX_ENV} is not used: {e}"
     try:
         env = _mobile_env()
         if not env:
-            return mobile
+            return {**mobile, "mobile_note": box_note} if box_note else mobile
 
         def with_env(features: list | None = None) -> dict:
             over = env if features is None else {**env, "features": features}
@@ -783,7 +804,10 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
             merged = with_env()
         if left:
             merged["mobile_note"] = f"left out of SIZEUP_MOBILE_FEATURES: {'; '.join(left)}. The others are as set"
-        return {**merged, "mobile_critical_alerts": mobile.get("mobile_critical_alerts", False)}
+        if box_note:
+            merged["mobile_note"] = "; ".join(filter(None, (merged.get("mobile_note"), box_note)))
+        return {**merged, "mobile_critical_alerts": mobile.get("mobile_critical_alerts", False),
+                "mobile_map_box": mobile.get("mobile_map_box", ())}
     except ConfigError as e:
         return {**mobile, "mobile_enabled": False, "mobile_note": f"off: a SIZEUP_MOBILE_ value is not valid ({e})"}
 

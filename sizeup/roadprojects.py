@@ -1032,6 +1032,7 @@ class RoadProjects:
         self.cache = Path(cache) if cache else None
         self.fetch, self.log, self.clock = fetch, log, clock
         self.asked = 0.0
+        self.always: Callable[[], bool] | None = None      # read with nobody looking (the app's map, #1709)
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -1110,7 +1111,7 @@ class RoadProjects:
 
     def due(self) -> list[Feed]:
         now = self.clock()
-        if now - self.asked > DEMAND_S:
+        if now - self.asked > DEMAND_S and not (self.always is not None and self.always()):
             return []
         for f in self.feeds:                                     # a "next" no schedule could set (a clock step): now
             if not isinstance(f.status["next"], (int, float)) or f.status["next"] > now + self._max_wait(f) + 60:

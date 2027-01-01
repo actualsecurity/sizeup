@@ -1,0 +1,7 @@
+version: "0123456789abcdef"
+date: "2030-01-05"
+bytes: 4500000
+sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+credit: "© OpenMapTiles © OpenStreetMap contributors"
+min_zoom: 0
+max_zoom: 14

@@ -19,14 +19,14 @@ import re
 import shutil
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as replaced
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
 from sizeup.logerr import kind as errkind
 from sizeup import addrunit, phone as phones, polly, radionames, sourcekeys, tiers, updatenotice
-from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, radiofolders, radioviews, runcards
+from sizeup.cad import airport, commonplaces, dispatcher, eta, export, feedtypes, mapview, offcall, radiofolders, radioviews, runcards
 from sizeup.cad import profiles as member_profiles
 from sizeup.cad.automode import _key as unit_key
 from sizeup.cad.store import APP_OPS
@@ -46,6 +46,7 @@ from sizeup.cad.around import Around
 from sizeup.cad.surroundings import Surroundings
 from sizeup.cad.lookup import Lookup, our_buildings
 from sizeup.cad.notif import Notif
+from sizeup.cad.mapobjects import MapObjects
 from sizeup.cad.notices import Notices
 from sizeup.cad.routenotices import RouteNotices
 from sizeup.cad.testnotice import TestNotices
@@ -318,6 +319,7 @@ class Cad:
             log(f"CAD: added {n} units from {Path(self.lists.path).name}")
         self.store.quarters_status = lambda: self.eta.quarters_status    # where a released placeholder goes (AQ)
         self.store.back_s = lambda: self.eta.back_min * 60.0             # ... and a rig of ours, by itself (offcall.py)
+        self.store.home_window = self._home_window
         released = self.store.release_stale()        # units left on a closed call's status (#232): back to free
         if released:
             log(f"CAD: released {len(released)} unit(s) left on a closed call's status: "
@@ -564,6 +566,7 @@ class Cad:
         # over its comments; a hydrant linked to it keeps it open until back in service
         self.notif = Notif(self)
         self.notices = Notices(self)                  # ... and one that stays up until its time (notices.py)
+        self.mapobjects = MapObjects(self)             # the app's map with no call open (#1709, mapobjects.py)
         self.route_notices = RouteNotices(self)       # a road closed on a rig's way to a call (routenotices.py)
         self.tests = TestNotices(self)                # a page that is only a test: a quiet notice (testnotice.py)
         # A call's building (sizeup/cad/footprints.py): the county footprint(s) its address, range or place name is, lit
@@ -1553,10 +1556,19 @@ class Cad:
 
     def to_quarters(self) -> list[str]:
         """Rigs of ours back from a call set At quarters (Store.to_quarters; Sources' ticker), each logged."""
-        done = self.store.to_quarters(self.rigs._trips_ended())
+        done = self.store.to_quarters(self.rigs._trips_ended(), self.rigs.away(self.store.units()))
         if done:
             self.log(f"CAD: back in quarters: {', '.join(done)}")
         return done
+
+    def _home_window(self, station: str, ll: list) -> float | None:
+        """How long after a release a rig with no position and nothing heard is still on its way home from ll: the maps'
+        estimate (eta.return_window_s) with the status's own margin. None: no such station."""
+        home = next((f["ll"] for f in self.firehouses if f["name"] == station), None)
+        if home is None:
+            return None
+        margin = max(self.eta.return_margin_min, offcall.MARGIN_MIN)
+        return eta.return_window_s(ll, home, replaced(self.eta, return_margin_min=margin))
 
     def expire_until(self, now: float | None = None) -> list[dict]:
         """Notices whose Until has passed closed (Store.expire_until; Sources' ticker calls this at its

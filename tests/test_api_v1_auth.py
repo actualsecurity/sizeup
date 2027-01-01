@@ -946,7 +946,10 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
         media = r.path.startswith(("/api/v1/channels", "/api/v1/clips/"))     # the recordings (#564)
         live = r.path in ("/api/v1/changes", "/api/v1/stream")
         flag = ("auth" if r in served or r.path == "/api/v1/me" else "media" if media
+                else "map_base" if r.path.startswith("/api/v1/map/base")
                  else "lookup" if r.path.startswith("/api/v1/places")
+                 else "map_outlines" if r.path.startswith("/api/v1/map/outlines")
+                 else "map_objects" if r.path.startswith("/api/v1/map/")
                 else "incoming_page" if "incoming-page" in r.path else "stream" if live
                 else "listen" if r.path.startswith("/api/v1/listen")
                 else "area" if r.path.startswith(("/api/v1/area", "/api/v1/me/area"))

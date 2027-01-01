@@ -490,6 +490,16 @@ class Rigs:
             return Sharing(True, "returning", until)
         return Sharing(False, "in_quarters" if in_quarters else "not_on_call", None)
 
+    def _away_from(self, u: dict, pos: dict) -> bool:
+        """Is this position anywhere but its firehouse (no firehouse set: anywhere)?"""
+        home = next((f["ll"] for f in self.cad.firehouses if f["name"] == u.get("station")), None)
+        return home is None or eta.haversine_km([pos["lon"], pos["lat"]], home) > mapview.AT_HOME_KM
+
+    def away(self, units: list[dict]) -> set[int]:
+        """The units a fresh position has away from their firehouse: no timer puts them in quarters (offcall.py)."""
+        pos = self.cad._positions(self.cad.clock())
+        return {u["id"] for u in units if u["name"] in pos and self._away_from(u, pos[u["name"]])}
+
     def _never_left(self, unit_id: int, clear: dict) -> bool:
         """At quarters from a release itself, not a person's word: a release says so for a rig that never went (#1655)."""
         return (clear.get("enroute_at") is None and clear.get("onscene_at") is None

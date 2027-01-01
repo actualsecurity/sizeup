@@ -1,0 +1,20 @@
+type: object
+required: [z, x, "y", format, origin, scale, version, date, credit, buildings, driveways, parking, walls]
+properties:
+  z: {type: integer}
+  x: {type: integer}
+  "y": {type: integer}
+  format: {type: string, enum: [delta-1]}
+  origin: {type: array, items: {type: number}, minItems: 2, maxItems: 2, description: "[lon, lat] of the tile's south-west corner."}
+  scale: {type: integer, description: Steps a degree. Read it; never assume it.}
+  version: {type: string, pattern: "^[0-9a-f]{16}$"}
+  date: {type: string}
+  credit: {type: string}
+  buildings: {type: array, items: {$ref: ./OutlineShape.yaml}}
+  driveways: {type: array, items: {$ref: ./OutlineShape.yaml}}
+  parking: {type: array, items: {$ref: ./OutlineShape.yaml}}
+  walls: {type: array, items: {$ref: ./OutlineShape.yaml}}
+  left_out:
+    type: array
+    description: Kinds left out of an over-large tile (their lists are empty).
+    items: {type: string, enum: [walls, parking, driveways]}

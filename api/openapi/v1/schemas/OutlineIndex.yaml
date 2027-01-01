@@ -1,0 +1,23 @@
+type: object
+required: [z, format, date, credit, tiles]
+properties:
+  z: {type: integer, description: The tiles' zoom.}
+  format: {type: string, enum: [delta-1], description: How the tiles' shapes are encoded.}
+  date: {type: string, description: "The day (UTC) the hub read the county's data, the oldest of the four layers; empty with no tiles."}
+  credit: {type: string}
+  tiles:
+    type: array
+    items:
+      type: object
+      required: [x, "y", version, bytes, bbox]
+      properties:
+        x: {type: integer}
+        "y": {type: integer}
+        version: {type: string, pattern: "^[0-9a-f]{16}$", description: Of the tile's content alone.}
+        bytes: {type: integer, description: The tile's size gzipped.}
+        bbox:
+          type: array
+          items: {type: number}
+          minItems: 4
+          maxItems: 4
+          description: "[west, south, east, north] of what the tile holds, which may reach outside the tile."
