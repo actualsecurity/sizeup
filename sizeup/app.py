@@ -1172,6 +1172,10 @@ class App:
             self.recorder.on_line = self.live.feed_line
         # Settings > Data sources (sizeup/datasources.py, #186): every pull above with its status, Refresh now and,
         # for the slow ones, the schedule the registry keeps (the admins' choices in the CAD settings).
+        # The app's own base map file (sizeup/basemap.py, #1709): made monthly by the registry below, served by /api/v1
+        from sizeup.basemap import BaseMap
+        self.base_map = BaseMap.from_config(cfg, gis=self.gis, may_write=self.fence.ok if self.fence is not None else None)
+        self.cad.base_map = self.base_map
         from sizeup import datasources
         self.datasources = datasources.build(self, log=log, choices=lambda: self.cad.settings.section(datasources.SECTION))
         self.cad.datasources = self.datasources
@@ -7639,9 +7643,10 @@ def make_server(app: App, fence=None, listener=None) -> WebServer:
                       max_requests=cfg.mobile_max_requests, max_streams=cfg.mobile_max_streams)
     if cfg.mobile_note:
         log(f"mobile: {cfg.mobile_note}")
-    from sizeup.api.v1.wire import make_auth, make_responders   # each None unless [mobile] turns it on
+    from sizeup.api.v1.wire import keep_roads_read, make_auth, make_responders   # each None unless [mobile] turns it on
     mobile_auth = make_auth(cfg, app, access, mobile, log)       # the app's sign-in (#558)
     make_responders(cfg, app, mobile, mobile_auth, log)          # responder status, duty, in the area (#567)
+    keep_roads_read(cfg, app, mobile, fence, log)               # the road feeds, for the app's map (#1709)
     if cfg.cloud_role == "hub" and mobile.allows("site_info") and getattr(app, "cad", None) is not None:
         app.cad.site_info = True            # Settings > Users offers "Add site information" (#1327)
     if cfg.cloud_role == "hub" and (short := backlog_note()):

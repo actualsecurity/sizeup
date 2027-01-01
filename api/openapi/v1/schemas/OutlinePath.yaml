@@ -1,0 +1,11 @@
+description: >
+  An area (building, driveway, parking lot): a list of rings, the FIRST the outside and the others holes in it, each a
+  flat list [x0, y0, dx1, dy1, ...] with the closing point left out. A wall: one such flat list, an open line.
+  lon = origin[0] + x / scale, lat = origin[1] + y / scale.
+oneOf:
+  - type: array
+    items: {type: array, items: {type: integer}, minItems: 6}
+    minItems: 1
+  - type: array
+    items: {type: integer}
+    minItems: 4

@@ -316,6 +316,10 @@ critical_alerts = false
 # features = []
 # max_requests = 8
 # max_streams = 128
+# map_box: the area of the app's own base map (feature "map_base", which needs "auth"; docs/mobile-api.md section 5.7):
+# [west, south, east, north] in degrees, at most about half a degree a side. PRIVATE: it says where you are, so on the
+# hub it is SIZEUP_MAP_BOX ("west,south,east,north") from an SSM secret, not this file.
+# map_box = []
 # The app's sign-in (#558, docs/mobile-api.md section 3.3): needs `enabled = true`, `features = ["auth"]` and a token key,
 # which is NOT in this file: SIZEUP_MOBILE_TOKEN_KEYS (`kid:secret`, a second entry during a rotation) from an SSM secret,
 # set by a person. Unset, the sign-in stays off. Needs Cloudflare Access ([cloud] access_team, access_aud). Bounds
@@ -341,6 +345,9 @@ critical_alerts = false
 # "rigs" in `features` (with "auth"): a phone says where its rig is while it is on a call, and the app's map draws the
 # rigs (#1285, docs/mobile-api.md section 6.1). Also needs the switch and a tie in Settings.
 # "rig_choice" (with "responders"): drivers and officers going to the station say which firehouse and which rig.
+# "map_outlines" (with "auth"): building outlines with house numbers, driveways, parking lots and walls for the app's map.
+# "map_objects" (with "reads"): what is on the app's map with no call open: road closures, notices, hydrants, firehouses
+#   and, with "site_info", which buildings have site information. Off.
 # "alert_times" (with "auth" and "push"): the app says how long its alerts took to arrive; Health > Feeds shows median and
 # slowest per kind (#1431, docs/mobile-api.md section 4.3).
 # "driver_lists" (with "rig_choice"): an admin sets the rigs a person drives (Settings > Users), and that person is offered

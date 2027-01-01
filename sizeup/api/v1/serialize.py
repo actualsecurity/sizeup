@@ -339,11 +339,16 @@ def incident_detail(full: dict, premise: list, preplan: list, radio: list, units
     return out
 
 
-def _hydrant(h: dict) -> dict:
-    """tested_class and assumed_class apart: an assumed one can't be shown as tested by mistake."""
+def hydrant_facts(h: dict) -> dict:
+    """What a hydrant is, on a call and on the map (#1709). tested_class and assumed_class apart: an assumed one can't
+    be shown as tested by mistake."""
     return {"id": str(h["key"]), "number": h.get("number") or "", "status": h.get("status") or "",
             "tested_class": h.get("cls") or None, "assumed_class": h.get("cls_assumed") or None,
-            "flow_gpm": h.get("gpm"), "lay": h.get("lay"), "straight_ft": h["straight_ft"], "lat": h["lat"], "lon": h["lon"]}
+            "flow_gpm": h.get("gpm"), "lat": h["lat"], "lon": h["lon"]}
+
+
+def _hydrant(h: dict) -> dict:
+    return {**hydrant_facts(h), "lay": h.get("lay"), "straight_ft": h["straight_ft"]}
 
 
 def _past_call(r: dict, lists=None) -> dict:
@@ -393,7 +398,8 @@ def _around(parts: dict, lists=None) -> dict:
 def size_up(inc: dict, parts: dict, failed: list[str], lists=None) -> dict:
     """What is around a call (no rev yet)."""
     documents = {"documents": parts["documents"]} if "documents" in parts else {}     # absent: the feature is off
-    return {"incident_id": sid(inc["id"]), **_around(parts, lists), **documents, "failed": failed}
+    outlines = {"outline_ids": parts["outline_ids"]} if "outline_ids" in parts else {}
+    return {"incident_id": sid(inc["id"]), **_around(parts, lists), **documents, **outlines, "failed": failed}
 
 
 def place(p: dict, pid: str) -> dict:

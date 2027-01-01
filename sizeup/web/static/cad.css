@@ -172,6 +172,7 @@
   .q-merge { margin-block-start: var(--s-1); font-weight: 700; }
   .qmerge { margin-block: var(--s-1); font-weight: 700; }
   .qmerge[hidden] { display: none; }
+  .q-rate { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
   /* a page that may be this call's second copy, inside the call's card (sizeup/cad/pagenest.py): "Same call?", what the
      page heard, its audio, Merge or Separate. Boxed and accented so it is never missed. */
   .q-nest { margin-block-start: var(--s-1); padding: var(--s-1) var(--s-2); border: 1px solid var(--warn, #E0A030);

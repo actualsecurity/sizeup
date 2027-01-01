@@ -521,6 +521,8 @@ class PreplanDocs:
             self.gen += 1
         with self.db.lock:
             self.db.rev += 1
+        if (site_map := getattr(self.cad, "mapobjects", None)) is not None:
+            site_map.edited()                      # the app's map places the changed row now, not at its next ask
 
     def _fields(self, body: dict, partial: bool) -> dict:
         f: dict = {}

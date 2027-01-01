@@ -367,7 +367,8 @@ GET  /api/cad/stations                    Settings > Station > Stations (sizeup/
                                           health, token it came on, #1069) and which is the hub's; never a hash.
                                           The hub's only; a signed-in admin only
 POST /api/cad/stations                    {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
-                                          delete {id} (a revoked one)}: a signed-in admin only. add / rotate answer
+                                          delete {id} (a revoked one) | listen {id} | stop {id} (a second station let
+                                          in to listen, #1071)}: a signed-in admin only. add / rotate answer
                                           {token, status_token} (no-store), the one time they are shown. In the
                                           Settings audit (System) and the person's activity: the action and id, no token
 GET  /api/cad/tapout                      Settings > Platform > Stations > Tapout (sizeup/cloud/tapout.py): the ring

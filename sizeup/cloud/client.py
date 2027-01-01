@@ -241,7 +241,7 @@ class HubClient:
                     # the hub refused this station's token (sizeup/cloud/stations.py): what and what to do, never the token
                     raise HubError(f"hub refused this station ({reason}): {msg}"
                                    + (f" · {REFUSED_HINT[reason]}" if reason in REFUSED_HINT else ""), r.status,
-                                   reason=reason)
+                                   reason=reason, body=doc if isinstance(doc, dict) else None)
                 # Cloudflare Access answers a missing/expired service token with a login page (302/403 HTML)
                 raise HubError(f"hub said {r.status}: {msg}", r.status, retry_after(r.getheader("Retry-After")), reason,
                                doc if isinstance(doc, dict) else None)

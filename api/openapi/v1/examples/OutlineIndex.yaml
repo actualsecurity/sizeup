@@ -1,0 +1,6 @@
+z: 15
+format: delta-1
+date: "2026-01-02"
+credit: Westchester County GIS
+tiles:
+  - {x: 100, "y": 200, version: 0123456789abcdef, bytes: 412, bbox: [10.0001, 20.0001, 10.0009, 20.0006]}
