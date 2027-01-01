@@ -21,6 +21,11 @@ off under 300 Hz. So the tone is found and notched:
               TONE_SPREAD_SOFT_HZ only within TONE_SPREAD_REL of it. Voice doesn't pass: its harmonics move with the
               pitch and stop between words (a monotone 1-2 s one moves ~4%: 10-12 Hz at 250-480 Hz, under 12 Hz but
               over 2%).
+    harmonics a found tone's 2x, 3x ... (the AM detector's beat isn't a sine): a peak HARM_OVER_DB (6 dB) over its
+              neighbourhood is enough there, in the same share of the frames (HPN Tower, 2026-12-03: a 3rd harmonic
+              under the voice was over 10 dB in under half the frames, and stayed in the clip at +14 dB), frame by
+              frame at h x the tone's frequency and moving no more than h x it. It never notches a transmission
+              the rule above left alone; on a held vowel's harmonic taken for a tone it adds that voice's harmonics
     notch     each tone (TONE_MAX at most, the strongest first) with a notch of Q TONE_Q (10 Hz wide at 300 Hz),
               widened to the tone's own drift, applied zero-phase (|H|^2, as a forward-backward IIR notch) on the
               whole clip's spectrum, padded so it doesn't wrap. Nothing found: the audio comes back untouched.
@@ -44,6 +49,12 @@ TONE_SPREAD_SOFT_HZ = 9.0      # ... and over this only if within TONE_SPREAD_RE
 TONE_SPREAD_REL = 0.02         #     moves ~4% (10-12 Hz at 250-480 Hz); the real beats 0.3-11 Hz, 2.8% at most
 TONE_MIN_S = 0.5               # and there this long at least
 TONE_MAX = 6                   # notches at most
+HARM_OVER_DB = 6.0             # a found tone's harmonic (2x, 3x ... its frequency): a peak this far over its
+                               # neighbourhood is enough, in the same share of the frames (the voice under a weak
+                               # 3rd harmonic held it under TONE_OVER_DB in half the frames: HPN Tower, 2026-12-03) ...
+HARM_OFF_REL = 0.002           # ... its frequency (p50, frame by frame) within this share of h x the tone's (half a bin
+                               # at least) ...
+HARM_SPREAD_HZ = 3.0           # ... and its spread (p10-p90) within h x the tone's and this
 TONE_Q = 30.0                  # notch Q: f / Q wide (-3 dB), 10 Hz at 300 Hz
 
 
@@ -77,17 +88,23 @@ def find_tones(audio: np.ndarray, rate: int = 16000, span: tuple[int, int] | Non
     k = max(2, int(round(TONE_NEIGH_HZ / df)))
     pad = np.pad(D, ((0, 0), (k, k)), mode="edge")
     base = np.median(np.lib.stride_tricks.sliding_window_view(pad, 2 * k + 1, axis=1), axis=2)
-    pk = np.zeros(D.shape, bool)
-    pk[:, 1:-1] = (D[:, 1:-1] >= D[:, :-2]) & (D[:, 1:-1] >= D[:, 2:]) & (D[:, 1:-1] - base[:, 1:-1] > TONE_OVER_DB)
-    near = pk.copy()                                    # a peak within +/-1 bin (a tone between two bins, or drifting)
-    near[:, 1:] |= pk[:, :-1]
-    near[:, :-1] |= pk[:, 1:]
+    local = np.zeros(D.shape, bool)
+    local[:, 1:-1] = (D[:, 1:-1] >= D[:, :-2]) & (D[:, 1:-1] >= D[:, 2:])
+    w = min(nfr, max(1, int(round(TONE_WINDOW_S * rate / TONE_HOP))))
+
+    def presence(over: float) -> tuple[np.ndarray, np.ndarray]:
+        """Peaks `over` dB over their neighbourhood, +/-1 bin (a tone between two bins, or drifting); and each bin's
+        share of the frames with one: of the whole clip, or of any TONE_WINDOW_S of it."""
+        pk = local & (D - base > over)
+        near = pk.copy()
+        near[:, 1:] |= pk[:, :-1]
+        near[:, :-1] |= pk[:, 1:]
+        c = np.concatenate((np.zeros((1, near.shape[1])), np.cumsum(near, axis=0)))
+        return near, np.maximum(((c[w:] - c[:-w]) / w).max(axis=0), near.mean(axis=0))
+
+    near, share = presence(TONE_OVER_DB)
     inband = (f >= TONE_BAND[0]) & (f <= TONE_BAND[1])
     # present in TONE_PRESENT of the frames: of the whole clip, or of any TONE_WINDOW_S of it
-    w = min(nfr, max(1, int(round(TONE_WINDOW_S * rate / TONE_HOP))))
-    c = np.concatenate((np.zeros((1, near.shape[1])), np.cumsum(near, axis=0)))
-    share = ((c[w:] - c[:-w]) / w).max(axis=0)
-    share = np.maximum(share, near.mean(axis=0))
     need = max(TONE_MIN_S * rate / TONE_HOP, 1)
     cand = np.where(inband & (share >= TONE_PRESENT) & (near.sum(axis=0) >= need))[0]
     if not len(cand):
@@ -112,6 +129,31 @@ def find_tones(audio: np.ndarray, rate: int = 16000, span: tuple[int, int] | Non
         found.append((float(level[i]), float(p50), float(p90 - p10)))
         if len(found) >= TONE_MAX:
             break
+    if found and len(found) < TONE_MAX:
+        # a tone's harmonics (the AM detector's beat isn't a sine): a weaker peak at 2x, 3x ... its frequency is one
+        near2, share2 = presence(HARM_OVER_DB)
+        for _l, f0, sp in sorted(found, reverse=True):
+            for h in range(2, int(TONE_BAND[1] // f0) + 1):
+                i = int(round((h * f0 - f[0]) / df))
+                if len(found) >= TONE_MAX or i >= len(f) - 1:
+                    break
+                if any(abs(i - j) <= 3 for j in taken):
+                    continue                             # (found already, or a tone's own)
+                lo, hi = max(1, i - 1), min(len(f) - 2, i + 1)
+                rows = np.where(near2[:, lo:hi + 1].any(axis=1))[0]
+                if share2[lo:hi + 1].max() < TONE_PRESENT or len(rows) < need:
+                    continue
+                # steady where it should be: frame by frame, its peak (+/-1 bin, interpolated) at h x the tone's
+                # frequency, and moving no more than h x the tone does (a voice's harmonic passing there moves more)
+                j = lo + np.argmax(D[rows, lo:hi + 1], axis=1)
+                a, b, cc = D[rows, j - 1], D[rows, j], D[rows, j + 1]
+                den = a - 2 * b + cc
+                frac = np.where(np.abs(den) > 1e-9, 0.5 * (a - cc) / np.where(np.abs(den) > 1e-9, den, 1), 0.0)
+                p10, p50, p90 = np.percentile(f[j] + np.clip(frac, -1, 1) * df, (10, 50, 90))
+                if abs(p50 - h * f0) > max(df / 2, HARM_OFF_REL * h * f0) or p90 - p10 > h * sp + HARM_SPREAD_HZ:
+                    continue
+                taken.append(i)
+                found.append((float((P[rows, lo:hi + 1]).sum()), float(p50), float(p90 - p10)))
     return [(fr, sp) for _l, fr, sp in sorted(found, reverse=True)]
 
 
