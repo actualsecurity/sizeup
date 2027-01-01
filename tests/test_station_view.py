@@ -233,3 +233,81 @@ def test_a_known_stations_revoked_token_is_always_told_why_and_the_station_says_
         c.request("GET", "/api/station/hello")
     assert e.value.status == 429 and "rate_limited" in str(e.value) and "SIZEUP_STATION_TOKEN" in str(e.value)
 
+
+
+def test_a_hub_restart_keeps_the_last_row_of_a_station_that_stays_away(tmp_path, monkeypatch):
+    clock = Clock()
+    path = tmp_path / "hub.sqlite"
+    mdb = MonitorDb(path)
+    puts = []
+    real = mdb.put
+    monkeypatch.setattr(mdb, "put", lambda k, v: (puts.append(k), real(k, v))[1])
+    v = StationView(mdb, clock=clock)
+
+    def post():
+        v.seen("st-spare", "own", accepted=False)
+        v.observe("st-spare", status(), hub_build=HUB_BUILD)
+
+    post()
+    for _ in range(20):
+        clock.t += 10
+        post()
+    assert puts.count(sv.META_ROWS) == 1                                 # seldom, not with each post
+    clock.t += sv.KEEP_S
+    post()
+    last, before = clock.t, v.row("st-spare", HUB_BUILD)
+    assert puts.count(sv.META_ROWS) == 2
+    clock.t += 17 * 3600
+    puts.clear()
+    v2 = StationView(mdb, clock=clock)                                   # the hub restarted
+    r = v2.row("st-spare", HUB_BUILD)
+    assert r["seen"] == last and r["accepted"] is False and puts == []   # nothing written at the start
+    assert all(r[k] == before[k] for k in ("build", "host", "cpu_pct", "mem_pct", "dongles", "caps"))
+    assert "uptime_s" not in r and "age_s" not in r["outbox"]            # it is away: neither goes on
+    assert v2.row("st-never") == {}
+    v2.seen("st-spare", "own", accepted=False)                           # back: its own word again
+    v2.observe("st-spare", status(version={"build": HUB_BUILD}), hub_build=HUB_BUILD)
+    assert v2.row("st-spare", HUB_BUILD)["build"] == HUB_BUILD and v2.row("st-spare")["seen"] == clock.t
+    v2.forget("st-spare")
+    assert StationView(mdb, clock=clock).row("st-spare") == {}           # deleted: gone for good
+
+
+def test_saved_rows_that_cannot_be_read_are_none(tmp_path):
+    mdb = MonitorDb(tmp_path / "hub.sqlite")
+    for bad in ("nonsense", "[]", '{"st-a": 3}', '{"st-a": {"seen": "x"}}', '{"st-a": {"seen": 5, "brief": 7}}'):
+        mdb.put(sv.META_ROWS, bad)
+        r = StationView(mdb, clock=Clock()).row("st-a")
+        assert r == {} or r["seen"] == 5
+    v = StationView(mdb, clock=Clock())
+    v.seen("st-b", "own")
+    v.observe("st-b", status(version={"build": OLD_BUILD}))
+    assert v.row("st-b")["build"] == OLD_BUILD and "st-b" in json.loads(mdb.get(sv.META_ROWS))
+
+
+def test_saved_rows_are_bounded(tmp_path):
+    clock = Clock()
+    mdb = MonitorDb(tmp_path / "hub.sqlite")
+    v = StationView(mdb, clock=clock)
+    for i in range(sv.STATIONS_MAX + 5):
+        clock.t += 1
+        v.seen(f"st-{i}", "own")
+        v.observe(f"st-{i}", status())
+    kept = json.loads(mdb.get(sv.META_ROWS))
+    assert len(kept) == sv.STATIONS_MAX and "st-0" not in kept
+
+
+def test_a_refused_station_is_offline_not_never_after_a_hub_restart(tmp_path):
+    mdb = MonitorDb(tmp_path / "hub.sqlite")
+    old = Clock(1_700_000_000.0)
+    v = StationView(mdb, clock=old)
+    v.seen("st-spare", "own", accepted=False)
+    v.observe("st-spare", status(version={"build": OLD_BUILD}))
+    hub = HubRun(hub_cfg(tmp_path))
+    try:
+        h = hub.app.hub
+        h.view.mdb.put(sv.META_ROWS, mdb.get(sv.META_ROWS))
+        live = h.station_live("st-spare")
+        assert live["state"] == "offline" and live["seen"] == old.t and live["build"] == OLD_BUILD
+        assert h.station_live("st-never")["state"] == "never"
+    finally:
+        hub.close()

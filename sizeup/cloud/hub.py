@@ -900,7 +900,7 @@ class Hub:
 
     def station_live(self, sid: str) -> dict:
         """Settings > Station > Stations: one station's row (#1069). state: online | offline | refused (a second station
-        until multi-station: seen, its posts refused) | never (not seen since the hub started)."""
+        until multi-station: seen, its posts refused) | never (no post of it seen; a hub restart doesn't forget one)."""
         out = self.view.row(sid, self.build)
         now = time.time()
         if sid and sid == self.stations.primary_id():
