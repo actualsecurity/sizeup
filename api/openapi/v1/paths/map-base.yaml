@@ -1,0 +1,60 @@
+get:
+  operationId: getBaseMap
+  summary: The app's own base map file, what there is
+  description: >
+    The base map the app keeps on the phone and draws with no signal (docs/mobile-api.md section 5.7). The app asks
+    now and then and fetches the file only when `version` differs from its copy's. Takes no parameters.
+  parameters:
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The file the hub has.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string, const: "private, no-cache"}
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/BaseMap.yaml
+          example:
+            $ref: ../examples/BaseMap.yaml
+    "304":
+      description: Not modified. No body.
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "not_found: the hub has no file yet, or mobile or the feature is off. Keep the copy there is."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "rate_limited, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "updating, busy or unavailable, with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

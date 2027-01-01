@@ -1,0 +1,25 @@
+type: object
+required: [version, date, bytes, sha256, credit, min_zoom, max_zoom]
+properties:
+  version:
+    type: string
+    pattern: "^[0-9a-f]{16}$"
+    description: Names the file; another one is another version.
+  date:
+    type: string
+    description: The day of the map data (YYYY-MM-DD), how old the copy is. Empty if the source did not say.
+  bytes:
+    type: integer
+    minimum: 1
+    description: The file's size.
+  sha256:
+    type: string
+    pattern: "^[0-9a-f]{64}$"
+    description: Of the whole file, to check a download.
+  credit:
+    type: string
+    description: Show it with the map.
+  min_zoom:
+    type: integer
+  max_zoom:
+    type: integer

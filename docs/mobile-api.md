@@ -1733,6 +1733,53 @@ layers the hub already holds, the department's own buildings over the county's. 
   to an hour, the old copy serving. `503 unavailable` until the first is made after a start; `404 not_found` for a tile with nothing. A tile
   over 768 KB of JSON leaves whole kinds out (walls first) and names them in `left_out`.
 
+### 5.7 The app's own base map (#1709)
+
+Streets, names, water and rail in the app's own style, kept on the phone so that the map draws with no signal
+(`sizeup/basemap.py`, `sizeup/api/v1/basemap.py`). Behind a feature of its own, `map_base` (it needs `auth`; off by
+default). A signed-in device, role `read`.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/map/base` | what there is: `version`, `date`, `bytes`, `sha256`, `credit`, `min_zoom`, `max_zoom` (`schemas/BaseMap.yaml`); 404 while the hub has no file |
+| `GET /api/v1/map/base/{version}` | the file |
+
+- **The file** is one PMTiles v3 file of gzipped vector tiles in the OpenMapTiles schema, zoom 0 to 14 (higher zooms
+  are drawn from 14), without the `poi` layer (`housenumber` stays).
+- **Buildings.** The app draws the hub's own outlines (the county's and the department's). The file's `building` layer
+  (zoom 14 tiles only, plain shapes, no attributes; draw it from zoom 15, as the outlines) holds only the OpenStreetMap
+  buildings the hub has **no** outline of, so that streets outside that area aren't bare. Each shape is decided by itself: one that overlaps an outline, lies in one,
+  holds one or comes within 2 m of one is left out (the two sources are a metre or two apart: better one house missing
+  than one drawn twice). A shape cut by a tile's edge is decided part by part. A building the department adds is taken
+  into account at the next build (monthly, or Refresh now), not at once.
+- **The app** asks for the version now and then, fetches a new one when it differs (a broken download goes on with
+  `Range` and `If-Range`), checks the `sha256`, and keeps the old file until the new one is whole. A version's bytes
+  never change (`private, max-age=31536000, immutable`). At most 2 downloads a device and 8 in all; the next is 503.
+- **Credit**, shown with the map: "© OpenMapTiles © OpenStreetMap contributors". The data is ODbL (OpenStreetMap), the
+  schema CC-BY (OpenMapTiles).
+- **The source** is the weekly planet PMTiles file OpenFreeMap offers for download. Once a month the hub reads parts
+  of it by HTTP ranges (only the box's tiles), on one paced connection, with a User-Agent that names no one. This is not
+  an "offline download" in the sense of their [terms](https://openfreemap.org/tos/), which a user starts; the hub keeps
+  itself to the numbers of those limits (at most 3,000 tiles and 50 MB) as a courtesy.
+- **The box is private** and is in no file of this repository: `[mobile] map_box = [west, south, east, north]`, on the
+  hub `SIZEUP_MAP_BOX` (`west,south,east,north`, an SSM parameter). A bad value leaves only the map unmade. Nothing
+  logs it.
+- **When:** Settings > Data sources > "Base map (the app's)": monthly, in the quiet hours (an admin can change the
+  interval, or Refresh now); at once when there is no file, or the box, the file's format or the county's buildings
+  changed. It waits until the county's buildings are loaded. Only the leading hub runs it, in a process of its own
+  (niced, CPU, memory and time limited), never on a request. What it wrote is read back and checked (every tile of the
+  box, the layers, the size) before it replaces the file in use; a failure keeps that file, says so in one log line and
+  is tried again no sooner than a day later, across restarts too (Refresh now goes at once).
+- **After a change of box** the old file is served until the new one is made: intended, a map of the old area is better
+  than none.
+- **Restarts:** the file is in the state folder (`basemap/base.pmtiles`) with a copy in S3 (`sizeup/cachesync.py`), so
+  a new task fetches nothing.
+- **By hand:** `python -m sizeup.basemap --out base.pmtiles --box W,S,E,N`.
+
+**Switching on:** make the parameter `/sizeup-hub/map-box`, then name it in `deploy/aws/taskdef.json` as
+`SIZEUP_MAP_BOX` (in that order: a task does not start while a parameter it names is missing), then add `map_base` to
+`SIZEUP_MOBILE_FEATURES`.
+
 ---
 
 ## 6. Location from phones
@@ -2399,7 +2446,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects, map_outlines (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects, map_outlines, map_base (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), `map_base` (with `auth`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

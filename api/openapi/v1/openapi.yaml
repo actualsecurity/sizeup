@@ -70,6 +70,10 @@ paths:
     $ref: ./paths/listen-keep.yaml
   /api/v1/listen/{listen_id}/end:
     $ref: ./paths/listen-end.yaml
+  /api/v1/map/base:
+    $ref: ./paths/map-base.yaml
+  /api/v1/map/base/{version}:
+    $ref: ./paths/map-base-version.yaml
   /api/v1/me:
     $ref: ./paths/me.yaml
   /api/v1/me/push:
