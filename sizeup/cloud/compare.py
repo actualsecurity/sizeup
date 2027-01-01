@@ -119,7 +119,8 @@ class Compare:
     # -- the admins' table ---------------------------------------------------------------------------------------------
 
     def report(self) -> dict:
-        """GET /api/cad/health/copies: {on, at, stations: [id], rows: Copies.report() of those stations}; kept REPORT_S."""
+        """GET /api/cad/health/copies: {on, at, stations: [id], rows: Copies.report() of those stations,
+        each with its channel's name}; kept REPORT_S."""
         c = self.hub.copies
         if c is None or not hasattr(c, "report"):
             return {"on": False, "stations": [], "rows": []}
@@ -132,7 +133,7 @@ class Compare:
             for r in c.report():
                 r["stations"] = [s for s in r["stations"] if s["station"] in ids]     # (not one that is gone)
                 if r["stations"]:
-                    rows.append(r)
+                    rows.append({"name": self.hub._live_name(r["channel"]), **r})
             out = {"on": True, "at": time.time(), "stations": ids, "rows": rows}
             self._report = (now, out)
             return out

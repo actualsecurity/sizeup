@@ -865,7 +865,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
             if access_log is None:
                 return
             path, code = urlsplit(self.path).path, int(code) if str(code).isdigit() else 0
-            if path == "/healthz" or (code < 400 and (path in ("/api/state", "/api/cad/state", "/api/cad/whoami", "/api/cad/health",
+            if path == "/healthz" or (code < 400 and (path in ("/api/state", "/api/cad/state", "/api/cad/whoami", "/api/cad/health", "/api/cad/health/copies",
                                                                    "/api/cad/datasources", "/api/session", "/api/live/want",
                                                                    "/api/cad/responders")
                                                       or path.startswith("/api/station/"))):
