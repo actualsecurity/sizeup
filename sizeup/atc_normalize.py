@@ -13,7 +13,7 @@ improves old rows too). From shortfinal's tidy() / fix_facilities() (its core/st
                 European airports): "Westchester Tower" (and Ground). A word is replaced only right before "tower" /
                 "ground", only when it sounds like Westchester or is a known mishearing (data/atc/normalize.json).
     digits      spoken digits to numerals in runs ("three four" -> "34", "niner" -> 9); "3-4" -> "34".
-    phrases     "clear to land(ing)", "climb to land" -> "cleared to land"; "clear(ed) for take off" -> "cleared for
+    phrases     "clear to land(ing)", "clear land", "climb to land" -> "cleared to land"; "clear(ed) for take off" -> "cleared for
                 takeoff"; "line up in wait" -> "line up and wait".
     approaches  HPN's instrument approaches (FAA CIFP in data/airport/khpn_procedures.geojson): ILS 16/34, LOC 16/34,
                 RNAV (GPS) Y 16/34, RNAV (RNP) Z 16/34. "R nav", "RNA", "RNF", "Rav", "arnav", "rn of" + Yankee/Zulu +
@@ -135,6 +135,7 @@ def _digits(t: str) -> str:
 
 _PHRASES = [
     (re.compile(r"\b(?:clear(?:ed)?|clearly|climb|cleaned) to (?:land(?:ing)?|lane)\b", re.I), "cleared to land"),
+    (re.compile(r"\bclear(?:ed)? land\b", re.I), "cleared to land"),      # ("34, clear land": 366 of 1,460 on HPN Tower, #1733)
     (re.compile(r"\bclear(?:ed)? for (?:the )?take[\s-]?off\b", re.I), "cleared for takeoff"),
     (re.compile(r"\bclear for the\b", re.I), "cleared for the"),
     (re.compile(r"\bline up (?:in|an|and) (?:wait|weight|weigh)\b", re.I), "line up and wait"),
