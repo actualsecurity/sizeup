@@ -43,10 +43,12 @@ ExecStart=/usr/local/lib/sizeup/start-station
 Restart=always
 RestartSec=5
 # 45 s: a reception test's dongle goes back on its job first (it can wait on the trunk-recorder service, #410),
-# then the requests in flight drain (10 s), then the radios stop.
+# then the requests in flight drain (10 s), then speech-to-text gets up to 8 s (#1623), then the radios stop.
 TimeoutStopSec=45
-# rtl_fm is its child: stopped and restarted with it (trunk-recorder isn't: sizeup-trunk-recorder.service).
-KillMode=control-group
+# rtl_fm is its child: stopped and restarted with it (trunk-recorder isn't: sizeup-trunk-recorder.service). mixed: only
+# sizeup gets the SIGTERM. It keeps the radios on while whisper finishes what waits, then stops them itself (App.stop,
+# #1623); control-group stopped every rtl_fm at once: a gap of some seconds more. What is left when it ends is killed.
+KillMode=mixed
 LimitNOFILE=65536
 # Ahead of anything else on the box (apt, updates), radios first.
 Nice=-5

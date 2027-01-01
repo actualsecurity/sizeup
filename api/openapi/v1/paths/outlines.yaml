@@ -1,0 +1,68 @@
+get:
+  operationId: listOutlines
+  summary: The map tiles that have outlines
+  description: >
+    Every tile (Web Mercator, zoom 15) that has outlines, with its version. The app keeps a copy of each tile it wants and
+    reads one only when its version differs from its copy's. A shape is in one tile only (by the middle of its box), so a
+    view needs every tile whose `bbox` touches it. Takes no parameters.
+  parameters:
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The list; empty when the hub has no such data.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=3600
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/OutlineIndex.yaml
+          example:
+            $ref: ../examples/OutlineIndex.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=3600
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Not made yet since the hub started, a deploy handover or busy (unavailable, updating, busy), with Retry-After: keep the copy you have and ask again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

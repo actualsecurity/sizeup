@@ -1,7 +1,7 @@
 """A rig off a call: At quarters when it never went, Available until it is back when it did (#1655)."""
 import pytest
 
-from sizeup.cad import offcall, rigs
+from sizeup.cad import eta, mapview, offcall, rigs
 from sizeup.cad.service import Cad, Settings
 from tests.test_auto_release import own_call, wait
 from tests.test_dispatch_modes import AutoRig
@@ -388,3 +388,83 @@ def test_a_rig_back_in_quarters_leaves_nothing_open_and_its_late_talk_puts_nothi
     assert r.status("E61") == "AQ" and r.status("E62") == "AQ"
     assert inc["auto"]["responding_asks"] == []
     assert not [a for a in inc["assignments"] if not a["cleared_at"] or a.get("unconfirmed")]
+
+
+# -- by the drive home, when nothing says where it is (#1703) ---------------------------------------------------
+
+NEAR = (41.0100, -73.6700)          # about a kilometre from Headquarters
+FAR = (41.6000, -73.6700)           # a longer drive than the hour
+MARGIN = offcall.MARGIN_MIN * 60.0
+
+
+def went_and_cleared(c, clock, at=NEAR):
+    """E60, housed at Headquarters, went to a call at `at` (None: no point on the map) and was released. -> the drive."""
+    c.unit_station(uid(c, "E60"), {"station": "PCFD Headquarters"})
+    a = _event_with(c, ["E60"], clock)
+    with c.store.tx() as db:
+        db.execute("UPDATE incidents SET lat = ?, lon = ? WHERE id = ?", (*(at or (None, None)), a["id"]))
+    set_status(c, "E60", "RS")
+    clock.t += 300
+    close(c, a["id"])
+    assert status(c, "E60") == "AV"
+    home = next(f["ll"] for f in c.firehouses if f["name"] == "PCFD Headquarters")
+    return eta.drive_s([at[1], at[0]], home, c.eta) if at else 0.0
+
+
+def put(c, clock, lat, lon):
+    c.positions = lambda: {"E60": {"lat": lat, "lon": lon, "at": clock.t}}
+
+
+def test_at_quarters_after_the_drive_home_and_its_margin(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    drive = went_and_cleared(c, clock)
+    clock.t += drive + MARGIN - 2
+    assert c.to_quarters() == []
+    clock.t += 3
+    assert c.to_quarters() == ["E60"] and status(c, "E60") == "AQ"
+
+
+@pytest.mark.parametrize("at", [FAR, None])
+def test_the_hour_is_the_most_and_is_for_a_call_with_no_point(tmp_path, at):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    went_and_cleared(c, clock, at)
+    clock.t += HOUR - 1
+    assert c.to_quarters() == []
+    clock.t += 1
+    assert c.to_quarters() == ["E60"]
+
+
+def test_zero_turns_the_estimate_off_too(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    went_and_cleared(c, clock)
+    c.store.back_s = lambda: 0.0
+    clock.t += 9 * HOUR
+    assert c.to_quarters() == []
+
+
+def test_heard_out_since_the_release_gets_the_hour(tmp_path, monkeypatch):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    went_and_cleared(c, clock)
+    heard_at = clock.t
+    monkeypatch.setattr(offcall, "heard", lambda rows, uid, since: heard_at)
+    clock.t += HOUR - 1
+    assert c.to_quarters() == []
+    clock.t += 1
+    assert c.to_quarters() == ["E60"]
+
+
+def test_a_fresh_position_away_from_home_stops_every_timer(tmp_path):
+    clock = Clock()
+    c = cad(tmp_path, clock)
+    went_and_cleared(c, clock)
+    for _ in range(3):
+        clock.t += HOUR
+        put(c, clock, *NEAR)
+        assert c.to_quarters() == []
+    clock.t += mapview.POSITION_MAX_AGE_S + 1                       # the phone went quiet: from the release again
+    c.positions = lambda: {"E60": {"lat": NEAR[0], "lon": NEAR[1], "at": clock.t - mapview.POSITION_MAX_AGE_S - 1}}
+    assert c.to_quarters() == ["E60"]

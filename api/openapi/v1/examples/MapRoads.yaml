@@ -1,0 +1,37 @@
+closures:
+  - id: "wzdx:example-1"
+    kind: roadwork
+    closure: lanes
+    text: "Lane closure: Example Ave until 3:00 PM (WZDx)"
+    road: Example Ave
+    from: 1799990000
+    until: 1800003600
+    updated: null
+    source: WZDx
+    on_map: shape
+    geometry: {type: LineString, coordinates: [[20.0, 10.0], [20.001, 10.0]]}
+    lat: 10.0
+    lon: 20.001
+checked_at: 1799999100
+local_checked: true
+not_dated: 1
+sources:
+  - {id: 511ny, name: 511NY, checked_at: 1799999100, current: true, closures: true}
+coverage: "Road closures checked with 511NY, local streets included."
+notices:
+  - incident_id: "12"
+    what: Road closure
+    kind: ROAD
+    title: "Road closure until 18:00, Sample Rd"
+    from: 1799990000
+    until: 1800010000
+    open_ended: false
+    place: Sample Rd
+    address: Sample Rd
+    on_map: none
+    lat: null
+    lon: null
+truncated: []
+failed: []
+rev: 0123456789abcdef
+server_time: 1800000000

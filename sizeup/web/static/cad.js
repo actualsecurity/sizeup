@@ -755,7 +755,7 @@ function fillQueueItem(li, inc) {
   if (inc.location_qualifier) addr.title = qualTitle(inc.location_qualifier, addrUnit(inc));
   li.replaceChildren(head, type, addr);
   if (inc.worse && isOpen(inc)) li.append(el("div", "qs q-worse", worseText(inc.worse)));   // it turned worse
-  for (const u of (!BOARD && canDo("dispatch") && inc.upgraded_by) || []) li.append(upgradeRow(u));
+  li.append(...joinedRows(inc));                            // pages now on this call: how likely (#1707), and apart
   const ap = airportLine(inc);
   if (ap) li.append(el("div", "qs ap-line", ap));       // the tower's facts on an airport event (#105)
   const rl = globalThis.Responding && Responding.line(inc);   // who is coming, counted (responders.js)
@@ -776,6 +776,7 @@ function fillQueueItem(li, inc) {
     const mo = inc.merge_offer;          // the CAD feed's event this page may be (sizeup/cad/pagematch.py): one tap
     if (mo && !BOARD && canDo("dispatch")) li.append(mergeRow(inc, "qs q-merge"));
     else li.append(el("div", "qs dim", mo ? offerText(mo) : "Accept or Dismiss"));
+    li.append(...ratingRows(inc, "qs q-rate"));
   } else if (!inc.emergency && isOpen(inc)) {
     const u = untilInfo(inc);
     if (u && !(inc.notice && inc.notice_info)) li.append(Object.assign(el("div", u.warn ? "qs warn" : "qs dim", `Until ${u.text}`), { title: u.tip }));
@@ -787,6 +788,7 @@ function fillQueueItem(li, inc) {
     }
     li.append(foot);
   }
+  if (inc.status !== "queued") li.append(...ratingRows(inc, "qs q-rate"));
   if (inc.apart && offersApart(inc)) li.append(apartRow(inc, "qs q-merge"));
   const on = openAssignments(inc);
   if (on.length) {
@@ -936,6 +938,46 @@ async function separateIncident(iid) {
 const WORSE_MARK_S = 300;
 const worseText = (w) => (/^Up(grade|date)\b/.test(w.label) ? w.label : `Now: ${w.label}`);
 // A page put on this call by itself as its upgrade (#1650): one tap takes it apart (the merge's undo).
+// How likely a page is a call's (#1707, laterpage.rate): "#26-000001 · likely · same address, L31 is on it". The
+// level and the reasons are the hub's; they join nothing.
+const ratedText = (who, r) => [who, r.level, r.reasons.join(", ")].join(" · ");
+function ratedLine(text, hover) {
+  const s = el("span", "", text);
+  s.title = hover;
+  return s;
+}
+// A page's own card: the best open calls, each with the same Merge as "Merge into #N" where that may be done.
+function ratingRows(inc, cls) {
+  return (inc.rating || []).map((r) => {
+    const row = el("div", cls);
+    row.append(ratedLine(ratedText(r.ref, r), "How likely this page is that call's, by fixed rules. Nothing is joined by this."));
+    const offered = inc.merge_offer && inc.merge_offer.into === r.into;       // its button is on that row
+    if (r.merge && !offered && !BOARD && canDo("dispatch")) {
+      const b = el("button", "sm", "Merge");
+      b.type = "button";
+      b.title = `Merge this page into ${r.ref}`;
+      b.addEventListener("click", (e) => { e.stopPropagation(); b.disabled = true; mergeIncident(inc.id, { into: r.into }).finally(() => { b.disabled = false; }); });
+      row.append(" ", b);
+    }
+    return row;
+  });
+}
+// A call pages are on: each page's line, the one put there by itself with its way apart beside it.
+function joinedRows(inc) {
+  const rated = [...(inc.page_ratings || [])];
+  const line = (p) => ratedLine(ratedText(`Page ${p.at}`, p), "How likely that page is this call's, by fixed rules.");
+  const rows = ((!BOARD && canDo("dispatch") && inc.upgraded_by) || []).map((u) => {
+    const row = upgradeRow(u), i = rated.findIndex((p) => p.card === u.card);
+    if (i >= 0) row.prepend(line(rated.splice(i, 1)[0]), " ");
+    return row;
+  });
+  for (const p of rated) {
+    const row = el("div", "qs q-rate");
+    row.append(line(p));
+    rows.push(row);
+  }
+  return rows;
+}
 function upgradeRow(u) {
   const row = el("div", "qs q-merge"), b = el("button", "sm", "Separate page");
   b.type = "button";
@@ -962,7 +1004,7 @@ function renderQueue() {
     i.closed_at, cad.listSig.length, canDo("dispatch"), airportLine(i), i.scope && [i.scope.short, i.scope.label, i.scope.source, i.scope.feed],
     i.merge_offer && [i.merge_offer.into, i.merge_offer.ref, i.merge_offer.why], i.merged_into && i.merged_into.into,
     i.apart && [i.apart.into, i.apart.ref], i.upgraded_by && i.upgraded_by.map((u) => u.card), i.merge_offer && i.merge_offer.closed,
-    nestedSig(i.id), i.worse && [i.worse.at, i.worse.label], worseNew(i), globalThis.Notif ? Notif.sig(i) : "", globalThis.Responding ? Responding.sig(i.id) : "", queueExtra(i)]);
+    i.rating, i.page_ratings, nestedSig(i.id), i.worse && [i.worse.at, i.worse.label], worseNew(i), globalThis.Notif ? Notif.sig(i) : "", globalThis.Responding ? Responding.sig(i.id) : "", queueExtra(i)]);
   const opts = { key: (i) => String(i.id), sig, make: queueItem, fill: fillQueueItem };
   syncList($("#q-queued"), all.filter((i) => i.status === "queued").sort(byAge), { ...opts, empty: "None" });
   syncList($("#q-pending"), all.filter((i) => i.status === "pending" && !i.notice).sort(byAge),
@@ -1278,6 +1320,12 @@ function renderDetail() {
     apart.replaceChildren(...(asig ? [separateButton(inc, apartTip(inc))] : []));
   }
   show(apart, !!asig);
+  const rated = $("#d-rating"), rsig = JSON.stringify([inc.id, inc.rating, inc.page_ratings, inc.upgraded_by, inc.merge_offer && inc.merge_offer.into, canDo("dispatch")]);
+  if (rated._sig !== rsig) {
+    rated._sig = rsig;
+    rated.replaceChildren(...ratingRows(inc, "q-rate"), ...joinedRows(inc));
+  }
+  show(rated, rated.childElementCount > 0);
   if (inc.status === "queued") {
     const qsrc = inc.feed && inc.source === "CAD feed" ? inc.feed.label : inc.source === "60 Control radio" ? "60 Control radio" : "60 Control page";
     setText($("#d-qhead"), `${qsrc}: set type, then Accept or Dismiss`);

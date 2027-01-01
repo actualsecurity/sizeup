@@ -1,0 +1,70 @@
+get:
+  operationId: getOutlineTile
+  summary: One tile's outlines
+  description: >
+    Building outlines with their house numbers, driveways, parking lots and walls of one tile, encoded as `delta-1` (see
+    the OutlineTile schema). Sent gzipped when accepted. The ETag is the tile's version, quoted.
+  parameters:
+    - {name: z, in: path, required: true, schema: {type: integer, enum: [15]}}
+    - {name: x, in: path, required: true, schema: {type: integer, minimum: 0}}
+    - {name: "y", in: path, required: true, schema: {type: integer, minimum: 0}}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The tile.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=3600
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/OutlineTile.yaml
+          example:
+            $ref: ../examples/OutlineTile.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=3600
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "No outlines in this tile, or mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Not made yet since the hub started, a deploy handover or busy (unavailable, updating, busy), with Retry-After: keep the copy you have and ask again."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

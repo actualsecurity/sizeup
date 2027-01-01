@@ -87,7 +87,7 @@ from sizeup.cad.alarms import MAX_AGE_S as ALARM_MAX_AGE_S
 from sizeup.cad.dispatcher import AudioUnavailable
 from sizeup.cloud.aircraftlink import AircraftForwarder
 from sizeup.cloud.adapters import request_reset
-from sizeup.cloud.autoupdate import Watch
+from sizeup.cloud.autoupdate import Watch, builds_pass
 from sizeup.cloud.clockreport import ClockReport
 from sizeup.cloud.client import BLOCKED, BLOCKED_SAID, REFUSED_HINT, REJECTED, Backoff, HubClient, HubError
 from sizeup.cloud.health import Metrics, station_metrics
@@ -245,6 +245,7 @@ def _is_num(v) -> bool:
 # the value it last gave stays (said once per field); absent (or null) is what it always was: a hub without it.
 ANSWER = {
     "build": (lambda v: isinstance(v, str), "a string"),
+    "turn": (lambda v: isinstance(v, dict), "an object"),
     "caps": (lambda v: isinstance(v, list) and all(isinstance(c, str) for c in v), "a list of strings"),
     "services": (lambda v: isinstance(v, dict), "an object"),
     "pool": (lambda v: isinstance(v, dict), "an object"),
@@ -295,6 +296,8 @@ def _keep(path: Path | None, text: str) -> bool:
 
 
 class StationLink:
+    not_taken = False            # the hub knows this station and takes another one (_not_taken)
+
     def __init__(self, app, cfg, log: Callable[[str], None] = print,
                  client: Callable[[float], HubClient] | None = None, outbox: Outbox | None = None,
                  updates: Watch | None = None):
@@ -486,7 +489,8 @@ class StationLink:
         if not isinstance(r, dict):
             return self._wrong("answer")
         self._good("answer")
-        for field, apply in (("build", self.updates.hub), ("caps", self._set_caps),
+        for field, apply in (("turn", self.updates.turn),     # (#1618; before the build: autoupdate.py read_turn)
+                             ("build", self.updates.hub), ("caps", self._set_caps),
                              ("services", self._set_services),     # (a hub before this sends none: kept as they were)
                              ("pool", self._set_pool),             # (#639 phase 2; older: none)
                              ("station", self.adopt),
@@ -1239,7 +1243,7 @@ class StationLink:
         except Exception:  # noqa: BLE001 - a report: never in the way of the status itself
             return None
         try:
-            if n := self.outbox._waiting("page"):
+            if not getattr(self, "not_taken", False) and (n := self.outbox._waiting("page")):     # (a hub that takes none: not waited for)
                 hard.append(f"{n} page(s) not at the hub yet")
         except Exception:  # noqa: BLE001
             unread.append("outbox")
@@ -1269,9 +1273,9 @@ class StationLink:
             try:
                 r = client.request("POST", "/api/station/state", body, timeout=10.0)
                 self._ok()
+                self.not_taken = False
                 self.apply_answer(r)
-                if self.updates.pass_wanted():
-                    threading.Thread(target=self._builds_pass, name="builds-pass", daemon=True).start()
+                self._ask_pass()
                 self._left_out(r, "status" in body)
                 left_out = r.get("refused") if isinstance(r, dict) and isinstance(r.get("refused"), list) else []
                 if "status" in body:
@@ -1282,6 +1286,7 @@ class StationLink:
                 backoff.ok()
             except HubError as e:
                 self._fail(e)
+                self._not_taken(e)
                 self._stop.wait(backoff.fail(e))
             self.live_lane.flush_log()          # (the live lane's own lines, off its thread)
             wait = LIVE_REFRESH_S if talking or paging else STATUS_S
@@ -1290,6 +1295,22 @@ class StationLink:
             self._live_wake.wait(wait)
             self._live_wake.clear()
             self._stop.wait(0.05)           # a burst of changes goes up as one update
+
+    def _not_taken(self, e: HubError) -> None:
+        """The hub knows this station and takes another one (multi_station_off): a NixOS one still keeps up to date (one
+        on Ubuntu stays as it is, as ever). It covers nothing, so it needs no turn."""
+        if e.status != 409 or e.reason != "multi_station_off" or not builds_pass():
+            return
+        build = (e.body or {}).get("build")
+        self.not_taken = True
+        if isinstance(build, str) and build:
+            self.updates.turn(None)
+            self.updates.hub(build)
+            self._ask_pass()
+
+    def _ask_pass(self) -> None:
+        if self.updates.pass_wanted():
+            threading.Thread(target=self._builds_pass, name="builds-pass", daemon=True).start()
 
     def _builds_pass(self) -> None:
         """An hour's pass for the storage of the NixOS builds (buildspass.py); no answer: asked again in a while."""

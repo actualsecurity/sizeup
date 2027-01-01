@@ -970,7 +970,8 @@ Rotate.
 H1): its status, clock, outbox cursor, talkers and job queue, so a job goes to one station (the primary unless another
 is named) and only that one can answer it. It still takes one station, its **primary**, until #1071 H3: another station's events, state, jobs, aircraft and vessels are refused
 with `409` reason `multi_station_off`, logged once an hour, and shown on Settings > Platform > Health and the Stations
-card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more.
+card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more. The refusal of its state
+names the hub's build, and it can ask for its builds pass, so it keeps up to date too.
 
 `Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
 coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never

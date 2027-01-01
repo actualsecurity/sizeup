@@ -1069,7 +1069,7 @@ def test_migrates_a_v1_database(tmp_path):
     db.execute("INSERT INTO dispatches (incident_id, at, operator, text) VALUES (1, ?, 'JD', 'Port Chester Fire...')", (t0,))
     db.commit()
     db.close()
-    cad = make_cad(tmp_path)
+    cad = make_cad(tmp_path, clock=Clock(local(2026, 10, 7, 13, 0)))      # (numbers go by the year)
     st = cad.store
     assert st.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert "schema v1 -> v2" in st.migrated[0] and any("'Lockout' removed" in m for m in st.migrated)
@@ -1315,7 +1315,8 @@ def test_out_of_service_reason_stored_shown_and_in_unit_history():
 
 
 def test_migrates_a_v2_database_keeping_its_data(tmp_path):
-    cad = make_cad(tmp_path)
+    clock = Clock(local(2026, 10, 7, 13, 0))                       # (numbers go by the year)
+    cad = make_cad(tmp_path, clock=clock)
     iid = cad.create({"type": "STRU", "address": "209 Westchester Ave"})["id"]
     cad.dispatch(iid, {"unit_ids": [uid(cad, "E60")], "operator": "JD"})
     runcards.save(cad.store, "STRU", [{"kind": "engine", "count": 5}, {"kind": "ladder|tower", "count": 2},
@@ -1325,7 +1326,7 @@ def test_migrates_a_v2_database_keeping_its_data(tmp_path):
     db.execute("PRAGMA user_version = 2")
     db.commit()
     cards_before = runcards.cards(cad.store)
-    cad2 = make_cad(tmp_path)
+    cad2 = make_cad(tmp_path, clock=clock)
     st = cad2.store
     assert st.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 10
     assert any("v2 -> v3" in m for m in st.migrated)

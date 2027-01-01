@@ -39,7 +39,7 @@ NUMBERS = {
     "speed_mph": (25.0, 5.0, 75.0, "Average emergency speed", "mph"),   # US units (user, 2026-10-08)
     "turnout_min": (2.0, 0.0, 15.0, "Turnout time from quarters", "min"),
     "return_margin_min": (3.0, 0.0, 60.0, "Return margin after clearing (paperwork, pickup)", "min"),
-    "back_min": (60.0, 0.0, 240.0, "At quarters by itself after release (0 = off)", "min"),
+    "back_min": (60.0, 0.0, 240.0, "At quarters after release, at most (0 = off)", "min"),
     # by road (sizeup/roadgraph.py, #360): class speeds x the emergency factor; the probable path's rules
     "highway_mph": (50.0, 10.0, 75.0, "Road speed: highways (I-95, I-287, Hutch)", "mph"),
     "arterial_mph": (28.0, 5.0, 60.0, "Road speed: main roads", "mph"),

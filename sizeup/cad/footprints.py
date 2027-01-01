@@ -41,6 +41,8 @@ layer in the background while the previous grid serves.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import threading
@@ -328,6 +330,7 @@ class Footprints:
         self._addr_building = threading.Lock()                    # one build
         self.warm_addr: tuple | None = None                       # the standby's (gazetteer, *index_addresses), likewise
         self._cache: OrderedDict = OrderedDict()
+        self._shared: tuple[Grid | None, set] = (None, set())     # (a buildings grid, the refs of different buildings in it)
 
     # -- the data, indexed once per version ---------------------------------------------------------------------------
 
@@ -583,17 +586,9 @@ class Footprints:
         chosen: dict[str, Fp] = {}
         how = "range" if len(nums) > 1 else "address"
         if pts:
-            near = False
-            for p in pts:                             # each point: the footprint it is in, else the nearest good one
-                got = self._containing(fps, p.lat, p.lon)
-                if not got:
-                    f = self._nearest(fps, p.lat, p.lon, sids, parity, own)
-                    got, near = ([f], True) if f is not None else ([], near)
-                for f in got:
-                    chosen.setdefault(f.ref, f)
+            near = self._lit(fps, pts, sids, parity, own, ({n for n, _ in nums}, loc.street), chosen)
             if near and how == "address":
                 how = "nearest"
-            self._campus(fps, [(p.lat, p.lon) for p in pts], own, chosen, ({n for n, _ in nums}, loc.street))
         elif loc.pin is not None and not any(suf for _n, suf in nums):
             # no address point for it (a letter with none of its own: its pin is the plain number's: nothing): the
             # footprint the pin is in when it holds no other address (never its parcel's campus), else the nearest
@@ -607,6 +602,142 @@ class Footprints:
                     chosen[f.ref] = f
                     how = "nearest"
         return chosen, how
+
+    def _lit(self, fps: Grid, pts: list[Pt], sids: set, parity: int, own: set, ours: tuple, chosen: dict,
+             spots: dict | None = None) -> bool:
+        """An address's footprints, into chosen: each of its points' (the one it is in, else the nearest good one), then
+        their lot's (campus). True when one is only the nearest. spots: {ref: (lon, lat) of the point that lit it}; a
+        campus building has none."""
+        near = False
+        for p in pts:
+            got = self._containing(fps, p.lat, p.lon)
+            if not got:
+                f = self._nearest(fps, p.lat, p.lon, sids, parity, own)
+                got, near = ([f], True) if f is not None else ([], near)
+            for f in got:
+                chosen.setdefault(f.ref, f)
+                if spots is not None:
+                    spots.setdefault(f.ref, (p.lon, p.lat))
+        self._campus(fps, [(p.lat, p.lon) for p in pts], own, chosen, ours)
+        return near
+
+    def outline_id(self, ref: str, geometry: dict) -> str:
+        """A building's id on the app's outlines and size-ups: its ref, and where the county's layer has different
+        buildings under one ref (no object id: attached houses can start at the same corner with as many corners) a mark
+        of its own shape, so the two are told apart and neither's id ever names the other."""
+        grid = self._grid(LAYER)[1]
+        if grid is None:
+            return ref
+        have = self._shared
+        if have[0] is not grid:
+            first: dict[str, dict] = {}
+            have = self._shared = (grid, {f.ref for _box, f in grid.items if first.setdefault(f.ref, f.geometry) != f.geometry})
+        if ref not in have[1]:
+            return ref
+        return f"{ref}~{hashlib.sha1(json.dumps(geometry['coordinates'], separators=(',', ':')).encode()).hexdigest()[:6]}"
+
+    def ref_of(self, f: dict) -> str:
+        """A buildings-layer feature's outline id."""
+        return self.outline_id(_ref(LAYER, f, f["geometry"]), f["geometry"])
+
+    def sure_refs(self, inc: dict) -> list[str] | None:
+        """The buildings a call (or a looked-up place) is at, as outline ids, for the app: what the website lights
+        (for_incident), less whatever rests on the pin, which is a guess there. With no house number: _named_refs.
+        With one that has no address point: a building of ours listing it, only. [] when not sure; None with no
+        footprint layer."""
+        if self._gis() is None:
+            return None
+        loc = self.loc_of(inc)
+        if not loc.number:
+            return self._named_refs(loc)
+        got = self.for_incident(inc)
+        if got is None:
+            return []
+        refs = [self.outline_id(f["ref"], f["geometry"]) for f in got["footprints"] if f["ref"].startswith(f"{LAYER}/")]
+        if not self._points(loc, house_numbers(loc.number)):
+            ours = {f"{LAYER}/own-{r['id']}" for r in self.cad.own_buildings.at_address(loc.number, loc.street, loc.town)[0]}
+            refs = [r for r in refs if r in ours]
+        return list(dict.fromkeys(refs))
+
+    def _named_refs(self, loc: Loc) -> list[str]:
+        """A place with no house number: the buildings holding the department's own points for that name (and their
+        lot's), never the one under the pin; else the one building of ours that has the name. The pin only says which
+        of the places of that name is meant."""
+        from sizeup.cad.commonplaces import name_key
+        from sizeup.gis import geometry_bbox
+        want = name_key(loc.place) if loc.place else ""
+        fps = self._grid(LAYER)[1]
+        if not want or fps is None:
+            return []
+        own = self.cad.own_buildings
+        refs: list[str] = []
+        if self._place_polygon(loc) is None:                    # (a drawn place is lit as drawn: no outline's id)
+            fps = own.overlay(fps)
+            self._tl.parcels = self._grid(PARCELS)[1]           # (_campus)
+            pts, chosen = self._place_points(loc), {}
+            for lat, lon in pts:
+                for f in self._containing(fps, lat, lon):
+                    chosen.setdefault(f.ref, f)
+            if chosen:
+                self._campus(fps, pts, set(), chosen)
+            refs = [self.outline_id(f.ref, f.geometry) for f in list(chosen.values())[:MAX_FOOTPRINTS]]
+        if not refs:
+            named = []
+            for r in own.snap().records.values():
+                if r["state"] == "live" and r["geometry"] and r["name"] and name_key(r["name"]) == want:
+                    w, s, e, n = geometry_bbox(r["geometry"])
+                    if loc.pin is None or addrkey.meters(loc.pin[0], loc.pin[1], (s + n) / 2, (w + e) / 2) <= PLACE_NEAR_M:
+                        named.append(f"{LAYER}/own-{r['id']}")
+            refs = named if len(named) == 1 else []
+        return refs
+
+    def numbers_by_footprint(self, box, pace=None) -> dict[str, dict]:
+        """The same matching the other way round, for the app's outlines (sizeup/api/v1/outlines.py): for every address
+        with a point in box, the footprints a call there would light -> {ref: {(number, letter, street id): the address
+        point's (lon, lat) when it is this footprint's own (in it, or it the nearest to it), else None}}. pace():
+        called for every address. A building of ours also has the addresses it lists, a point or none (a call
+        there lights it). {} without the footprints."""
+        self._build(LAYER, pace=pace)
+        self._build(PARCELS, pace=pace)
+        fps, parcels = self._grid(LAYER)[1], self._grid(PARCELS)[1]
+        _points, by_street, by_num = self._addresses()
+        if fps is None:
+            return {}
+        fps = self.cad.own_buildings.overlay(fps)
+        from sizeup.gis import contains
+        streets = getattr(self.gaz, "streets", {})
+        w, s, e, n = box
+        out: dict[str, dict] = {}
+        for (sid, num), rows in by_num.items():
+            groups: dict[tuple[str, str], list[Pt]] = {}
+            for p in rows:
+                if w <= p.lon <= e and s <= p.lat <= n:
+                    groups.setdefault((p.suf, p.muni), []).append(p)
+            for (suf, muni), pts in groups.items():
+                if pace is not None:
+                    pace()
+                st = streets.get(sid)
+                street = street_key(getattr(st, "name", "")) or getattr(st, "key", "")
+                self._tl.parcels = parcels                 # (_nearest, _campus)
+                chosen: dict[str, Fp] = {}
+                spots: dict = {}
+                near = self._lit(fps, pts, by_street.get(street) or {sid}, num % 2, {p.key for p in pts},
+                                 ({num}, street), chosen, spots)
+                got = {"how": "nearest" if near else "address",
+                       "footprints": [{"ref": f.ref, "geometry": f.geometry} for f in chosen.values()]} if chosen else None
+                got = self._ours(Loc(number=f"{num}{suf}", street=street, town=self._town(muni)), got)
+                for f in (got or {}).get("footprints", ()):
+                    spot = spots.get(f["ref"]) or next(((p.lon, p.lat) for p in pts if contains(f["geometry"], p.lat, p.lon)), None)
+                    have = out.setdefault(self.outline_id(f["ref"], f["geometry"]), {})
+                    have[(num, suf, sid)] = have.get((num, suf, sid)) or spot
+        for r in self.cad.own_buildings.snap().records.values():
+            for a in (r["addresses"] if r["state"] == "live" else ()):
+                number, street, _town, _bldg = addrkey.bldg_parts(a["bldg_key"])
+                sid = min(by_street.get(street) or (0,))
+                have = out.setdefault(f"buildings/own-{r['id']}", {})
+                for n, suf in house_numbers(number):
+                    have.setdefault((n, suf, sid), None)
+        return out
 
     def _place(self, loc: Loc, fps: Grid) -> dict:
         pts = self._place_points(loc)

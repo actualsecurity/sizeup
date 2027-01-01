@@ -1,0 +1,5 @@
+sites:
+  - {id: 0123456789abcdef, building: buildings/1, lat: 10.0, lon: 20.0}
+truncated: false
+rev: 0123456789abcdef
+server_time: 1800000000

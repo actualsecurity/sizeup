@@ -40,6 +40,20 @@ paths:
     $ref: ./paths/layers.yaml
   /api/v1/layers/{key}:
     $ref: ./paths/layer.yaml
+  /api/v1/map/outlines:
+    $ref: ./paths/outlines.yaml
+  /api/v1/map/outlines/all:
+    $ref: ./paths/outlines-all.yaml
+  /api/v1/map/outlines/{z}/{x}/{y}:
+    $ref: ./paths/outline-tile.yaml
+  /api/v1/map/roads:
+    $ref: ./paths/map-roads.yaml
+  /api/v1/map/hydrants:
+    $ref: ./paths/map-hydrants.yaml
+  /api/v1/map/firehouses:
+    $ref: ./paths/map-firehouses.yaml
+  /api/v1/map/sites:
+    $ref: ./paths/map-sites.yaml
   /api/v1/channels:
     $ref: ./paths/channels.yaml
   /api/v1/channels/{key}/recordings:
@@ -56,6 +70,10 @@ paths:
     $ref: ./paths/listen-keep.yaml
   /api/v1/listen/{listen_id}/end:
     $ref: ./paths/listen-end.yaml
+  /api/v1/map/base:
+    $ref: ./paths/map-base.yaml
+  /api/v1/map/base/{version}:
+    $ref: ./paths/map-base-version.yaml
   /api/v1/me:
     $ref: ./paths/me.yaml
   /api/v1/me/push:

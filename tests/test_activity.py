@@ -173,7 +173,8 @@ def test_the_csv_is_for_admins(api):
     assert code == 200
     table = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
     assert table[0] == activity_mod.CSV_COLUMNS
-    assert table[1][1:7] == ["Jordan", JORDAN, "action", "Created 26-000001 STRU at 209 Westchester Ave", "26-000001", "yes"]
+    number = api.cad.store.q("SELECT number FROM incidents")[0]["number"]          # (by the year it is)
+    assert table[1][1:7] == ["Jordan", JORDAN, "action", f"Created {number} STRU at 209 Westchester Ave", number, "yes"]
 
 
 def test_rows_older_than_90_days_are_dropped(api):

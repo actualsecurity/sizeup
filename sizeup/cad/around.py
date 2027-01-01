@@ -172,6 +172,39 @@ class Around:
                 out.append(dict(r, kind="closure"))
         return out
 
+    def local_current(self, fresh: dict) -> bool:
+        """Were the local streets' closures all read lately: 511NY's events, and every work-zone feed that is on."""
+        feeds = self.roadwork.feeds if self.roadwork is not None else ()
+        return LOCAL_SOURCE in fresh and all(f.name in fresh for f in feeds if f.on and f.kind == "wzdx")
+
+    def road_sources(self, fresh: dict) -> list[tuple[str, str, float | None, bool, bool]]:
+        """(id, name, when last read or None, is it current, can it list a closure) of the road sources a phone is told
+        of: not the capital programs, which have no closures; a village's notices are dated only in their words."""
+        out = []
+        for name, short in (("511ny", "511NY"), ("thruway", "Thruway")):
+            p = self.roads.provider(name) if self.roads is not None else None
+            if p is not None and p.feed_on("events"):
+                out.append((name, short, p.status["events"]["at"], name in fresh, True))
+        for f in (self.roadwork.feeds if self.roadwork is not None else ()):
+            if f.on and f.kind in ("wzdx", "rss"):
+                name = f"{f.short} work zones" if f.kind == "wzdx" else f.short
+                out.append((f.name, name, f.status["at"], f.name in fresh, f.kind == "wzdx"))
+        return out
+
+    def not_dated(self, fresh: dict) -> int:
+        """How many road items of those sources are left out because their dates are not known as data (a village
+        notice's are only in its words): whether they are in effect can't be said."""
+        if self.roadwork is None:
+            return 0
+        held = list(self.roadwork.items()) + [n for f in self.roadwork.feeds for n in getattr(f, "notices", ())]
+        return sum(1 for r in held if rp.feed_of(r) in fresh and r.get("kind") != "project" and not rp.dated(r))
+
+    def in_force(self, now: float) -> tuple[dict, list[dict]]:
+        """(the road sources read lately, the items of theirs in effect now), for the app's map with no call (#1709):
+        the same pick as a call's."""
+        fresh = self._fresh(now)
+        return fresh, self._records(fresh, now) if fresh else []
+
     def _roads(self, inc: dict, lat: float, lon: float, county: bool | None, now: float) -> dict | None:
         fresh = self._fresh(now)
         if not fresh:

@@ -38,6 +38,7 @@ ALL_ANON_RATE, ALL_ANON_BURST = 50.0, 100.0  # every such client together
 STREAMS_PER_DEVICE = 2
 DOWNLOADS_PER_DEVICE, DOWNLOADS = 4, 64       # clip downloads being sent at once (#564): a thread and a file each
 DOCUMENTS_PER_DEVICE, DOCUMENTS = 4, 16       # site documents being sent: a share of their own, never the recordings'
+OUTLINES_PER_DEVICE, OUTLINES = 2, 16          # the whole area's map outlines being sent (#1709)
 STORE_READS = 3                               # clips being fetched from the store at once, each holding a request slot;
                                               # the next is told 503 at once: a slow store can't take all 8
 DOCUMENT_READS = 2                            # ... and site documents' files, counted apart: a plan never takes a clip's
@@ -99,6 +100,7 @@ class Limits:
         self._streams: dict[str, int] = {}
         self._downloads: dict[str, int] = {}
         self._documents: dict[str, int] = {}
+        self._outlines: dict[str, int] = {}
         self._store_reads = threading.BoundedSemaphore(STORE_READS)
         self._document_reads = threading.BoundedSemaphore(DOCUMENT_READS)
 
@@ -269,6 +271,23 @@ class Limits:
     def downloads(self) -> int:
         with self._lock:
             return sum(self._downloads.values())
+
+    def open_outlines(self, device: str) -> bool:
+        """The whole area's outlines start being sent (#1709): counted apart, so a background copy never holds up a
+        document. close_outlines when the last byte is sent or the phone is gone."""
+        with self._lock:
+            if (self._outlines.get(device, 0) >= OUTLINES_PER_DEVICE or sum(self._outlines.values()) >= OUTLINES):
+                return False
+            self._outlines[device] = self._outlines.get(device, 0) + 1
+            return True
+
+    def close_outlines(self, device: str) -> None:
+        with self._lock:
+            n = self._outlines.get(device, 0) - 1
+            if n > 0:
+                self._outlines[device] = n
+            else:
+                self._outlines.pop(device, None)
 
     def open_document(self, device: str) -> bool:
         """A site document's file or page starts being sent: counted apart from the recordings, so slow ones never

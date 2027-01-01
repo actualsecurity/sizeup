@@ -287,7 +287,7 @@ listed file); importing only a small constants module from it would remove that.
 | `Restart`, `RestartSec` | `always`, 5 s | as every other station unit |
 | `RestartPreventExitStatus` | 78 | capture exits 78, and is not restarted, when it should not run: the mode file does not say `service`, it could not get `radio.lock` within 60 s, or the current release does not ask for it (§4.7). The shadow instance of step 6 is a separate unit instance with its own lock and its own files; it runs only while the mode file says `shadow` |
 
-`sizeup-station.service` gains `Wants=sizeup-radio.service` and keeps `KillMode=control-group`; in service mode it
+`sizeup-station.service` gains `Wants=sizeup-radio.service` and keeps its `KillMode=mixed` (#1623); in service mode it
 has no `rtl_fm` children.
 
 Restart signature, in `install-linux.sh` beside `tr_sig`:
