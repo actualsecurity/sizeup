@@ -194,7 +194,10 @@ class Follow:
             return True
         email = self._email(person)
         return bool(email) and self.rigs.unit_of(email) is None and self.responders.rigs is not None \
-            and self.responders.rigs.may(person)
+            and self.responders.rigs.located(person)            # (not everybody who is asked which rig, #1678)
+
+    def _drives(self, person: str, unit: str) -> bool:
+        return self.responders.rigs is None or self.responders.rigs.drives(person, unit)
 
     def picks(self) -> dict[str, dict]:
         """person -> their latest standing pick of a rig on an open call, by hand: {incident, acted_at, device, rig,
@@ -941,7 +944,7 @@ class Follow:
             if pick["to"] != "station" or not pick["rig"] and now - pick["acted_at"] > rig.FOLLOW_PICK_S:
                 continue
             if self.rigs.unit_of(self._email(person)) == unit and self.rigs.phone_of(unit) == pick["device"] \
-                    and not self._said_no(person, u["id"], pick["incident"]):
+                    and not self._said_no(person, u["id"], pick["incident"]) and self._drives(person, unit):
                 return {**pick, "rig": rig_id, "person": person, "unit_id": u["id"]}
         return None
 
@@ -1067,6 +1070,10 @@ class Follow:
             self.cad.log(f"rig signs: the radio log can't be read ({type(e).__name__})")
 
     def step_status(self, iid: int, uid: int, t: float, person: str) -> None:
+        u = self._unit(str(uid))
+        if u is not None and not self._drives(person, u["name"]):
+            self._retry.pop((iid, uid, t, person), None)    # crew (#1678): their phone gives a place, never a status
+            return
         if not self.cad.auto.rig_step(iid, uid, t, person):
             self._retry.setdefault((iid, uid, t, person), self.cad.clock())
         else:
@@ -1153,15 +1160,18 @@ class Follow:
                 pass                                            # changed by hand, or moved on
 
     def _another_in(self, person: str, unit: int) -> bool:
-        """Is another phone in that rig now? A mark of an earlier share or call doesn't count."""
+        """Is another driver's phone in that rig now (crew's holds nothing, #1678)? A mark of an earlier share or call
+        doesn't count."""
         for who, device in self.responders._rows("SELECT person, device FROM responder_follow WHERE person != ?",
                                                  (person,)):
             st = self._stand(who, device)
-            if st and st.mark and st.mark.get("in_rig") and st.unit["id"] == unit:
+            if st and st.mark and st.mark.get("in_rig") and st.unit["id"] == unit \
+                    and self._drives(who, st.unit["name"]):
                 return True
         m = self.rigs._marks().get(str(unit)) or {}
         u = self._unit(str(unit))
         return bool(u and m.get("counts") is True and str(m.get("who")) != person
+                    and self._drives(str(m.get("who")), u["name"])
                     and m.get("device") == self.rigs.phone_of(u["name"])
                     and self.rigs._counting(u["name"], self._email(str(m.get("who"))), m.get("device")))
 
@@ -1317,7 +1327,7 @@ class Follow:
             mark.pop("fed", None)
             mark.update(in_rig=False, disputed=f"busy:{a['assigned_at'] if a else 0}", asked=now)
             self._save(key, mark)
-        elif why == "":
+        elif why == "" and self._drives(key[0], st.unit["name"]):       # (crew's "" is "nothing to put on")
             self._save(key, {**mark, "put": True})
 
     def _stayed(self, key, new: dict, unit: dict, pos: dict) -> bool:
@@ -1358,7 +1368,8 @@ class Follow:
                 continue
             u = self._unit(pick["rig"])
             if u is None or u["name"] != unit or self.rigs.unit_of(self._email(person)) != unit \
-                    or self.rigs.phone_of(unit) != pick["device"] or self._said_no(person, u["id"], pick["incident"]):
+                    or self.rigs.phone_of(unit) != pick["device"] or self._said_no(person, u["id"], pick["incident"]) \
+                    or not self._drives(person, unit):
                 continue
             return {**pick, "person": person, "unit_id": u["id"]}
         return None
@@ -1626,7 +1637,9 @@ class Follow:
         elif a and (a["assigned_at"] > since or mark.get("row") not in (None, a["id"])):
             to = (a["incident_id"], a["assigned_at"] if a["assigned_at"] > since else self.cad.clock())
         pick = self.picks().get(person)          # or their own "with the rig" on another call, while in it
+        # (crew's own tap for another call moves neither the rig nor their place in it, #1678)
         tapped = bool(pick and pick["to"] == "scene" and pick["device"] == key[1] and pick["rig"] == str(unit["id"])
+                      and self._drives(person, unit["name"])
                       and pick["acted_at"] > max(since, mark["picked"]) and pick["incident"] not in ours
                       and (to is None or pick["acted_at"] > to[1])
                       and self.heard(pick["incident"], unit["name"], pick["acted_at"]) is not None)   # (#1656)
@@ -1774,8 +1787,10 @@ class Follow:
             if unit not in feeding:
                 self._clash.pop(unit, None)             # its phones have gone: a later difference is a new one
         for unit, got in feeding.items():
-            got.sort(key=lambda x: (x[0], x[2]))
+            driving = self._driving(unit, got)
+            got.sort(key=lambda x: (x[2][0] not in driving, x[0], x[2]))
             fresh = [x for x in got if not mapview.stale_position(x[3], now)]
+            fresh = [x for x in fresh if x[2][0] in driving] or fresh     # (crew's only while no driver's is fresh)
             apart = any(eta.haversine_km([a[3]["lon"], a[3]["lat"]], [b[3]["lon"], b[3]["lat"]]) * 1000.0
                         > rig.FOLLOW_APART_M + (a[3].get("accuracy") or 0.0) + (b[3].get("accuracy") or 0.0)
                         for i, a in enumerate(fresh) for b in fresh[i + 1:])
@@ -1790,6 +1805,14 @@ class Follow:
             best = (fresh or got)[0]
             out[unit] = (best[2], best[3])
         return out
+
+    def _driving(self, unit: str, got: list) -> set[str]:
+        """Who of these phones' people drives the unit (#1678); everybody where nobody can be told from crew."""
+        people = {x[2][0] for x in got}
+        drive = None
+        if len(people) > 1 and self.responders.rigs is not None:
+            drive = self.responders.rigs.drivers(sorted(people))
+        return people if drive is None else {p for p in people if unit in drive.get(p, ())}
 
     def _holders(self) -> dict[str, tuple]:
         return {unit: key for unit, (key, _) in self._choose().items()}
@@ -1806,6 +1829,12 @@ class Follow:
         if not self._here or not self.cad.may_write():
             return {}
         return {unit: {k: v for k, v in pos.items() if k != "accuracy"} for unit, (_, pos) in self._choose().items()}
+
+    def crew_only(self, unit: str, pos: dict) -> bool:
+        """Is this place of the unit's a crew member's phone (#1678)? It draws the rig; it says nothing about its
+        status."""
+        got = self._choose().get(unit) if self._here else None
+        return bool(got) and got[1]["at"] == pos["at"] and not self._drives(got[0][0], unit)
 
     def people(self) -> list[dict]:
         """Who is on the way (with where, away from every firehouse of ours) or at one (never where)."""

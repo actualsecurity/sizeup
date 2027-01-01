@@ -735,7 +735,8 @@ class Talking:
             source = ("road" if road is not None else "line") if start else None
         secs = expected_s(start, to, p, turnout=ride.responding_at is None, road_s=road)
         pos = mapview.fresh_position((self.cad.positions() or {}).get(ride.code), self.clock()) if to else None
-        if pos is None:
+        choice = self.cad.rigs.choice
+        if pos is None or choice is not None and choice.crew_only(ride.code, pos):
             return Reach(secs, source)
         return Reach(secs, "fix", eta.haversine_km([pos["lon"], pos["lat"]], to) * 1000.0, pos["at"])
 

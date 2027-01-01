@@ -39,12 +39,15 @@ mine:
   rig: {id: "3", name: E99}
   updated_at: 1767225660.0
 rig_choice:
+  drives: true
+  from_list: true
   places:
     - {id: example-engine-1, name: Example Engine Co. 1}
     - {id: example-ladder-2, name: Example Ladder Co. 2}
   rigs:
     - {id: "3", name: E99, title: "", kind: engine, spare: false, due: true, place_id: example-engine-1}
     - {id: "5", name: L99, title: Ladder 99, kind: ladder, spare: false, due: false, place_id: example-ladder-2}
+  others:
     - {id: "8", name: U99, title: "", kind: utility, spare: false, due: false, place_id: null}
 last_seq: 58
 server_time: 1767225700.0

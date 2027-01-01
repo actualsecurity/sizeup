@@ -1,5 +1,5 @@
 """Driver lists (#1393, docs/mobile-api.md sections 10.3 and 10.5): an admin says which rigs a person drives, the rig
-choice offers only those, and that is all a list does. Invented people."""
+choice offers those first, and only their answer moves the rig. Invented people."""
 from __future__ import annotations
 
 import json
@@ -42,8 +42,12 @@ def choice(api, iid, who=VAL):
     return listed(api, iid, who).get("rig_choice")
 
 
-def names(api, iid, who=VAL):
-    return sorted(r["name"] for r in choice(api, iid, who)["rigs"])
+def names(api, iid, who=VAL, group="rigs"):
+    return sorted(r["name"] for r in choice(api, iid, who)[group])
+
+
+def every(api, iid, who=VAL):
+    return sorted(names(api, iid, who) + names(api, iid, who, "others"))
 
 
 def stored(api, who):
@@ -69,25 +73,32 @@ def test_the_flag_is_known_off_and_needs_the_rig_choice():
     assert rbac.SECTION_TIER["driver_lists"] == "app"
 
 
-def test_a_list_offers_only_those_and_no_list_all(on):
+def test_a_list_splits_the_rigs_in_two_groups(on):
     iid = on.hub.call()
-    everything = names(on, iid)
-    assert {"E91", "L92", "U93", "M94"} <= set(everything) and "from_list" not in choice(on, iid)
+    everything = every(on, iid)
+    assert {"E91", "L92", "U93", "M94"} <= set(everything)
+    assert choice(on, iid)["drives"] is False and "from_list" not in choice(on, iid) and names(on, iid) == []
     give(on, "val", "U93", "M94", "E91")                                     # several, of any kind
-    assert names(on, iid) == ["E91", "M94", "U93"] and choice(on, iid)["from_list"] is True
+    assert names(on, iid) == ["E91", "M94", "U93"] and choice(on, iid)["drives"] is True
+    assert choice(on, iid)["from_list"] is True and every(on, iid) == everything
     assert choice(on, iid)["places"]
-    give(on, "val", "U93", "M94", "E91", action="remove")
-    assert names(on, iid) == everything and "from_list" not in choice(on, iid)
 
 
-def test_a_list_is_enough_to_be_asked(on):
+def test_without_a_list_the_companys_come_first_and_the_rest_are_others(on):
     iid = on.hub.call()
-    assert choice(on, iid, JORDAN) is None
+    company(on, "L92", "E91")
+    assert [r["name"] for r in choice(on, iid)["rigs"]] == ["L92", "E91"]
+    assert "U93" in names(on, iid, group="others") and choice(on, iid)["drives"] is False
+
+
+def test_everybody_active_is_asked_and_a_non_drivers_pick_is_crew(on):
+    iid = on.hub.call()
+    assert choice(on, iid, JORDAN)["drives"] is False
+    got = pick(on, iid, "U93", who=JORDAN)
+    assert got["rig"]["name"] == "U93" and got["crew"] is True
+    assert not CadRigs(on.cad).drives(str(on.hub.id["jordan"]), "U93")
     give(on, "jordan", "U93")
-    assert names(on, iid, JORDAN) == ["U93"]
-    assert pick(on, iid, "U93", who=JORDAN)["rig"]["name"] == "U93"
-    on.cad.profiles = False                                                  # (the list is no title)
-    assert names(on, iid, JORDAN) == ["U93"] and choice(on, iid) is None
+    assert CadRigs(on.cad).drives(str(on.hub.id["jordan"]), "U93")
 
 
 @pytest.mark.parametrize("unit", ["X2999", "DPT999", "E99X", "EXAMPLE-G"])
@@ -97,23 +108,21 @@ def test_only_our_own_rigs_can_be_listed(on, unit):
     assert stored(on, "val") == ""
 
 
-def test_a_tied_person_is_offered_the_list_and_their_unit(on):
+def test_a_tie_is_not_a_driver_list(on):
     iid = on.hub.call()
     with on.cad.store.tx() as db:
         db.execute("UPDATE operators SET rig_unit = 'L92' WHERE id = ?", (on.hub.id["val"],))
     give(on, "val", "E91")
-    assert names(on, iid) == ["E91", "L92"]
+    assert names(on, iid) == ["E91"] and "L92" in names(on, iid, group="others")
 
 
-def test_a_rig_not_on_the_list_is_left_out_and_the_answer_stands(on):
+def test_a_rig_not_on_the_list_is_kept_as_crew(on):
     iid = on.hub.call()
-    before = pick(on, iid, "L92")
     give(on, "val", "E91")
-    assert before["rig"]["name"] == "L92" and choice(on, iid)["from_list"]
-    assert [x["rig"]["name"] for x in listed(on, iid)["items"]] == ["L92"]    # picked before: it stands
-    got = pick(on, iid, "U93", seq=2)                  # (L92 itself, sent again, is kept: #1475)
-    assert got["status"] == "responding" and "rig" not in got
-    assert pick(on, iid, "E91", seq=3)["rig"]["name"] == "E91"
+    got = pick(on, iid, "U93")
+    assert got["rig"]["name"] == "U93" and got["crew"] is True
+    got = pick(on, iid, "E91", seq=2)
+    assert got["rig"]["name"] == "E91" and "crew" not in got
 
 
 def test_a_list_puts_nobody_on_anything_and_gives_nothing(on):
@@ -260,11 +269,11 @@ def test_no_kinds_are_set_until_an_admin_sets_them(on):
 @pytest.mark.parametrize("rank,quals", [("", "ecc"), ("lieutenant", "ecc"), ("lieutenant", ""), ("", "lcc")])
 def test_without_a_list_everybody_asked_is_offered_what_they_were_whatever_the_kinds(on, rank, quals):
     iid = on.hub.call()
-    everything = names(on, iid)
+    everything = every(on, iid)
     set_kinds(on, "ecc", "engine")
     set_kinds(on, "lcc", "ladder", "tower")
     profile(on, "val", rank=rank, quals=quals)
-    assert names(on, iid) == everything and "from_list" not in choice(on, iid)
+    assert every(on, iid) == everything and "from_list" not in choice(on, iid)
     assert pick(on, iid, "L92")["rig"]["name"] == "L92"                        # outside their kinds: kept
 
 
@@ -308,12 +317,12 @@ def test_an_edit_without_kinds_leaves_them_and_an_empty_list_clears_them(on):
     assert ecc()["kinds"] == []
 
 
-def test_a_pick_sent_again_keeps_the_rig_their_list_no_longer_has(on):
+def test_a_pick_sent_again_is_crew_once_their_list_no_longer_has_it(on):
     iid = on.hub.call()
     assert pick(on, iid, "L92")["rig"]["name"] == "L92"
     give(on, "val", "E91")
-    assert pick(on, iid, "L92", seq=2)["rig"]["name"] == "L92"                # an ETA changed, say
-    assert "rig" not in pick(on, iid, "U93", seq=3)                           # another one not listed
+    got = pick(on, iid, "L92", seq=2)                                          # an ETA changed, say
+    assert got["rig"]["name"] == "L92" and got["crew"] is True
 
 
 def test_a_list_all_out_of_service_offers_nothing_and_the_answer_gets_through(on):

@@ -1958,7 +1958,8 @@ feature, or with an older hub or app, the choice works as today.
 | `PUT /api/v1/me/rig/position`, `.../rig/phone` | unchanged requests; `phase` and `ask` in what comes back |
 | `GET /api/v1/rigs` | optional `people`: who is on the way or at a firehouse |
 
-**Who.** A person who is asked which rig (10.3) and is **not** tied to a unit. A tied person has 6.1: they never stand
+**Who.** A driver or an officer, or anybody with a drivers list, who is **not** tied to a unit. Being asked which rig
+(10.3, everybody) asks nobody else for their location. A tied person has 6.1: they never stand
 for another rig. On their way to the firehouse they can be shown in their own car, with their own yes (below).
 
 **Consent.** `rig_sharing` is in the snapshot only for those people (and a tied person's chosen phone,
@@ -2163,8 +2164,8 @@ Where this differs from 6.1 and 6.2 above, this holds with the feature on.
 
 1. As now: the phone was at the firehouse and left it with the rig (6.1, 6.2).
 2. **"Responding with the rig"**, the person's own answer on the call: `{status: responding, to: scene, rig}`. Offered
-   when `rig_choice.scene_rigs` is there: of their driver list (#1393, else of all the apparatus), those available, in
-   quarters or already on this call, out or not. No new status or
+   when `rig_choice.scene_rigs` is there: those available, in quarters or already on this call, out or not; with
+   `driver_lists` in two groups, `scene_rigs` and `scene_others` (10.5). No new status or
    destination: older apps and the console show "to scene" with the rig beside it, as the console's list does today.
    - The answer is saved and shown as any other. It moves **no rig** and lends the phone's place to **no rig** by
      itself (#1656): it counts only together with the rig's radio.
@@ -2276,8 +2277,8 @@ taken off by a person), nothing changes. A rig out of service or confirmed on an
 stands; its place is then not used until they answer "In <rig>?" (`ask`) with yes.
 
 **The put and the flags.** It needs `rig_follow` alone: it works with `chief_cars` off, when nobody has a car and a
-pick to the station writes nothing. With `driver_lists`, `scene_rigs` is of the person's list, with `from_list`, as
-`rigs` is. `my_unit` says what became of the put under either flag. **Somebody else's standing answer that asks for the
+pick to the station writes nothing. With `driver_lists`, `scene_rigs` and `scene_others` are grouped as
+`rigs` and `others` are, and only its driver's answer puts a rig on (10.5). `my_unit` says what became of the put under either flag. **Somebody else's standing answer that asks for the
 unit keeps it on:** anybody's, so of two in one rig one may change their answer or say "Not in the rig" and the rig
 stays. A tied person's rig that is on no call yet shares for 2 minutes after their tap, so that their first place can
 be taken, and for 60 minutes once that place is near, waiting for the radio. A tied phone whose first place is too far gets `too_far` while the rig is on no call (on one, its tie
@@ -3100,8 +3101,8 @@ changed. A write is a `PUT` of the whole value with `seq` and `age_s`.
   sends the change again, once: the same `seq` with a new `age_s`.
   **Known limit:** until that phone's app next runs, a "not coming" the restore lost still shows the member as coming.
 
-**Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer who is going to the station also
-says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
+**Which rig (`rig_choice`, off by default, with `responders`).** A driver or an officer (with `driver_lists`,
+everybody active, #1678) who is going to the station also says which firehouse and which rig, so that everyone sees who is getting what. It goes by their profile (#1273), not by a
 permission role: any rank is an officer, any qualification ticked as driving (one the admins add too) makes a
 driver, and someone can be both. For everyone else "to the station" stays one tap.
 
@@ -3110,8 +3111,8 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
 - **What is offered:** the department's apparatus that is available or in quarters and on no call, or dispatched to this
   call and not out yet (a page assigns the due rigs before anyone is in them). Never a chief's car, a placeholder or
   another agency's unit. A rig with no home firehouse set (Settings > Units) has `place_id` null and shows under every one.
-  Those dispatched to the call come first and spares last. With `driver_lists`, a person with a list is offered only it
-  and the unit they are tied to, their company's rigs first ([10.5](#105-profiles-and-titles-1273)).
+  Those dispatched to the call come first and spares last. With `driver_lists` they come in two groups
+  ([10.5](#105-profiles-and-titles-1273)).
 - The answer's `PUT` takes optional `place` and `rig` with responding to the station. The app sends "to the station" at
   the first tap and again, with a new `seq`, as each is picked: a choice not finished never costs the answer.
 - **Two people on one rig** are both kept: a driver and an officer ride together. The app shows who already has a rig.
@@ -3120,8 +3121,6 @@ driver, and someone can be both. For everyone else "to the station" stays one ta
 - `Response.place` and `Response.rig` go to everyone who reads the list. Nothing changes the unit, its status or the
   call's units, with two exceptions: a chief's car, below, and "Responding with the rig"
   ([#1401](#in-the-rig-until-they-arent-1401)).
-- With `driver_lists`, a person with a list of the rigs they drive is offered only those
-  ([§10.5](#105-profiles-and-titles-1273)).
 - **Crew** (#1678). `Response.crew: true`: as far as is known, this answer is not the rig's driver. With `driver_lists`:
   the rig isn't on the person's driver list and isn't their own chief's car (also when they are the only one with it), or another of its drivers named
   it on this call before them and still does. Without it: somebody else named it first. "Before" is when each first
@@ -3554,16 +3553,28 @@ going to the station. Older apps ignore all of it. With no company and no title,
 person the rigs they drive, in Settings > Users beside the qualifications: any number of the department's own units of
 any kind, utility and marine too; never a placeholder, another agency's unit or a chief's car (that is 6.1's tie).
 
-- **What it does:** after "to the station" that person is offered only the units on their list that can be taken then
-  (`rig_choice.rigs`, `from_list`). Having a list is enough to be asked, without a rank or a driving qualification.
+- **Who is asked:** everybody active, after "to the station", with or without a list, a rank or a qualification.
+  This asks nobody for their location: that stays with drivers and officers (6.2).
+- **Two groups** (`rig_choice`). `drives: true`: `rigs` is the units of their driver list that can be taken then.
+  `drives: false` (no list): `rigs` is their company's, main one first. `others` is every other available rig, for both;
+  the app shows them under "Other rigs". No list and no company: `rigs` is empty and all are in `others`.
+  "Responding with the rig" is grouped the same way (`scene_rigs`, `scene_others`). `from_list` stays for older builds,
+  true exactly when `drives` is.
+- **A pick by somebody who doesn't drive the rig is crew:** a pick from `others`, or any pick by a person with no list,
+  also when they are the first and only one. It is an answer (`crew: true`). It never makes the rig manned or coming,
+  never puts it on a call, sets its status or keeps it on, and never makes it the "own unit" of a bare "To station".
+  "Responding with the rig" by crew is an answer and, by the same signs as anybody's, their place in the rig: their
+  phone may give the rig's place, after a driver's, and only while no driver's phone is fresh. `my_rig.waits` then says
+  only that their own place in the rig waits for the radio. Crew's phone never sets the rig's status or tells the dispatcher
+  anything. A chief drives their own car.
 - **Only the list makes a driver** (#1678). No company, rank, qualification (ECC, LCC, RCC are titles shown with the
   name), tie or unit shown with them does. A chief's own car is apart. `driverlists.drives()` says it, for manned rigs
   and crew. Who is offered a rig is a separate question, answered as the table below.
 - **No list** (the start, for everyone): see the table below.
 - **It puts nobody in a rig.** Which one they are in still comes from their pick and the firehouse rule.
 - **Beside the tie (6.1).** The tie stays what it is, "this person's phone is that rig's", one person a unit; a list is
-  who may be offered what, and many people can have the same rig. No tie is turned into a list. A tied person with a
-  list is offered the list and the tied unit.
+  who drives what, and many people can have the same rig. No tie is turned into a list: a tied person without that
+  rig on their list is crew in it.
 - **A unit removed or renamed.** A list holds board codes. A retired unit, or one that is no longer of the kinds above,
   is not offered and stays on the list, marked in Settings, so restoring it restores it. A deleted one is taken off
   every list. A new code is a new unit: an admin adds it. A list with nothing left to offer offers nothing and is not
@@ -3571,33 +3582,28 @@ any kind, utility and marine too; never a placeholder, another agency's unit or 
 - **Who sets it:** admins, with the other titles' rules, audited under Users. It goes to no one else: the app sees only
   what it is offered; [`manning`](#106-which-rigs-are-manned-1441) does show who is on duty for a rig, so that much of a list
   is seen there. A deactivated person's list is kept with their profile.
-- An answer naming a rig not on the list is taken and the rig left out, as for an unknown id; one picked before the list
-  changed stands.
+- An answer naming a rig not on the list is kept with it, as crew. A rig already put on a call stays on it if the list
+  changes afterwards, until the answer changes.
 
-**The list decides (#1475).** With `driver_lists`, the rigs a person can be in are the same everywhere one is offered or
-accepted: the rig choice, "to the station", "Responding with the rig" (#1401) and "In E99?". Several people can be on
-one rig's list. A pick made before a list or a qualification changed stands.
+**The list decides who drives (#1475, #1678).** It is the same everywhere: the rig choice, "to the station",
+"Responding with the rig" (#1401) and "In E99?". Several people can be on one rig's list.
 
-| The person | Offered | Counts as driving |
-|---|---|---|
-| has a list | the list and the unit they are tied to | the list |
-| no list, a rank or a driving qualification | every unit, as today | none |
-| no list, neither | not asked (as today) | none |
+| The person | `rigs` (first) | `others` | Counts as driving |
+|---|---|---|---|
+| has a list | the list | every other unit | the list |
+| no list, a company | the company's rigs | every other unit | none |
+| no list, no company | empty | every unit | none |
 
-Only a list narrows the choice. Without one, a rank or a title changes nothing in what is offered; a pick outside a
-person's list is taken only as below, and alone never makes a rig manned.
+A rank or a title changes nothing in what is offered.
 
-- **A pick sent again** (a new ETA) keeps the rig of the standing answer on that call, whatever the list says by then.
-  A rig no longer on the list is kept only while the standing answer still has it: "To station" said again without a rig
-  drops it, and it can't then be picked again.
-- **Order.** Dispatched to the call first, spares last, and between them a listed person's company rigs first.
+- **A pick sent again** (a new ETA) keeps its rig, as any available one does.
+- **Order,** in each group: dispatched to the call first, spares last, and between them the person's company rigs first.
 - **A pick by someone who does not drive the rig** never says it is manned ([10.6](#106-which-rigs-are-manned-1441)):
   they are counted as crew.
 - **A chief's own car** is as before: one set for them or tied, never on a list.
 - **The unit shown with their name is not narrowed.** It says where a person belongs: a chief's own car first, else
   their company's rig (the backup while it is out of service), as above, whatever their list says. Nothing takes it
-  for them when it is not on their list: after "to the station" or "with the rig" they are offered their list, their
-  company's rigs in it first, in the company's order (after those dispatched to the call; spares last).
+  for them when it is not on their list.
 - **The tie** (6.1) stays. In what is offered it counts as one more rig on the list; it makes nobody its driver,
   except of a chief's own car.
 
