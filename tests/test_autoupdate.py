@@ -80,11 +80,27 @@ def test_moment_has_a_ceiling_and_an_urgent_path():
     assert moment(2700, 2690, 0, busy) == ("busy", "carrier open on FG1")
     assert moment(2999, 2690, 0, busy)[0] == "busy"
     ph, why = moment(3000, 2690, 0, busy)
-    assert ph == "" and why == "still carrier open on FG1 after 5 min: switching anyway"
+    assert ph == "" and why == "still carrier open on FG1 after 5 min, only radio traffic: switching anyway"
     # urgent: no settling, no queue; on the air 5 min at most from when it became urgent
     assert moment(10, 5, 0, {"hard": [], "stt": 400}, urgent_at=5) == ("", "urgent, 400 transcription(s) waiting")
     assert moment(200, 5, 0, busy, urgent_at=5)[0] == "busy"
     assert moment(305, 5, 0, busy, urgent_at=5)[0] == ""
+
+
+def test_moment_never_cuts_into_a_page_or_an_open_call_by_itself():
+    call, page = {"hard": [], "calls": 1}, {"hard": ["page on South 2"]}
+    for kw in ({}, {"urgent_at": 0}):                              # the ceiling, and an urgent build: neither overrules
+        assert moment(90000, 0, 0, call, call_since=90000 - 60, **kw) == ("call", "an open call of ours")
+        assert moment(90000, 0, 0, page, **kw) == ("busy", "page on South 2")
+    # a forgotten call: no longer holds after CALL_MAX_S, but then only a quiet radio will do
+    old = {"call_since": 90000 - au.CALL_MAX_S}
+    assert moment(90000, 0, 0, call, **old) == (
+        "", "a call has been open 12 h: taken as forgotten, switching while the radio is quiet")
+    assert moment(90000, 0, 0, {"hard": ["carrier open on FG1"], "calls": 1}, **old) == ("busy", "carrier open on FG1")
+    # a person's "now": no call holds it; a page 5 min at most
+    assert moment(10, 5, 0, call, 5, asked_at=5) == ("", "urgent")
+    assert moment(200, 5, 0, page, 5, asked_at=5)[0] == "busy"
+    assert moment(305, 5, 0, page, 5, asked_at=5) == ("", "still page on South 2 after 5 min, asked for now: switching anyway")
 
 
 def test_hold_of_reads_the_station_and_an_older_one():
@@ -96,6 +112,8 @@ def test_hold_of_reads_the_station_and_an_older_one():
         "hard": ["1 transcription(s) in flight"], "stt": 0, "text": "1 transcription(s) in flight"}
     assert hold_of(None) == {"hard": [], "stt": 0, "text": ""}                # it doesn't answer: quiet
     assert hold_of({"hold": {"hard": "x", "stt": True}})["stt"] == 0          # (nonsense: nothing)
+    assert hold_of({"hold": {"hard": [], "calls": 2}})["calls"] == 2
+    assert "calls" not in hold_of({"hold": {"hard": [], "calls": True}})       # (not said: not known)
 
 
 def test_describe_says_up_to_date_updating_failed_paused_behind():
@@ -883,8 +901,44 @@ def test_the_ceiling_switches_anyway_and_says_so(station):
     assert u.run() == 0 and u.current()[1] == new
     assert t0 + au.CEILING_S + au.QUIET_MAX_S <= u.t[0] < t0 + au.CEILING_S + au.QUIET_MAX_S + 10
     st = u.load()
-    assert st["last"]["went"] == "still carrier open on FG1 after 5 min: switching anyway"
+    assert st["last"]["went"] == "still carrier open on FG1 after 5 min, only radio traffic: switching anyway"
     assert st["last"]["stt_at_switch"] == 500
+
+
+def test_an_open_call_holds_the_update_past_the_ceiling_and_across_runs(station):
+    repo, u = station
+    u.settle_s = au.SETTLE_S
+    new = repo.commit("two")
+    t0, closed = u.t[0], []
+    u.hold = lambda: {"hard": [], "stt": 0, "text": "", "calls": 0 if closed else 1}
+    u.want(new)
+    assert u.run() == 0 and u.calls == [("stage", new)]          # an hour in, the run ends (its unit has 3 h)
+    st = u.load()
+    assert st["state"] == "deferred" and st["hold"]["phase"] == "call" and st["call_wait"]["since"] < t0 + 700
+    assert "waiting for an open call of ours" in describe(st["current"] if "current" in st else A, new, st, u.t[0])["text"]
+    u.turn_waited = 0.0
+    closed.append(True)
+    t1 = u.t[0]
+    u.want(new)
+    assert u.run() == 0 and u.current()[1] == new and u.t[0] - t1 < 5 and "call_wait" not in u.load()
+
+
+def test_a_forgotten_call_and_a_silent_station(station, monkeypatch):
+    repo, u = station
+    monkeypatch.setattr(au, "CALL_MAX_S", 1800.0)
+    new = repo.commit("two")
+    t0 = u.t[0]
+    first = {"hard": [], "stt": 0, "text": "", "calls": 1}
+    said = [first]
+    u.hold = lambda: said.pop() if said else {"hard": [], "stt": 0, "text": "", "silent": True}
+    u.want(new)                                                  # one word, then the station is silent
+    assert u.run() == 0 and au.NO_WORD_S <= u.t[0] - t0 < au.NO_WORD_S + 10
+    newer = repo.commit("three")
+    u.hold = lambda: {"hard": [], "stt": 0, "text": "", "calls": 1}   # and one nobody ever closes
+    t1 = u.t[0]
+    u.want(newer)
+    assert u.run() == 0 and u.current()[1] == newer and 1800 <= u.t[0] - t1 < 1900
+    assert "taken as forgotten" in u.load()["last"]["went"]
 
 
 def test_the_ceiling_counts_from_when_it_first_fell_behind(station):
@@ -935,6 +989,7 @@ def test_an_urgent_build_or_autoupdate_now_goes_without_waiting(station):
 
 def test_the_cli_marks_now(tmp_path, monkeypatch):
     monkeypatch.setattr(au, "Paths", lambda: Paths(work=tmp_path / "work"))
+    monkeypatch.setattr(Updater, "hold", lambda self: {"hard": [], "calls": 1})
     assert au.main(["now"]) == 0 and (tmp_path / "work" / "now").is_file()
 
 
@@ -1020,7 +1075,7 @@ def test_a_station_that_gets_here_late_still_never_switches_mid_page_at_once(sta
     u.want(new)
     assert u.run() == 0 and u.calls == [("stage", new), ("activate", new)]
     assert t0 + au.QUIET_MAX_S <= u.t[0] < t0 + au.QUIET_MAX_S + 10            # 5 min of grace from now, not none
-    assert u.load()["last"]["went"] == "still carrier open on FG1 after 5 min: switching anyway"
+    assert u.load()["last"]["went"] == "still carrier open on FG1 after 5 min, only radio traffic: switching anyway"
     mid = seen[len(seen) // 2]
     assert mid["state"] == "deferred" and mid["hold"]["phase"] == "busy"
     assert t0 + au.QUIET_MAX_S <= mid["hold"]["until"] < t0 + au.QUIET_MAX_S + 5
@@ -1176,7 +1231,7 @@ def test_a_fetch_that_hangs_while_late_still_switches_to_the_staged_build(statio
     unseen = unseen[0]
     assert u.calls[:2] == [("stage", new), ("activate", new)] and u.current()[1] == new
     log = u.p.log.read_text().splitlines()
-    assert f"-> {new[:7]}: ok in " in log[0] and "went: still carrier open on FG1 after 5 min: switching anyway" in log[0]
+    assert f"-> {new[:7]}: ok in " in log[0] and "went: still carrier open on FG1 after 5 min, only radio traffic: switching anyway" in log[0]
     said = "\n".join(u.lines)
     assert f"can't look up the hub's {unseen[:7]} (git fetch: timed out after 60 s): switching to the staged build" in said
     assert tried[0] == 60
@@ -1195,3 +1250,19 @@ def test_settle_and_ceiling_can_come_from_the_updaters_environment(monkeypatch):
     assert seen["settle"] == au.SETTLE_S
     text = (Path(__file__).parent.parent / ".github" / "scripts" / "station-update.sh").read_text()
     assert "Environment=SIZEUP_UPDATE_SETTLE_S=0" in text                  # CI's real station: no 10 min per step
+
+
+def test_the_station_passes_on_the_hubs_open_calls(tmp_path):
+    from sizeup.cloud.station import StationLink
+    from sizeup.cloud.stationmode import StationMode
+    link = SimpleNamespace(open_calls=None, updates=SimpleNamespace(turn=lambda w: None, hub=lambda b: None),
+                           _good=lambda f: None, _wrong=lambda f: None, adopt=lambda v: None, _set_caps=lambda v: None,
+                           _set_services=lambda v: None, _set_pool=lambda v: None, _take_want_doc=lambda v: None, log=print)
+    StationLink.apply_answer(link, {"open_calls": 2})
+    assert link.open_calls == 2
+    StationLink.apply_answer(link, {"open_calls": "2"})          # (nonsense: the last good one stays)
+    assert link.open_calls == 2
+    app = SimpleNamespace(radio_status=lambda: [], live=None, stt=None, _rerun_ids=set())
+    assert StationMode.update_hold(SimpleNamespace(app=app, link=link))["hold"] == {"hard": [], "stt": 0, "calls": 2}
+    StationLink.apply_answer(link, {})                           # an older hub: not known
+    assert "calls" not in StationMode.update_hold(SimpleNamespace(app=app, link=link))["hold"]

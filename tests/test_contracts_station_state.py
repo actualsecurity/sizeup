@@ -590,3 +590,13 @@ def test_known_deviation_the_station_does_not_handle_a_wrong_type_in_the_answer(
             assert len(said) == 1 and field in said[0], said
     finally:
         lv.close()
+
+
+def test_the_answer_counts_our_open_calls_and_no_notices(live):
+    live.station()
+    cad = live.hub.app.cad
+    asked = lambda: conforms("station-state-answer", live.seen[-1][2])["open_calls"]      # noqa: E731
+    assert wait(lambda: live.seen and asked() == 0, 20)
+    cad.store.create_incident(type="NOTIF", address="2 Example Rd", operator="test")       # a notice
+    cad.store.create_incident(type="RESCUE", subtype="WATER", address="1 Example Rd", operator="test")
+    assert wait(lambda: asked() == 1, 20)

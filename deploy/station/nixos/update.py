@@ -10,7 +10,7 @@ when to switch are used here as they are), but downloads the whole finished syst
              everything named after its own content pass without a signature, so what it names is only as good as the note.
     get      nix-store --realise: only what this disk doesn't have, each path refused without a valid signature
     check    that system's own sizeup loads this station's config and makes its databases, its programs start
-    moment   autoupdate.py: never while a page, a carrier or a dispatch of ours is on
+    moment   autoupdate.py: never into a page or an open call of ours; a quiet radio first
     switch   the system's own switch-to-configuration: only services whose text changed are restarted. Another kernel (or
              what it starts with) needs a restart of the PC, at that same moment
     or back  sizeup must answer with the new build, else the system before is switched to again. After a restart of the PC

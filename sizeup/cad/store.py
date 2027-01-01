@@ -658,6 +658,7 @@ class Store:
         self.state_rev = 0
         self._guess_tables = False          # auto_talking, auto_onscene and auto_steps are all there (_guess_column)
         self._state_quiet = False
+        self._open_calls = (-1, 0)     # open_calls() at that rev
         self.rev = 0          # bumped on every committed change (a row written): the page refetches nothing, it's pushed
         # after a transaction is committed / rolled back (tx()); touch(id, system): a row of the radio log changed in
         # the open transaction (the Radio page's change notes: set by Comms, sizeup/cad/comms.py)
@@ -2444,6 +2445,15 @@ class Store:
         rows = self.q("SELECT id, type, subtype, emergency FROM incidents WHERE id = ?", (iid,))
         self._mark_notices(rows)
         return bool(rows and rows[0]["notice"])
+
+    def open_calls(self) -> int:
+        """Events of ours still open that are calls, not notices (the stations' updates wait for them)."""
+        with self.lock:                                   # (asked by every station post: counted once per change)
+            if self._open_calls[0] != self.rev:
+                rows = self.q("SELECT id, type, subtype, emergency FROM incidents WHERE status IN ('queued', 'pending', 'active')")
+                self._mark_notices(rows)
+                self._open_calls = (self.rev, sum(not r["notice"] for r in rows))
+            return self._open_calls[1]
 
     def _mark_notices(self, events: list[dict]) -> None:
         """`notice` on each event (#1349): a type marked so, and no emergency by the event or by a page on it."""

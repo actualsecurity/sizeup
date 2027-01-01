@@ -246,6 +246,7 @@ def _is_num(v) -> bool:
 ANSWER = {
     "build": (lambda v: isinstance(v, str), "a string"),
     "turn": (lambda v: isinstance(v, dict), "an object"),
+    "open_calls": (_is_int, "an integer"),
     "caps": (lambda v: isinstance(v, list) and all(isinstance(c, str) for c in v), "a list of strings"),
     "services": (lambda v: isinstance(v, dict), "an object"),
     "pool": (lambda v: isinstance(v, dict), "an object"),
@@ -371,6 +372,7 @@ class StationLink:
         # the hub's speech-to-text pool (#639 phase 2): its word (on, may this station's whisper claim, how many others
         # could take a clip now: its state answer's "pool"), and this station's whisper as one of its workers
         self.pool: dict = {}
+        self.open_calls: int | None = None     # our calls open on the hub, as its last answer said (no update then)
         from sizeup.cloud.stationworker import StationWorker
         self.pool_worker = StationWorker(app, self, self._client, log, cpu=_cpu_pct)
         self.stt_refused = 0                    # the hub refused them for good (a bad one: never sent again)
@@ -489,11 +491,14 @@ class StationLink:
         if not isinstance(r, dict):
             return self._wrong("answer")
         self._good("answer")
+        if "open_calls" not in r:
+            self.open_calls = None              # (an older hub, or it couldn't tell: not known)
         for field, apply in (("turn", self.updates.turn),     # (#1618; before the build: autoupdate.py read_turn)
                              ("build", self.updates.hub), ("caps", self._set_caps),
                              ("services", self._set_services),     # (a hub before this sends none: kept as they were)
                              ("pool", self._set_pool),             # (#639 phase 2; older: none)
                              ("station", self.adopt),
+                             ("open_calls", lambda n: setattr(self, "open_calls", n)),
                              ("live_want", self._take_want_doc)):  # (#986; absent: the lease runs down)
             v = r.get(field)
             if v is not None and not ANSWER[field][0](v):

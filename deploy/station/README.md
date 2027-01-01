@@ -340,16 +340,21 @@ How it goes, end to end:
    deploys, never mid-page.
    * **Settle**: the hub's build has held still 10 min. A newer one meanwhile is staged and waited for instead; the
      older one is never switched to ("2 hub build(s) in between skipped" in the log line).
+   * **An open call of ours** (the hub counts them in its answers; notices don't count) or **a page being received**
+     is never cut into by an automatic update, urgent ones and the ceiling included. A call still open 12 h after it
+     first held an update is taken as forgotten: the update then goes while the radio is quiet.
    * **Busy**: nothing a restart would cut off: a page coming in or held for its continuation, an emergency event
      of ours dispatched in the last 5 min, an emergency window open, a carrier open, someone talking, a page or
      Fire/EMS clip waiting for speech-to-text.
    * **A short queue**: at most 5 transcriptions waiting, 20 after 10 more minutes, 60 after 20.
    * **Ceiling**: 45 min behind the hub (counted from when it first fell behind, whatever the hub deployed since),
      neither settling nor the queue holds it, and it switches to the build it staged rather than chase a newer one;
-     "busy" 5 min more at most (from the ceiling, or from when this wait began if that was later), then it goes
-     anyway. A build that failed is not counted: the ceiling starts again when the hub moves on.
+     radio traffic (no page, no open call) 5 min more at most (from the ceiling, or from when this wait began if
+     that was later), then it goes anyway. A build that failed is not counted: the ceiling starts again when the hub moves on.
    * **Urgent**: `sudo sizeup-station autoupdate now`, or a commit since the running build with a line
-     `Station-Update: now` in its message: no settling, no queue, "busy" 5 min at most.
+     `Station-Update: now` in its message: no settling, no queue, radio traffic 5 min at most. `autoupdate now`, a
+     person's word, doesn't wait for an open call, and a page 5 min at most; it says what is open. Going back from a
+     build that doesn't come up never waits.
    While it waits, the station's Hub row (and the hub's) say "staged, switching by HH:MM" and why; the journal says
    each reason once, and the result line says what it waited for, why it went and what was in flight. Shed clips
    being caught up ([below](#speech-to-text-and-cpu)) never count: they go on while it waits and are taken back at

@@ -384,9 +384,12 @@ class StationMode:
                     "update": dict(self.updates.status(), **self.update_hold())}
 
     def update_hold(self) -> dict:
-        """{busy: the text (an updater from before "hold" waits on it), hold: station_hold()}."""
+        """{busy: the text (an updater from before "hold" waits on it), hold: station_hold() and calls: our open calls
+        as the hub last said them (left out when it hasn't)}."""
         h = station_hold(self.app)
-        return {"busy": ", ".join(h["hard"] + h["said"]), "hold": {"hard": h["hard"], "stt": h["stt"]}}
+        calls = getattr(getattr(self, "link", None), "open_calls", None)
+        return {"busy": ", ".join(h["hard"] + h["said"]),
+                "hold": {"hard": h["hard"], "stt": h["stt"], **({} if calls is None else {"calls": calls})}}
 
     def hold(self) -> dict:
         return station_hold(self.app)
