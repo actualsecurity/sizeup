@@ -133,8 +133,9 @@ def test_with_none_let_in_nothing_changes(hub):
     assert post(hub, [tx(1, time.time())])[0] == 409 and "listening" not in h.station_live("t")
 
 
-def test_only_the_hubs_station_may_take_the_pools_clips(hub):
+def test_one_that_listens_takes_none_of_the_pools_clips(hub):
     h = hub.app.hub
+    assert h.station_of(B) == "st-b"                         # (as ever: the pool's own opt-in decides)
     let_in(hub)
     assert h.station_of(B) is None and h.station_of(T) == "t"
 

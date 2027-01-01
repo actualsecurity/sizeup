@@ -1110,8 +1110,8 @@ class Hub:
             p = self.stations.resolve(bearer)
         except Refused:
             return None
-        # (the primary's alone: another's whisper would write the texts of clips it has no part in)
-        return p.id if p.id and not p.read_only and p.id == self.stations.primary_id() else None
+        # (never one that listens: its whisper would write the texts of our clips)
+        return p.id if p.id and not p.read_only and p.id not in self.stations.listening() else None
 
     def _jobs(self, query: str, me: StationState) -> tuple[int, bytes, str]:
         from urllib.parse import parse_qs
