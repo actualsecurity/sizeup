@@ -527,7 +527,7 @@ def describe(build: str, hub: str, upd: dict | None, now: float | None = None) -
     until = float(hold.get("until") or 0) if isinstance(hold.get("until"), (int, float)) else 0.0
     if upd.get("state") == "deferred" and same_build(upd.get("to"), hub) and now < until + 120:
         # built and checked, the switch waits for its moment (moment()): bounded, so not "behind"
-        why = str(hold.get("why") or "")[:100]
+        why = str(hold.get("why") or "").split("; stuck")[0][:100]      # (a stuck page: not for the public log)
         if hold.get("phase") == "turn":
             behind = hold.get("behind")
             long = isinstance(behind, (int, float)) and now - behind >= TURN_LATE_S
