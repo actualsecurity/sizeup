@@ -2641,7 +2641,9 @@ class App:
             return
         if isinstance(item, Traffic):
             # any engine's words checked first (sizeup/stt_quality.py): a loop or noise is "unclear", its text ""
-            item.raw, item.status, _q = self._screen(item, getattr(item, "raw", ""), item.status)
+            item.raw, item.status, _q = self._screen(
+                item, getattr(item, "raw", ""), item.status,
+                model=str(getattr(item, "model", "") or "") or Path(self.cfg.stt_model).name)     # (as it is said below)
             item.text = getattr(item, "raw", "")
             # attach: the station's talkgroup choice when this came from one (hub); pairs: P25 talkers
             attach = item.__dict__.pop("attach", None)
@@ -3619,7 +3621,8 @@ class App:
         read it too), the model says why."""
         if alt is None or self.forwarding() or not str(alt.get("text") or ""):
             return alt
-        why = stt_quality.assess(str(alt["text"]), self._clip_seconds(item) if item is not None else None)
+        why = stt_quality.assess(str(alt["text"]), self._clip_seconds(item) if item is not None else None,
+                                 model=str(alt.get("model") or ""))
         if not why:
             return alt
         return {**alt, "text": ""}            # (its model kept as it is: an engine's name, sttfix keys on it)

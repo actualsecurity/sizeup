@@ -350,3 +350,14 @@ def test_another_systems_row_turning_unclear_is_told_to_the_context_hook(tmp_pat
                           unclear_text="flim flam " * 20))
     c.record_traffic(ctx("metro-u2", clock.t - 5, ""))                                  # no text, not unclear: nothing
     assert calls["context"] == ["metro-u1", "metro-u1"]
+
+
+def test_a_whispers_thank_you_as_the_other_engines_words_is_no_alternative(tmp_path):
+    """(#1731) "both": the alternative beside the text, checked with its own model's name."""
+    from types import SimpleNamespace as NS
+
+    from sizeup.app import App
+    me = NS(forwarding=lambda: False)
+    for model, text in (("whisper.bin", ""), ("aws-transcribe", "Thank you.")):
+        alt = App._screen_alt(me, None, {"text": "Thank you.", "model": model})
+        assert alt == {"text": text, "model": model}
