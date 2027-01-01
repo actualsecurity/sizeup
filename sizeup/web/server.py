@@ -178,6 +178,7 @@ from sizeup.api.v1 import errors as v1_errors
 from sizeup.api.v1.changelog import STREAM_WRITE_S, ChangeLog, Feed, alarm_follow, cad_follow, crew_follow, reads_visible
 from sizeup.api.v1.handler import V1
 from sizeup.api.v1.layers import Layers
+from sizeup.api.v1.basemap import MapFiles
 from sizeup.api.v1.outlines import Outlines
 from sizeup.cad import prefs as prefs_mod
 from sizeup import rbac
@@ -760,6 +761,7 @@ def make_handler(scene: bytes, b: Broadcaster, clip: Callable[[str], bytes | Non
         v1.outlines = Outlines(cad.cad, log=access_log)    # the app's building outlines (#1709), from the county layers
         if v1.switches.allows("map_outlines"):
             v1.outlines.start()                            # built ahead: a phone at a call never waits for the first one
+    v1.map_files = MapFiles(getattr(getattr(cad, "cad", None), "base_map", None))     # its base map file (#1709)
     if cad is not None and role != "station" and getattr(getattr(cad.cad, "store", None), "path", ":memory:") != ":memory:":
         # the change log (#561): hub.sqlite beside the CAD's database, made on first use while the `stream` flag is on;
         # one line into the CAD (its commits poke the recorder, which does nothing with the flag off)
