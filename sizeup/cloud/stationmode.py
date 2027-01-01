@@ -391,9 +391,9 @@ class StationMode:
 
     def update_hold(self) -> dict:
         """{busy: the text (an updater from before "hold" waits on it), hold: station_hold() and what the hub says of
-        our open calls (StationLink.calls_word)}."""
+        our open calls (StationLink.calls_word; nothing while the link can't run at all: no token, no address)}."""
         h = station_hold(self.app)
-        word = getattr(getattr(self, "link", None), "calls_word", None)
+        word = getattr(getattr(self, "link", None), "calls_word", None) if not getattr(self, "problem", "") else None
         return {"busy": ", ".join(h["hard"] + h["said"]),
                 "hold": {"hard": h["hard"], "stt": h["stt"], **({"stuck": h["stuck"]} if "stuck" in h else {}),
                          **(word() if word else {})}}

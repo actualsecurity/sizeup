@@ -1295,6 +1295,8 @@ def test_the_hubs_count_is_good_for_five_minutes_then_waited_for_an_hour(station
     assert link.calls_word() == {"calls_unknown_s": 10}
     app = SimpleNamespace(radio_status=lambda: [], live=None, stt=None, _rerun_ids=set())
     assert StationMode.update_hold(SimpleNamespace(app=app, link=link))["hold"]["calls_unknown_s"] == 10
+    off = StationMode.update_hold(SimpleNamespace(app=app, link=link, problem="no token"))["hold"]
+    assert "calls" not in off and "calls_unknown_s" not in off      # no hub to hear from: not waited for
     unknown = lambda s: moment(90000, 0, 0, quiet(calls_unknown_s=s))          # noqa: E731
     assert unknown(3599) == ("call", "no word from the hub on open calls") and unknown(3600)[0] == ""
     repo, u = station
