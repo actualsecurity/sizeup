@@ -180,7 +180,7 @@ def test_a_refused_write_acks_nothing(hub, monkeypatch):
         m.setattr(choice_mod.Choice, "done", lambda self, *a, **kw: said.append(a))
         m.setattr(hub.app, "apply", lambda *a: (_ for _ in ()).throw(fence.FencedWrite("no")))
         code, out = post(hub, [tx(1, time.time())])
-    assert code == 503 and "acked" not in out and not said and hub.app.hub.station("st-b").seq == 0
+    assert code == 503 and "acked" not in out and said and not any(x[1] for x in said) and hub.app.hub.station("st-b").seq == 0
 
 
 def test_what_waits_comes_out_though_due_fails(hub, monkeypatch, pushed):
@@ -196,6 +196,46 @@ def test_what_waits_comes_out_though_due_fails(hub, monkeypatch, pushed):
     until(lambda: len(rows(hub, "pages")) == 1, 60)
     until(lambda: len(cards(hub)) == 1)                  # (with its words ...)
     assert hub.app.audio.get(d["id"]) == wav             # (... and its sound)
+
+
+def test_another_stations_alarm_waits_for_the_first_ones_end(hub, monkeypatch):
+    """The carrier's alarm can't be applied: the other station's copy of it, kept meanwhile, goes out."""
+    let_in(hub, ago=3600)
+    both_up(hub)
+    carry(hub, FG, "t")
+    now, app, apply = time.time(), hub.app, hub.app.apply
+    got: list = []
+
+    def once(kind, d, audio=None):
+        if kind == "alarm" and not got:
+            got.append(d["id"])
+            raise RuntimeError("no")
+        return apply(kind, d, audio)
+    monkeypatch.setattr(app, "apply", once)
+    a, b = button("t", now), button("st-b", now)
+    post(hub, [ev(1, "alarm", a)], token=T)
+    assert got == [a["id"]]
+    post(hub, [ev(1, "alarm", b)])
+    until(lambda: app.cad.state()["alarms"]["open"], 40)
+    assert len(app.cad.state()["alarms"]["open"]) == 1
+
+
+def test_a_maydays_words_reach_what_is_applied(hub):
+    """Both heard it, only the other station's speech-to-text has the words: an alarm, once, on the applied one."""
+    let_in(hub, ago=3600)
+    both_up(hub)
+    carry(hub, FG, "t")
+    now = time.time()
+    a, b = tx(1, now - 6), tx(1, now - 6)
+    a["data"].update(text="", status="done")
+    b["data"].update(id=a["data"]["id"] + "1", text="", status="pending")
+    b2 = {**b["data"], "text": "mayday mayday mayday", "status": "done"}
+    assert post(hub, [a], token=T)[1]["applied"] == 1
+    post(hub, [b, ev(2, "retext", b2)])
+    until(lambda: hub.app.cad.state()["alarms"]["open"], 60)
+    time.sleep(3)
+    got = hub.app.cad.state()["alarms"]["open"]
+    assert len(got) == 1 and len(rows(hub, "traffic")) == 1
 
 
 # -- times -------------------------------------------------------------------------------------------------------------------

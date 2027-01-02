@@ -190,7 +190,7 @@ class Failover:
     def _settle(self, d: Decision, now: float) -> int:
         if d.act != KEEP:
             self._note(d, now)
-        if d.act == APPLY and d.kind != "page_text" and self._rescued.pop((d.station, d.cid or str(d.data.get("id") or "")), None):
+        if d.act == APPLY and d.kind in ("page", "alarm", "traffic") and self._rescued.pop((d.station, d.cid or str(d.data.get("id") or "")), None):
             self._done(d, True, now)
             return 0
         if d.act != APPLY and not (d.act == JOIN and d.better and d.audio):
@@ -199,10 +199,11 @@ class Failover:
         try:
             self._carry_out(d)
         except Exception as e:  # noqa: BLE001
+            self._done(d, False, now)                        # (always: another station's copy waits for this one's done())
             self._fenced(e, was)
-            self._done(d, False, now)
             raise
         if fence.refused() != was or not self.hub.app._may_write_audio():
+            self._done(d, False, now)
             raise fence.FencedWrite(f"not the leader: {d.kind} not settled")      # (the next hub gives it again)
         self._done(d, True, now)
         if d.filled and d.act == APPLY and d.kind in ("page", "alarm"):
