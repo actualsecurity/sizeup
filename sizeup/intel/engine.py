@@ -209,6 +209,7 @@ from urllib.parse import urlsplit
 from sizeup import stt_quality
 from sizeup.intel import counters as counters_mod
 from sizeup.intel import policy as policy_mod
+from sizeup.intel import concerns as concerns_mod
 from sizeup.intel import push as push_mod
 from sizeup.intel import rules as rules_mod
 from sizeup.intel import talkers as talkers_mod
@@ -493,6 +494,8 @@ class IntelEngine:
         # district_m(lat, lon) -> metres to our district (0 inside), for a pack's map_only_towns (_town_hold); None: the
         # highway corridor's own (live). Replay sets it from the district's box.
         self.district_m = None
+        # our towns' names (the app's: [cad] monitor_departments), for a job with no point (_concern)
+        self.our_towns: tuple = ()
         # airport: an airport.AirportContext (the app's: the Aircraft layer's picture) for a pack whose file says
         # "airport": true (data/intel/airport.json, #1070): each row's aircraft and its place. None: callsigns not read,
         # no place but the airport's. airport_default: [atc] prealerts ("legacy" | "intel"), Settings' over it
@@ -1814,6 +1817,7 @@ class IntelEngine:
             self._talkers(pack, ev)
             if all(getattr(ev, f) == getattr(before, f) for f in TALKER_FIELDS):
                 continue
+            self._concern(pack, ev)
             if pack.area and ev.precision == "none" and ev.pushed_at is None:
                 self._hold(pack, ev, self._rules_mode(pack, ev, at))
             ev.updated_at = self.clock()
@@ -1952,6 +1956,25 @@ class IntelEngine:
             ev.mode = max(ev.mode, mode if mode is not None else self._event_mode(pack, ev), key=mode_rank)
         self._gate(pack, ev, mode)
         self._town_hold(pack, ev)
+        self._concern(pack, ev)
+
+    def _concern(self, pack, ev: Event) -> None:
+        """Whether it concerns us and why (concerns.judge, #1765), on the event: judged again with its place, its words
+        and who said it. Recorded and shown only. Its rows gone from the window and no point: as it was. Never an
+        airport pack's (an aircraft's place isn't a job's)."""
+        if pack.src.get("airport"):
+            return
+        texts = [concerns_mod.respell(t, self.our_towns) for t in self._texts(pack, ev.source_key, ev.traffic_ids)]
+        at = ev.precision not in ("none", "town") and ev.lat is not None and ev.lon is not None
+        if not texts and not at and ev.concerns:
+            return
+        own = pack.towns_for(ev.source_key) or ()
+        asks = {r.id for r in pack.rules if r.src.get("asks_us")}
+        ev.concerns, ev.concerns_why = concerns_mod.judge(
+            distance_m=self._district_m(ev.lat, ev.lon) if at else None, confirmed=ev.confirmed,
+            said=towns_said(texts) | concerns_mod.sent_to(texts, self.our_towns),
+            town=resolved_town(ev, [*pack.area, *own]), source_towns=own, ours=self.our_towns,
+            near_m=float(self.policy.cfg.get("concern_near_m", 400)), asks=any(r[0] in asks for r in ev.rules) or any(pack.asks_us(t) for t in texts))
 
     def _event_town(self, pack, ev: Event) -> str:
         """The event's town (lower case; "" when not known): its heard place's town (an address, intersection or

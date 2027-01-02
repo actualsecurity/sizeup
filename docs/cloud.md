@@ -4587,6 +4587,14 @@ call) only add up with another rule in the window. Replay them on a restored cop
 (`tools/intel_replay.py`; rows stored before the radio log carried a service take it from the talkgroups files, so a
 replay over the history is scoped as live rows are). Tests: `tests/test_intel_packs.py`.
 
+**Does it concern us (#1765).** Every event but the airport pack's is judged once more at each change, by one function
+(`sizeup/intel/concerns.py`), and keeps the answer with its reason (`intel_events.concerns`, `concerns_why`): `ours` (in
+our district), `affects` (within `concern_near_m`, 400 m by default, of it, or our companies or mutual aid asked for:
+`"asks_us"` in `fire.json` / `ems.json`), `elsewhere`, or `unknown`. The district is its shape, so a confirmed point
+decides over a town's name; without a point, the town said, then who said it, then the channel's only town. It is recorded
+and shown (Intel page, under the place; `concerns` in the API); pushes and holds are as before. Setting: Settings >
+Platform > Alerts > Intel, "Near us".
+
 **The three switches, and the mode an event gets.** An event's mode is the lowest of three: the pack's, the
 category's, and the rules' rung. The rung is the highest mode M at which the rules set to M or above, on their own
 (their weights, every cue whatever its mode, every damper), still reach the threshold. So:

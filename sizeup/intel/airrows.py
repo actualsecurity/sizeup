@@ -66,6 +66,8 @@ EXPR = {
                  f"ELSE {AIRPORT_RADIUS_M!r} END"),
     "stated_by": "''", "stated_town": "''", "answered_by": "''", "answered_town": "''", "talker_town": "''",
     "handoff": "''",
+    "concerns": "''",
+    "concerns_why": "''",
     "aircraft": f"COALESCE({_J('aircraft[0]')}, '')",
     "held": f"CASE WHEN {_PUSHED} THEN '' ELSE 'card_only' END",
     "decided": "CASE a.source WHEN 'adsb' THEN '' ELSE 'rules' END",

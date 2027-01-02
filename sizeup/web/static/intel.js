@@ -341,6 +341,12 @@ window.IntelSettings = (() => {
       field("min", lnum("fd_window_min", 5, 720, "A closed incident counts this many minutes", "Minutes: an incident closed this long before the call still counts (open ones: up to 12 h)")),
       field("m", lnum("fd_radius_m", 25, 2000, "Within this many metres", "Metres: a confirmed address this close is the incident's (or the same address or block)")),
     ]));
+    // a job beside our district (sizeup/intel/concerns.py)
+    const nrl = el("span", "", "Near us");
+    nrl.title = "A job outside our district but this close to it is marked \"affects us\"";
+    top.append(line(nrl, [
+      field("m", lnum("concern_near_m", 0, 5000, "Metres beyond our district that affect us", "Metres beyond our district's border that still affect us")),
+    ]));
     const kids = [top];
     const ran = new Map((((d.counters || {}).packs) || []).map((x) => [x.pack, x]));     // what each pack was handed
     for (const p of d.packs) {

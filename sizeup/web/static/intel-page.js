@@ -374,6 +374,11 @@ window.IntelPage = (() => {
     else if (e.place && !e.confirmed) pl.title = "Unconfirmed";
     const said = (e.talkers || {}).line;
     if (said) pl.append(el("div", "dim small", said));
+    if (e.concerns && e.concerns.what !== "unknown") {                         // in our district, would affect us, or elsewhere (#1765)
+      const c = el("div", e.concerns.what === "elsewhere" ? "dim small" : "small", e.concerns.label);
+      c.title = e.concerns.why;
+      pl.append(c);
+    }
     if (e.aircraft_line) pl.append(el("div", "dim small", e.aircraft_line));     // an airport event's aircraft (#1070)
     if (e.aircraft_unid) {                                                     // ... none on ADS-B: picked in More info
       const u = el("div", "warn small", "Aircraft not identified");

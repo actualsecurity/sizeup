@@ -26,7 +26,7 @@ _SAME = {"pack": f"'{PACK}'", "system": "''", "first_at": "a.at", "last_at": "a.
          "rules": "'[]'", "precision": "'none'", "label_full": "''", "town": "''", "confirmed": "0", "suppressed": "''",
          "near_incident": "NULL", "incident_id": "a.incident_id", "lat": "NULL", "lon": "NULL", "radius_m": "0",
          "stated_by": "''", "stated_town": "''", "answered_by": "''", "answered_town": "''", "talker_town": "''",
-         "handoff": "''", "aircraft": "''", "decided": "''"}
+         "handoff": "''", "aircraft": "''", "concerns": "''", "concerns_why": "''", "decided": "''"}
 _STATUS = "CASE a.status WHEN 'matched' THEN 'ended' WHEN 'cancelled' THEN 'dismissed' ELSE a.status END"
 # table -> (every column of eventlog.COLS, then held and decided; what is never listed)
 TABLES = {
