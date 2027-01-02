@@ -77,7 +77,7 @@ def test_an_admin_adds_a_station_sees_the_token_once_then_rotates_and_revokes(si
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
         assert card.get_by_text("No station added").is_visible()
-        assert card.get_by_text("One station until multi-station").is_visible()
+        assert card.get_by_text("Another station is refused until you let it listen").is_visible()
         assert card.locator("label", has_text="Id").locator("input").get_attribute("placeholder") == "st-hq"
         shot(pg, "stations-none")
         card.locator("label", has_text="Id").locator("input").fill("st-hq")
@@ -135,21 +135,27 @@ def test_a_dispatcher_never_sees_the_tab(site):
 
 
 def test_an_admin_puts_a_stations_whisper_in_the_stt_pool_from_its_row(site):
-    """#639 phase 2: off by default, per station; the button flips it and the Settings audit says so."""
+    """#639 phase 2: off by default, the hub's station only; the button flips it and the Settings audit says so."""
     pw, browser, pg = browser_page(site, CASEY)
     try:
+        site.reg.add("st-hq", "Headquarters")
         site.reg.add("st-north", "North")
         pg.goto(site.base + "/cad#settings/station/stations")
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
-        row = card.locator("tr", has_text="North")
-        row.get_by_role("button", name="Actions: st-north").click()
+        card.get_by_role("button", name="Actions: st-north").click()
+        pg.get_by_role("menuitem", name="Rename").wait_for()
+        assert not pg.get_by_role("menuitemcheckbox").count()          # (not the hub's station: it gets no clips)
+        pg.keyboard.press("Escape")
+        row = card.locator("tr", has_text="Headquarters")
+        row.get_by_role("button", name="Actions: st-hq").click()
         item = pg.get_by_role("menuitemcheckbox", name="Whisper in pool")
+        item.wait_for()
         assert item.get_attribute("aria-checked") == "false"
         item.click()
         pg.wait_for_function("() => !document.querySelector('#ui-menu')")
         for _ in range(20):          # the table redraws on its own poll, which can close a menu opened just before it
-            row.get_by_role("button", name="Actions: st-north").click()
+            row.get_by_role("button", name="Actions: st-hq").click()
             try:
                 pg.wait_for_function("document.querySelector('[role=menuitemcheckbox]')?.getAttribute('aria-checked') === 'true'",
                                      timeout=1500)
@@ -157,7 +163,7 @@ def test_an_admin_puts_a_stations_whisper_in_the_stt_pool_from_its_row(site):
             except Exception:  # noqa: BLE001
                 pg.keyboard.press("Escape")
         pg.wait_for_function("document.querySelector('[role=menuitemcheckbox]')?.getAttribute('aria-checked') === 'true'")
-        assert site.cad.stt_workers.stations_on("st-north")
+        assert site.cad.stt_workers.stations_on("st-hq")
         shot(pg, "stations-whisper-in-pool")
         assert pg.errors == []
     finally:
@@ -224,6 +230,50 @@ def test_each_station_shows_its_state_build_and_health_like_the_stt_workers(site
         assert not card.locator("tr", has_text="Other station").count()     # (its own row says refused)
         shot(pg, "stations-view")
         assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()
+
+
+def test_an_admin_lets_a_second_station_listen_and_stops_it(site):
+    """#1071 H3b: "Let it listen" and "Stop listening" in its row's menu; the hub's own station has neither."""
+    site.reg.add("st-hq", "Headquarters")
+    site.reg.add("st-north", "North")
+
+    def live(sid):
+        on = site.reg.listening().get(sid)
+        out = {"state": "online" if on or sid == "st-hq" else "refused", "seen": 1_800_000_000.0}
+        return {**out, "listening": {**on, "events": {"traffic": 12, "page": 1}, "old": 40}} if on else out
+    site.cad.stations_live = live
+    pw, browser, pg = browser_page(site, CASEY)
+
+    def pick(sid, name):
+        for _ in range(20):          # (the table redraws on its own poll, which can close a menu opened just before it)
+            card.get_by_role("button", name=f"Actions: {sid}").click()
+            try:
+                return pg.get_by_role("menuitem", name=name).click(timeout=1500)
+            except Exception:  # noqa: BLE001
+                pg.keyboard.press("Escape")
+        raise AssertionError(f"no {name} for {sid}")
+    try:
+        pg.goto(site.base + "/cad#settings/station/stations")
+        card = pg.locator("#s-station-stations .card")
+        card.wait_for()
+        assert card.get_by_text("multi-station isn't on yet").is_visible()
+        card.get_by_role("button", name="Actions: st-hq").click()
+        pg.get_by_role("menuitem", name="Rename").wait_for()
+        assert not pg.get_by_role("menuitem", name="Let it listen").count()
+        pg.keyboard.press("Escape")
+        pick("st-north", "Let it listen")
+        cell = card.locator("tr", has_text="North").locator("td", has_text="online · listening")
+        cell.wait_for()
+        assert site.reg.listening()["st-north"]["by"]
+        assert "nothing it hears is applied" in cell.get_attribute("title") and "traffic 12 · page 1" in cell.get_attribute("title")
+        assert not card.get_by_text("multi-station isn't on yet").count()
+        shot(pg, "stations-listening")
+        pick("st-north", "Stop listening")
+        card.locator("tr", has_text="North").locator("td", has_text="refused").wait_for()
+        assert site.reg.listening() == {} and pg.errors == []
     finally:
         browser.close()
         pw.stop()
@@ -296,7 +346,7 @@ def test_the_id_to_enrol_is_unambiguous_a_wrong_one_is_warned_and_a_refused_toke
 
 
 def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
-    """Every row has the same actions; the hub's station's say what happens to what the hub takes."""
+    """Every row has the same actions (but "Let it listen", for a second station: #1071); the hub's station's say what happens to what the hub takes."""
     reg = site.reg
     reg.add("st-hq", "Headquarters")
     reg.add("st-north", "North")
@@ -309,7 +359,8 @@ def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
         for sid, says in (("st-hq", "It is the hub's station: nothing reaches the hub until it has a new token"),
                           ("st-north", "")):
             card.get_by_role("button", name=f"Actions: {sid}").click()
-            assert [i.inner_text() for i in pg.get_by_role("menuitem").all()] == ["Rename", "Rotate", "Revoke"]
+            assert [i.inner_text().split("\n")[0] for i in pg.get_by_role("menuitem").all()] == \
+                (["Let it listen"] if sid != "st-hq" else []) + ["Rename", "Rotate", "Revoke"]
             pg.get_by_role("menuitem", name="Revoke").click()
             text = dlg.inner_text()
             assert f"Revoke {sid}? Refused from its next request." in text and says in text
