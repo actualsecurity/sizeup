@@ -14,7 +14,14 @@ properties:
         address: {type: string}
         lat: {type: number}
         lon: {type: number}
+        out:
+          type: number
+          minimum: 0
+          maximum: 360
+          description: >
+            The way its rigs leave, degrees true: to the apron they pull out from, else to its address's street. A row of
+            rigs in quarters faces this way. Left out when not known: noses north.
         units:
           type: array
-          description: "The snapshot's unit ids of the units whose home it is; left out when none."
+          description: "The snapshot's unit ids of the units whose home it is, in GET /api/v1/units' order; left out when none."
           items: {type: string}

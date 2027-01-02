@@ -52,6 +52,7 @@ from sizeup.cad.routenotices import RouteNotices
 from sizeup.cad.testnotice import TestNotices
 from sizeup.cad.footprints import LOTS, Footprints
 from sizeup.cad import livespot
+from sizeup.cad import routes as routes_mod
 from sizeup.cad.ownbuildings import OwnBuildings
 from sizeup.cad import streetspot
 from sizeup.cad.preplan import Preplan
@@ -446,6 +447,7 @@ class Cad:
         # is on (sizeup/roadgraph.py); None: no routes, the maps draw the straight line and estimates stay straight-line.
         self.routes = None
         self.parking = streetspot.Parking()      # where rigs on location park on the street (the maps only)
+        self._ways_out = None                    # firehouses_out's, kept
         # where a live rig, and a person in their own car, are drawn (#1661, sizeup/cad/livespot.py): in memory only
         self.livespots = livespot.Spots()
         self.peoplespots = livespot.Spots(park=False)
@@ -1111,12 +1113,13 @@ class Cad:
         tags = {c: j["tag"] for j in self.lists.joint_response.values() for c in j["units"]}
         out = mapview.map_slice(units, incs, self.lists.role, self.firehouses, pos, now, joint=lambda c: tags.get(c, ""),
                                 clears=self.clears(now), params=self.eta, display=self.map_display, lists=self.lists)
+        out["stations"] = self.firehouses_out()
         self._on_street(out["markers"])
         if self.routes is not None:
             try:        # before for_map: an arrived rig's route, the way it came, is still there
                 self.parking.apply(out, incs, self.routes.graph(), self.routes.call_of, self.routes.path_of,
                                    self._on_location)
-            except Exception as e:  # noqa: BLE001 - the ring round the pin then
+            except Exception as e:  # noqa: BLE001 - at the calls' points then
                 self.log(f"CAD: parking: {errkind(e)}")
             try:
                 out.update(self.routes.for_map(out["markers"], now, incs))     # routes, trails (#360)
@@ -1124,6 +1127,23 @@ class Cad:
                 self.log(f"CAD: routes: {errkind(e)}")
             self.route_notices.look()
         return out
+
+    def firehouses_out(self) -> list[dict]:
+        """The firehouses as the maps and the app get them: each with "out", the way its rigs leave (routes.way_out),
+        when that is known. Worked out again only when the road graph (loaded after a start) or the list changes."""
+        g = self.routes.graph() if self.routes is not None else None
+        key = (id(self.firehouses), id(g))
+        if self._ways_out is None or self._ways_out[0] != key:
+            rows = []
+            for f in self.firehouses:
+                try:
+                    out = routes_mod.way_out(f, g)
+                except Exception as e:  # noqa: BLE001 - its row then lies east-west
+                    self.log(f"CAD: way out: {errkind(e)}")
+                    out = None
+                rows.append(f if out is None else dict(f, out=out))
+            self._ways_out = (key, rows)
+        return self._ways_out[1]
 
     def _on_street(self, markers: list[dict]) -> None:
         """A live rig's marker gets "spot", where it is drawn (#1661). lat / lon stay the fix: nothing decides from

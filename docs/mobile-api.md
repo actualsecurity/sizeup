@@ -1686,7 +1686,10 @@ Behind `map_objects` (off by default; it needs `reads`). Signed-in app users onl
   that changed, started by the edit itself. Meanwhile the last answer serves; a row removed, expired or kept from a role
   goes at once, and one whose address or point changed is marked at its own new point with `building: null` until it is
   placed. A row whose outline could not be read is tried again a minute later at the earliest.
-- **Firehouses:** `id` is the duty place's; `units` are the snapshot's unit ids of those whose home it is.
+- **Firehouses:** `id` is the duty place's; `units` are the snapshot's unit ids of those whose home it is, in the
+  order of `GET /api/v1/units` (the board's order, which a status never changes): a row of rigs in quarters is drawn in
+  that order. Optional `out` (#1752) is the way its rigs leave, degrees true (0-360), worked out by the hub alone: to its
+  apron, else to the nearest point of its address's street. A row faces it; left out, noses north.
 - **Limits:** 200 road items (full, ramp, detour, lanes, then others) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
   buildings. Hydrants are built and serialized once for each change.
 - **Size:** 5,000 invented hydrants are 679 KB of JSON and 42 KB gzipped. The answer is gzipped, as every v1 JSON answer

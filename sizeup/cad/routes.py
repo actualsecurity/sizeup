@@ -817,6 +817,25 @@ def _next_change(items: list[dict], now: float) -> float:
     return nxt
 
 
+def way_out(f: dict, g) -> float | None:
+    """The way a firehouse's rigs leave, degrees true (0-360): from its point to its egress; without one, to the nearest
+    point of its address's street on road graph g (the same street the routes leave by: Routes.gate). None with neither.
+    The maps turn a row of rigs in quarters by this alone (#1752)."""
+    gate = Routes.gate(f)
+    if gate is None:
+        return None
+    here, (to, street) = f["ll"], gate
+    if not f.get("egress"):                              # (to: the firehouse's own point; find its street from there)
+        snap = g.snap_gate(to[0], to[1], street) if g is not None and street else None
+        if snap is None or snap["by"] != "street":
+            return None
+        to = [snap["lon"], snap["lat"]]
+    if _m(here, to) < 0.5:
+        return None
+    deg = math.degrees(math.atan2((to[0] - here[0]) * math.cos(math.radians(here[1])), to[1] - here[1]))
+    return round(deg % 360, 1) % 360
+
+
 def street_of(address: str | None) -> str:
     """The street of a firehouse's address ("51-53 Grace Church St" -> "Grace Church St"); '' for none."""
     a = re.split(r"[,(]", address or "")[0]
