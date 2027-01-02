@@ -1136,7 +1136,7 @@ def test_a_tests_calls_are_counted_never_transcribed_or_logged_and_the_sample_is
     assert not (d / f"{name}.wav").exists() and not (d / f"{name}.json").exists()          # trunk-recorder's own: gone
     act = rt.activity.state()
     assert (act["unknown"], act["encrypted"]) == ([], [])                                 # no radio ID kept as activity
-    assert {w["tg"] for w in act["watched"]} == {PD, PD_TAC, EMS} and not any(w["grants"] for w in act["watched"])
+    assert {w["tg"] for w in act["watched"]} >= {PD, PD_TAC, EMS} and not any(w["grants"] for w in act["watched"])
     assert not rt.live.grants("mrrs", PD, 0, 2e10)
     clock.t += 61
     rt.activity.flush(everything=True)

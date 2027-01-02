@@ -20,6 +20,7 @@
     },
     "reception": {
       "watch": [9211, 9212, 9570],
+      "watch_log": [9122, 9127, 9128, 9406, 6091, 8000, 8002],
       "antenna": "a 700/800 MHz antenna on its own feed (no shared UHF splitting): about +20 dB over the floor on the control channel at gain 40 decodes reliably, under about +12 dB it does not; no LNA near the 700 MHz cell bands",
       "caveat": "Some traffic is carried over LTE and never on RF."
     }

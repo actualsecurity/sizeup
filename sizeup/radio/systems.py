@@ -280,7 +280,8 @@ class Activity:
         self._lock = threading.Lock()
         self.encrypted: deque[dict] = deque(maxlen=ACTIVITY_MAX)
         self.watched: dict[int, dict[str, int]] = {
-            int(t): {} for t in system.reception.get("watch") or [] if not isinstance(t, bool) and str(t).isdigit()}
+            int(t): {} for k in ("watch", "watch_log") for t in system.reception.get(k) or []
+            if not isinstance(t, bool) and str(t).isdigit()}
         self.watched_since = clock()
         self.split = SplitTally()
         self._saved = 0.0

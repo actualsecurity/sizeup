@@ -576,12 +576,14 @@ class SplitTally:
 
 def watched_talkgroups(workdir: str | Path) -> dict[int, str]:
     """{talkgroup: its name} of the "watch" list in <workdir>/config.json's "sizeup" "reception" block (a system's,
-    #410), named from its talkgroups file's Alpha Tag; {} when there is none or it can't be read."""
+    #410) and its "watch_log" (#1765: said and counted the same, but no part of a reception test's verdict), named from
+    its talkgroups file's Alpha Tag; {} when there is none or it can't be read."""
     import csv
     base = Path(workdir)
     try:
         conf = json.loads((base / "config.json").read_text())
-        watch = ((conf.get("sizeup") or {}).get("reception") or {}).get("watch") or []
+        rec = (conf.get("sizeup") or {}).get("reception") or {}
+        watch = [*(rec.get("watch") or []), *(rec.get("watch_log") or [])]
         tgs = [int(t) for t in watch if not isinstance(t, bool) and str(t).isdigit()]
     except (OSError, ValueError, AttributeError, TypeError):
         return {}
