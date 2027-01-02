@@ -19,7 +19,7 @@ from tests.test_rig_routes import Ways, at
 OP = {"operator": "Lt. Example"}
 
 
-def test_on_location_rigs_park_on_the_street_and_ring_the_pin_zoomed_out():
+def test_on_location_rigs_park_on_the_street_and_stay_there_zoomed_out():
     sync_api = pytest.importorskip("playwright.sync_api", reason="needs Playwright")
     w = Ways()
     streets = {"Sample Street": [at(i, 0) for i in range(9)], "Example Avenue": [at(4, j) for j in range(-3, 4)]}
@@ -112,7 +112,9 @@ def test_on_location_rigs_park_on_the_street_and_ring_the_pin_zoomed_out():
                         p, q = a["box"], b["box"]
                         assert p["right"] <= q["left"] + 0.5 or q["right"] <= p["left"] + 0.5, (a["unit"], b["unit"])
             assert [r["ll"] for r in again] == [r["ll"] for r in close]
-            assert not any(r["spot"] for r in far) and all(r["ll"] == pytest.approx(pin, abs=1e-6) for r in far)
+            assert all(r["spot"] for r in far)                                    # #1752: never aside on a zoom out
+            for r in far:
+                assert abs(r["ll"][1] - at(0, 0)[1]) * 110_574 < 2.5
     finally:
         browser.close()
         pw.stop()
