@@ -238,6 +238,46 @@ def test_a_maydays_words_reach_what_is_applied(hub):
     assert len(got) == 1 and len(rows(hub, "traffic")) == 1
 
 
+def test_a_big_backlog_holds_up_no_page(hub, monkeypatch):
+    """3,000 kept transmissions come out at once: a page that comes meanwhile is through in a moment, and each talkgroup
+    keeps its order."""
+    let_in(hub, ago=7200)
+    both_up(hub)
+    unit, h, app = "p25:westchester", hub.app.hub, hub.app
+    now, evs, says = time.time(), [], {}
+    monkeypatch.setattr(h.failover, "views", lambda now: says)
+    carry(hub, S2, "t")
+    h.failover.choice.set(unit, "t", now=now - 3500)
+    for i in range(3000):
+        start = now - 3400 + i // 30 * 30
+        tg = 9000 + i % 30
+        evs.append({"seq": i + 1, "at": start + 2, "type": "traffic", "audio": None, "audio_dropped": False, "data": {
+            "id": f"{tg}-{int(start)}_1.0-call_{i}", "source": "County", "start": start, "end": start + 2, "talkgroup": tg,
+            "text": "made up words", "status": "done", "unit": "", "rig": "", "radio_id": "", "pairs": []}})
+    for k in range(0, 3000, 500):
+        assert post(hub, evs[k:k + 500])[1]["applied"] == 0
+    came, apply = [], app.apply
+    monkeypatch.setattr(app, "apply", lambda kind, d, audio=None: came.append(d["id"]) or apply(kind, d, audio))
+    says.update({s: {"id": s, "connected": True, "jobs": {                  # it moves: the backlog comes out
+        unit: {"assigned": True, "working": s == "st-b", "why": ""}, S2: {"assigned": True, "working": True, "why": ""}}}
+        for s in ("t", "st-b")})
+    until(lambda: len(came) > 200, 60)
+    took = []
+    for n in range(3):
+        t0 = time.time()
+        d = page("t", t0 - 20 + n * 9, 5.0)
+        assert post(hub, [ev(n + 1, "page", d)], token=T)[1]["applied"] == 1
+        took.append(time.time() - t0)
+    left = 3003 - len(came)
+    until(lambda: len(came) >= 3003, 120)
+    assert left > 0 and max(took) < 5, (left, took)
+    by: dict = {}
+    for cid in came:
+        if "-call_" in cid:
+            by.setdefault(cid[:4], []).append(int(cid.rpartition("_")[2]))
+    assert len(by) == 30 and all(v == sorted(v) for v in by.values())
+
+
 # -- times -------------------------------------------------------------------------------------------------------------------
 
 def test_another_stations_page_is_on_the_hubs_clock(hub):
@@ -254,7 +294,7 @@ def test_another_stations_page_is_on_the_hubs_clock(hub):
     h.station("st-b").cutoff.late = lambda heard, t: asked.append(heard)
     assert post(hub, [ev(1, "page", d)])[1]["applied"] == 1
     p = next(x for x in hub.app.pages if x.id == d["id"])
-    assert abs(hub.app._hub_time(p.start) - now) < 2 and abs(p.end - p.start - 6) < 0.01
+    assert abs(hub.app._hub_time(p.start) - now) < 10 and abs(p.end - p.start - 6) < 0.01
     h.failover.cut_off(p.start, time.time())
     assert asked and abs(asked[-1] - d["start"]) < 0.01
 

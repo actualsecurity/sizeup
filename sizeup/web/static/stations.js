@@ -423,7 +423,7 @@ const StationsCard = (() => {
           } },
           { label: "Revoke", danger: true, run: async () => {
             const more = lastLive ? " It is the only station with a token: radio, paging and CAD stop reaching the hub until a station has one."
-              : isHubs ? " It is the hub's station: nothing reaches the hub until it has a new token, or it is deleted and another takes over." : "";
+              : isHubs ? " Paging stops, from every station, until you delete it or give it a new token." : "";
             if (await UI.confirm(`Revoke ${s.id}? Refused from its next request.${more}`, { ok: "Revoke" })) act({ action: "revoke", id: s.id }, `${s.id} revoked`);
           } });
         return items;

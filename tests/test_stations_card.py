@@ -402,7 +402,7 @@ def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
         dlg = pg.get_by_role("alertdialog")
-        for sid, says in (("st-hq", "It is the hub's station: nothing reaches the hub until it has a new token"),
+        for sid, says in (("st-hq", "Paging stops, from every station, until you delete it or give it a new token."),
                           ("st-north", "")):
             card.get_by_role("button", name=f"Actions: {sid}").click()
             assert [i.inner_text().split("\n")[0] for i in pg.get_by_role("menuitem").all()] == \

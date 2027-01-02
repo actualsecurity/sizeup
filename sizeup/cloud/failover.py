@@ -29,6 +29,8 @@ from sizeup.cad.alarms import KEYWORDS
 from sizeup.cloud.choice import APPLY, AUTO, JOIN, KEEP, Choice, Decision, unit_of
 
 TICK_S = 1.0
+HOLD_S, BATCH_S = 0.5, 0.1    # what waited is applied this long at a time: every second, and before a station's batch
+MORE_S = 0.1                 # ... and the rest this much later: what came meanwhile goes first
 CLOCK_WAIT_S = 15.0          # with a unit set, a station's events wait this long at most for the post that says its clock
 BAD_N = 10                   # due() failed this often in a row: what waits is given as it came
 UNCOVERED_S = 60.0           # a set unit without a working carrier this long: an alarm on Health
@@ -57,6 +59,7 @@ class Failover:
         self._rescued: OrderedDict = OrderedDict()           # ... applied by _rescue: not again when due() works
         self._down: dict[tuple[str, str], float] = {}        # (unit, its carrier that doesn't work) -> since when
         self._bad = 0
+        self._more = False                                   # due() stopped at its time: there is more
         self._pushed = 0.0
         self._said: dict[str, float] = {}
 
@@ -136,9 +139,11 @@ class Failover:
             self._note(d, now, audio, at)
         return self._settle(d, now)
 
-    def due(self, now: float) -> int:
-        """(_ingest held) What waited and is to be applied now."""
+    def due(self, now: float, hold: float = BATCH_S) -> int:
+        """(_ingest held) What waited and is to be applied now, as much as goes in `hold` s: a page that comes meanwhile
+        waits for no backlog. The rest keeps its order, and is the thread's."""
         n, was = 0, fence.refused()
+        until, self._more = time.monotonic() + hold, False
         try:
             for d in self.choice.due(now):
                 try:
@@ -146,6 +151,9 @@ class Failover:
                 except Exception as e:  # noqa: BLE001 - tried again (Choice.done): the others go on
                     self._fenced(e, was)
                     self._say("apply", f"failover: a kept {d.kind} not applied: {type(e).__name__}")
+                if time.monotonic() >= until:
+                    self._more = True
+                    break
             self._bad = 0
         except Exception as e:  # noqa: BLE001
             self._fenced(e, was)
@@ -292,7 +300,7 @@ class Failover:
             t.join(3.0)
 
     def _run(self) -> None:
-        while not self._stop.wait(TICK_S):
+        while not self._stop.wait(MORE_S if self._more else TICK_S):
             try:
                 self.tick(time.time())
             except Exception as e:  # noqa: BLE001 - the next second (a hub that lost the lease: another one's now)
@@ -321,7 +329,7 @@ class Failover:
             self._pushed = now                               # (else each of the primary's posts looks)
             hub.app.channels_check()
         with hub._ingest:
-            n = self.due(now) + self._held_words(now)
+            n = self.due(now, HOLD_S) + self._held_words(now)
             if n:
                 hub.app.sync()
         if n:

@@ -1061,7 +1061,7 @@ runs or is written.
 |---|---|
 | Settings > Platform > Stations, **Taken from** | a station or `auto` per unit, who carries it, since when and why; the last moves on hover (`GET /api/cad/health/carriers`, `POST /api/cad/stations {action: carry, unit, station, failover?}`). Empty: the hub's station, as if never set |
 | `Hub._events`, `Listen._events` | each event is decided, then applied or not; the cursor as ever. A station whose clock isn't known yet gets a `503`, 15 s at most |
-| The `failover` thread | every second `step()` and `due()`, with a sync of its own; only while a unit is set, on the leader |
+| The `failover` thread | every second `step()` and `due()`, with a sync of its own; only while a unit is set, on the leader. A backlog is applied 0.5 s at a time (0.1 s before a batch), so a page that comes meanwhile waits for none of it |
 | Errors | not decided: the primary's as they came, from others the pages and alarms. Not noted after it was applied: logged. `due()` failing 10 times in a row: what waits of pages and emergencies as it came. A refused write acks nothing |
 | Times | another station's are put on the primary's clock when applied; whether a page waited out an outage goes by its own station's (`cut_off`) |
 | `HubApp.page_words` | another copy's words for a page that is here; they wait (10 min at most, in memory) while the hub's own speech-to-text has it |
