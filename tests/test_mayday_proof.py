@@ -165,6 +165,23 @@ def test_a_restart_or_new_leader_settles_a_pending_one_at_once(tmp_path):
     assert rows(again) == [("t1", 1, END - 2)]
 
 
+def test_the_settling_thread_never_raises_one_about_to_be_asked(tmp_path):
+    """settle() (every half second, its own thread) between the check's row and the second model being asked."""
+    cad, clock, _, _ = setup(tmp_path)
+    ask = cad.alarms._ask
+
+    def late_ask(tid, t):
+        cad.alarms.settle()
+        assert rows(cad) == []                                   # (it waits for the second model)
+        ask(tid, t)
+    cad.alarms._ask = late_ask
+    cad.alarms.on_traffic(one())
+    assert rows(cad) == []
+    clock.t += 9                                                 # no answer at all: it still alarms
+    cad.alarms.settle()
+    assert rows(cad) == [("t1", 1, END - 2)]
+
+
 def test_one_pending_through_a_long_outage_is_shown_not_lost(tmp_path):
     cad, clock, _, _ = setup(tmp_path)
     cad.alarms.on_traffic(one())
