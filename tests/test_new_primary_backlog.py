@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import time
 
 import numpy as np
@@ -220,6 +221,209 @@ def test_a_button_both_heard_raises_one_alarm(tmp_path):
         h.close()
 
 
+MAYDAY = "Mayday mayday mayday, trapped on the second floor"
+
+
+@pytest.fixture()
+def real(tmp_path):
+    """A hub that applies, its first station heard; the second one waits."""
+    h = HubRun(hub_cfg(tmp_path))
+    enrol(h.app.hub.stations, B, primary=False)
+    assert post_state(h, token=T, sid="t") == 200
+    yield h
+    h.close()
+
+
+def tx(seq, kind, tid, start, radio="6301", text="", button=True) -> dict:
+    return {"seq": seq, "at": start + 3, "type": kind, "data": {
+        "id": tid, "source": "FG1", "start": start, "end": start + 2, "text": text, "raw": text, "status": "done", "emergency": button,
+        "radio_id": radio, "unit": ""}}
+
+
+def rows(h, table="alarms") -> list[dict]:
+    return h.app.cad.store.q(f"SELECT * FROM {table}")
+
+
+@pytest.mark.parametrize("state", ["", "ack_at", "clear_at"])
+@pytest.mark.parametrize("sent", [False, True])
+def test_the_words_of_a_button_the_old_one_alarmed(real, state, sent):
+    """sent: the old one's words came too: nothing is missing. Else they are on its alarm, or on a second one when that was
+    cleared."""
+    now = time.time()
+    post(real, [tx(1, "alarm", "FG1-1", now - 20), *([tx(2, "traffic", "FG1-1", now - 20, text=MAYDAY)] if sent else [])],
+         token=T)
+    assert len(rows(real)) == 1
+    if state:
+        real.app.cad.store.db.execute(f"UPDATE alarms SET {state} = ?", (now,))
+    swap(real)
+    post_state(real)
+    evs = [tx(1, "alarm", "FG1-2", now - 19.6), tx(2, "traffic", "FG1-2", now - 19.6, text=MAYDAY)]
+    assert post(real, evs)[1]["applied"] == (0 if sent else 1)
+    got = rows(real)
+    assert len(got) == (2 if state == "clear_at" and not sent else 1)
+    assert got[-1]["text"] == MAYDAY and "mayday" in got[-1]["keywords"].lower()
+    assert [r["text"] for r in rows(real, "radio_traffic")] == [MAYDAY]
+
+
+def test_words_that_say_more_than_the_old_ones(real):
+    """The old one's clip was cut short, or read without the mayday."""
+    now = time.time()
+    post(real, [tx(1, "alarm", "FG1-1", now - 20), tx(2, "traffic", "FG1-1", now - 20, text="Engine to command")], token=T)
+    swap(real)
+    post_state(real)
+    assert post(real, [tx(1, "alarm", "FG1-2", now - 20), tx(2, "traffic", "FG1-2", now - 20, text=MAYDAY)])[1]["applied"] == 1
+    (a,) = rows(real)
+    assert a["text"] == MAYDAY and len(rows(real, "radio_traffic")) == 2
+
+
+@pytest.mark.parametrize("old, new", [("6301", "6302"), ("", "6302"), ("6301", ""), ("", "")])
+@pytest.mark.parametrize("words", [False, True])
+def test_two_people_within_a_second(real, old, new, words):
+    """Two known radios are two people, and a radio not known may be another."""
+    now = time.time()
+    post(real, [tx(1, "alarm", "FG1-1", now - 20, old), tx(2, "traffic", "FG1-1", now - 20, old, "Made up words")], token=T)
+    swap(real)
+    post_state(real)
+    second = tx(1, "traffic", "FG1-2", now - 18.9, new, MAYDAY, False) if words else tx(1, "alarm", "FG1-2", now - 18.9, new)
+    assert post(real, [second])[1]["applied"] == 1
+    assert [a["radio_id"] for a in rows(real)] == [old, new]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_two_that_only_the_new_one_heard(tmp_path, restart):
+    """Its own first is not the old one's, in one batch or the next, also over a hub restart."""
+    h = HubRun(hub_cfg(tmp_path))
+    enrol(h.app.hub.stations, B, primary=False)
+    post_state(h, token=T, sid="t")
+    swap(h)
+    post_state(h)
+    now = time.time()
+    d = json.loads(h.app.mdb.get(META_BEFORE))
+    h.app.mdb.put(META_BEFORE, json.dumps({**d, "deleted": now + 60}))        # (told apart by their ids alone)
+    assert post(h, [tx(1, "alarm", "FG1-1", now - 20), tx(2, "traffic", "FG1-1", now - 20, text=MAYDAY)])[1]["applied"] == 2
+    if restart:
+        h.close()
+        h = HubRun(hub_cfg(tmp_path))
+        post_state(h)
+    h.app.cad.store.db.execute("UPDATE alarms SET ack_at = ?", (now,))
+    assert post(h, [tx(3, "alarm", "FG1-2", now - 19)])[1]["applied"] == 1 and len(rows(h)) == 2
+    h.close()
+
+
+def test_one_of_the_old_ones_is_one_copy(real):
+    """Pressed twice in a second, and the old one heard the first."""
+    now = time.time()
+    post(real, [tx(1, "alarm", "FG1-1", now - 20)], token=T)
+    real.app.cad.store.db.execute("UPDATE alarms SET ack_at = ?", (now,))
+    swap(real)
+    post_state(real)
+    assert post(real, [tx(1, "alarm", "FG1-2", now - 20), tx(2, "alarm", "FG1-3", now - 18.8)])[1]["applied"] == 1
+    assert len(rows(real)) == 2
+
+
+def page_of(evs, pid, start, dept, street) -> list[dict]:
+    """A heard page, made another one: to this department, at this address."""
+    out = []
+    for e in evs:
+        d = json.loads(json.dumps(e["data"]))
+        d.update(id=pid, start=start, end=start + e["data"]["end"] - e["data"]["start"], raw=d["raw"].replace(STREET, street))
+        for t in d["tones"]:
+            t["names"] = [dept]
+        d["dispatch"] = None
+        out.append({"at": start + 10, "type": e["type"], "data": d, "audio": None})
+    return out
+
+
+STREET = "209 West Chester Avenue"
+
+
+@pytest.mark.parametrize("first", ["new", "old"])
+def test_two_pages_within_five_seconds(real, tmp_path, first):
+    """Both only from the new one; or the first, to another department, from the old one."""
+    evs, now = heard_page(tmp_path, real.url), time.time()
+    a = page_of(evs, "South2-1", now - 20, "Port Chester FD" if first == "new" else "Rye Brook FD", "12 West Chester Avenue")
+    b = page_of(evs, "South2-2", now - 17, "Port Chester FD", "300 West Chester Avenue")
+    on = lambda: {p for i in real.app.store.incidents for p in i.pages}     # noqa: E731
+    if first == "old":
+        post(real, [{**e, "seq": k + 1} for k, e in enumerate(a)], token=T)
+        assert on() == {"South2-1"}
+    swap(real)
+    post_state(real)
+    if first == "new":
+        post(real, [{**e, "seq": k + 1} for k, e in enumerate(a)])
+    assert post(real, [{**e, "seq": k + 3} for k, e in enumerate(b)])[1]["applied"] == 2
+    assert on() == {"South2-1", "South2-2"}
+
+
+@pytest.fixture(scope="module")
+def page_events(tmp_path_factory):
+    return heard_page(tmp_path_factory.mktemp("page"), "http://127.0.0.1:9")
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_nothing_anyone_heard_is_missing(real, page_events, seed):
+    """Pages, buttons and maydays of several radios in the overlap, heard by the old one, the new one or both, delivered by
+    the old one or not (its button may be in and its words refused). Repeats are only counted, but never of a page that the
+    old one delivered."""
+    rng, until = random.Random(seed), time.time()
+    olds, news, heard, last = [], [], [], {}
+    t = until - 90
+    while t < until - 12:
+        t += rng.choice([0.3, 1.1, 3.0, 6.0])
+        n, by = len(heard), rng.choice(["old", "new", "both"])
+        what = rng.choice(["page", "button", "mayday", "both"])
+        radio, dept, word = rng.choice(["6301", "6302", "6303", ""]), rng.choice(["Port Chester FD", "Rye Brook FD"]), f"word{n}x"
+        who, apart = (dept, 8.0) if what == "page" else (radio, 2.7)       # (one's next comes after its last is over)
+        if who and t - last.get(who, 0.0) < apart:
+            continue
+        last[who] = t
+        arrived = []
+        for who, box in (("o", olds), ("n", news)):
+            if by not in ("both", "old" if who == "o" else "new"):
+                continue
+            at, rid = t + (rng.uniform(-0.3, 0.3) if who == "n" else 0), radio if rng.random() < 0.9 else ""
+            if what == "page":
+                evs = page_of(page_events, f"South2-{n}{who}", at, dept, f"{300 + n} West Chester Avenue")
+            else:
+                text = f"{MAYDAY} {word}" if what != "button" else f"Command {word}"
+                evs = [tx(0, "alarm", f"FG1-{n}{who}", at, rid)] if what != "mayday" else []
+                evs.append(tx(0, "traffic", f"FG1-{n}{who}", at, rid, text, what != "mayday"))
+            got = evs if who == "n" else evs[:rng.choice([0, 1, 2, 2])]
+            box.extend(got)
+            arrived.append((who, rid, got, len(got) == len(evs)))
+        heard.append((n, what, word, arrived))
+    for k, box in ((T, olds), (B, news)):
+        if k == B:
+            swap(real)
+            post_state(real)
+        box.sort(key=lambda e: e["at"])
+        evs, size = [{**e, "seq": i + 1} for i, e in enumerate(box)], rng.choice([1, 3, 50])
+        for i in range(0, len(evs), size):
+            code, out = post(real, evs[i:i + size], token=k)
+            assert code == 200 and not out.get("rejected")
+    pages = [p for i in real.app.store.incidents for p in i.pages]
+    alarms, words, repeats = rows(real), " ".join(r["text"] for r in rows(real, "radio_traffic")), 0
+    for n, what, word, arrived in heard:
+        sent = [a for a in arrived if a[2]]
+        if not sent:
+            continue
+        if what == "page":
+            mine = [p for p in pages if p in (f"South2-{n}o", f"South2-{n}n")]
+            whole = any(who == "o" and every for who, _, _, every in sent)
+            assert mine == [f"South2-{n}o"] if whole else mine or not any(every for *_, every in sent), (n, sent)
+            continue
+        if any(e["type"] == "traffic" for a in sent for e in a[2]):
+            assert word in words, (n, sent)
+            if what != "button":
+                assert any(word in a["text"] for a in alarms), (n, sent)
+        repeats += words.count(word) > 1
+        for _, rid, evs, _ in sent:
+            if evs[0]["type"] == "alarm":
+                assert any(a["emergency"] and a["radio_id"] in {r for _, r, _, _ in sent} for a in alarms), (n, rid)
+    people = len([1 for h in heard if h[1] != "page"])
+    print(f"seed {seed}: {len(heard)} heard, {len(alarms)} alarms of {people} transmissions, {repeats} repeated")
+
+
 def test_a_second_copy_that_is_applied_alerts_no_phone_again(tmp_path):
     """One whose first copy wasn't on a call yet when it came: both end on the one call."""
     n = Nest(tmp_path)
@@ -306,11 +510,12 @@ def clock_post(h, ahead=0.0, boot="b1", steps=0) -> None:
 
 
 @pytest.mark.parametrize("before", [True, False])
-@pytest.mark.parametrize("change, over", [({"ahead": 0.0}, True), ({"ahead": -7200.0, "steps": 1}, True),
-                                          ({"ahead": -7200.0, "boot": "b2"}, True), ({"ahead": -7195.0}, False)])
-def test_a_clock_that_changes_ends_it(tmp_path, before, change, over):
-    """A page queued under the old clock can't be dated any more. before: the post before was ahead of the swap; else a
-    takeover is between the two."""
+@pytest.mark.parametrize("change, over", [({"ahead": 0.0}, True), ({"ahead": -7200.0, "boot": "b2", "steps": 1}, True),
+                                          ({"ahead": -7200.0, "steps": 1}, False), ({"ahead": -7200.0, "boot": "b2"}, False),
+                                          ({"ahead": -7194.0, "steps": 1}, False)])
+def test_a_clock_that_was_set_ends_it(tmp_path, before, change, over):
+    """A page queued under the old clock can't be dated any more. A reboot or a small step alone ends nothing: a page of
+    two hours ago makes no card. before: the post before was ahead of the swap; else a takeover is between the two."""
     h = run(tmp_path)
     if before:
         clock_post(h, ahead=-7200.0)
@@ -321,18 +526,34 @@ def test_a_clock_that_changes_ends_it(tmp_path, before, change, over):
         h = run(tmp_path)
     clock_post(h, **change)
     assert (h.app.hub.stations.primary_since("st-b") is None) == over
-    post(h, [ev(1, cut + 30 - 7200)])
-    assert h.applied == [1]
+    post(h, [ev(1, cut - 7200 - 7200), ev(2, cut + 30 - 7200)])
+    assert h.applied == ([1, 2] if over else [2])
     h.close()
 
 
-def test_it_ends_an_hour_after_the_delete(hub):
-    reg = hub.app.hub.stations
+def test_steps_after_a_reboot_end_nothing(hub):
+    """A new boot that had stepped at its first post ends it, not one that steps a little later on."""
     swap(hub, ago=60)
+    for boot, steps in (("b1", 0), ("b2", 0), ("b2", 1), ("b2", 2)):
+        clock_post(hub, boot=boot, steps=steps)
+        assert hub.app.hub.stations.primary_since("st-b") is not None
+    clock_post(hub, boot="b3", steps=1)
+    assert hub.app.hub.stations.primary_since("st-b") is None
+
+
+def test_it_ends_an_hour_after_its_first_state_post(hub):
+    """Not after the Delete: a station that comes online a day later brings its whole backlog."""
+    reg = hub.app.hub.stations
+    at = swap(hub, ago=60)
     now = time.time()
-    reg.clock = lambda: now + BEFORE_MAX_S - 30
+    reg.clock = lambda: now + 86400
+    post_state(hub)
+    post(hub, [ev(1, at - 7200)])
+    assert hub.applied == []
+    reg.clock = lambda: now + 86400 + BEFORE_MAX_S - 30
+    post_state(hub)
     assert reg.primary_since("st-b") is not None
-    reg.clock = lambda: now + BEFORE_MAX_S + 30
+    reg.clock = lambda: now + 86400 + BEFORE_MAX_S + 30
     assert reg.primary_since("st-b") is None
 
 

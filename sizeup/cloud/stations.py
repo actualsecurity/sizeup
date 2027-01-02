@@ -117,12 +117,13 @@ META_LEGACY = "station_legacy_id"
 META_ALIASES = "station_legacy_aliases"
 META_RENAMES = "station_renames"
 META_LISTEN = "station_listen"       # the stations let in to listen: id -> {at, by} (listening())
-META_BEFORE = "station_primary_before"     # the primary deleted last: {was: [its ids], at, until, skew, deleted, clock}
-                                           # (primary_since())
+META_BEFORE = "station_primary_before"     # the primary deleted last: {was: [its ids], at, until, skew, deleted}, and of
+                                           # the one after it {first, clock, sent, copies} (primary_since())
 META_UNTIL = "station_primary_until"       # the primary revoked last: {id, revoked, until, skew} (_until())
 SILENT_MAX_S = 600.0        # ... this long before its revoke at most
 OVERLAP_S = 120.0           # the next one's events count from this long before: what was on the air at the revoke, whole
-BEFORE_MAX_S = 3600.0       # ... and for this long after the Delete at most
+BEFORE_MAX_S = 3600.0       # ... and for this long after the next one's first state post at most
+SENT_KEPT = 1000            # the next one's event ids kept meanwhile
 STEP_S = 60.0               # a skew that moves by more: its clock was set
 META_DELETED = "station_deleted"     # deleted stations: id -> {at, by, hash} (its token still refused as revoked)
 DELETED_MAX = 32                     # ... the newest kept
@@ -231,6 +232,7 @@ class StationRegistry:
         self._refusals: dict[str, dict] = {}      # each token id's refusals now (refused()): its row says so
         self.heard: Callable[[str, float], tuple[float | None, float]] | None = None    # the hub's: last heard, skew
         self.on_delete: Callable[[str], None] | None = None        # the hub's: drop what it keeps per station id
+        self._before_lock = threading.RLock()     # a change of META_BEFORE
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
         self._letting = threading.Lock()          # station_listen's read-modify-writes
@@ -286,13 +288,16 @@ class StationRegistry:
             at, was, deleted = float(d["at"]), d["was"], float(d["deleted"])
         except (ValueError, TypeError, KeyError):
             return None
-        on = sid and sid not in was and sid == self.primary_id() and self.clock() - deleted <= BEFORE_MAX_S
-        return {**d, "at": at} if on else None
+        first = d.get("first")
+        on = sid and sid not in was and sid == self.primary_id() and (
+            first is None or self.clock() - first <= BEFORE_MAX_S)
+        return {**d, "at": at, "deleted": deleted} if on else None
 
     def primary_since(self, sid: str) -> float | None:
         """Since when the hub counts on this station, when it took over from a DIFFERENT one: OVERLAP_S before that one
         went (_until). What it heard before, the other one had (Hub._events drops it). None: no limit: not the primary,
-        the same station again after a delete, or the rule is over (backlog_over; BEFORE_MAX_S after the Delete)."""
+        the same station again after a delete, or the rule is over (backlog_over; BEFORE_MAX_S after its first state
+        post as the primary: a station that comes online days later brings its backlog then)."""
         d = self._before(sid)
         return d["at"] if d is not None else None
 
@@ -303,24 +308,54 @@ class StationRegistry:
         t, skew = self.heard(sid, now) if self.heard is not None else (None, 0.0)
         return min(now, max(now - SILENT_MAX_S, t or 0.0)), skew
 
+    def _keep(self, d: dict) -> None:
+        self.mdb.put(META_BEFORE, json.dumps(d, separators=(",", ":")))
+
     def backlog_over(self, sid: str, why: str) -> None:
         """All the primary sends from now on is taken as new, whatever its time."""
-        if self._before(sid) is not None:
+        with self._before_lock:
+            if self._before(sid) is None:
+                return
             self.forget_meta(META_BEFORE)
-            self.log(f"stations: {sid}: its events are no longer checked for being old: {why}")
+        self.log(f"stations: {sid}: its events are no longer checked for being old: {why}")
 
     def primary_clock(self, sid: str, was: tuple | None, now: tuple) -> None:
-        """A state post of the primary's: (skew, boot_id, wall_steps) as it says them now, and in its post before. While
-        primary_since holds, a clock that changed ends it: an event queued under the old one can't be dated."""
-        d = self._before(sid)
-        if d is None:
-            return
-        ref = d.get("clock") or was
-        if ref and any(None not in (a, b) and (abs(a - b) > STEP_S if i == 0 else a != b) for i, (a, b) in
-                       enumerate(zip(ref, now))):
-            self.backlog_over(sid, "its clock changed")
-        elif not d.get("clock"):
-            self.mdb.put(META_BEFORE, json.dumps({**d, "clock": list(ref or now)}, separators=(",", ":")))
+        """A state post of the primary's: (skew, boot_id, wall_steps) as it says them now, and in its post before (None: a
+        part it can't tell). While primary_since holds, a clock that was set ends it: an event queued under the old one
+        can't be dated. That is a skew that moved by more than STEP_S since the first known, or a new boot that stepped
+        its clock already (what it was before isn't known). A reboot or a small step alone changes nothing."""
+        with self._before_lock:
+            d = self._before(sid)
+            if d is None:
+                return
+            (skew0, boot0, _), (skew, boot, steps) = d.get("clock") or was or (None, None, None), now
+            if None not in (skew0, skew) and abs(skew - skew0) > STEP_S or (
+                    None not in (boot0, boot) and boot != boot0 and steps):
+                return self.backlog_over(sid, "its clock changed")
+            new = {**d, "first": d["first"] if d.get("first") is not None else self.clock(),
+                   "clock": [skew if skew0 is None else skew0, boot or boot0, steps]}
+            if (new["first"], new["clock"][:2]) != (d.get("first"), (d.get("clock") or [])[:2]):
+                self._keep(new)
+
+    def primary_sent(self, sid: str, ids: list[str]) -> dict | None:
+        """These ids are the primary's own (written down before its events are applied: never taken for the old one's).
+        -> _before() with them."""
+        with self._before_lock:
+            d = self._before(sid)
+            if d is None:
+                return None
+            sent = list(dict.fromkeys([*(d.get("sent") or []), *ids]))[-SENT_KEPT:]
+            d = {**d, "sent": sent}
+            if ids:
+                self._keep(d)
+            return d
+
+    def primary_copy(self, sid: str, old: str, new: str) -> None:
+        """The primary's `new` was dropped as its copy of the old one's `old`: no other event of its can be that too."""
+        with self._before_lock:
+            d = self._before(sid)
+            if d is not None and (d.get("copies") or {}).get(old) != new:
+                self._keep({**d, "copies": {**(d.get("copies") or {}), old: new}})
 
     def record_primary(self) -> str:
         """primary_id(), written down the first time it is known, by a task that may write (the leader; never a standby

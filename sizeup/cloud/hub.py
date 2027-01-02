@@ -1507,15 +1507,15 @@ class Hub:
 
         A station that took over from another one may hold what it heard while that one was the primary: acked, never
         applied, when it began while the other was still there (StationRegistry.primary_since), or when it is the second
-        copy of one that alerted already (HubApp.alerted_copy). Without a usable time it is applied: a new page missed is
-        worse than an old one shown. 503 until its first state post says its clock, CLOCK_WAIT_S at most."""
+        copy of one that the old one sent and that alerted already (HubApp.old_copy). Without a usable time it is
+        applied: a new page missed is worse than an old one shown. 503 until its first state post says its clock,
+        CLOCK_WAIT_S at most."""
         got = self._batch(raw, p)
         if isinstance(got[0], int):
             return got
         epoch, events, rejected = got
         me = me or self._state_of(p)             # (its own cursor; _ingest: one station's batch at a time, as ever)
         before, now = self.stations._before(me.id), time.time()
-        since = before["at"] if before is not None else None
         if before is not None and events and me.last_state is None:
             me.unheard_since = me.unheard_since or now
             if now - me.unheard_since < CLOCK_WAIT_S:
@@ -1524,6 +1524,8 @@ class Hub:
         with self._ingest:
             self._epoch(me, epoch)
             n = 0
+            if before is not None:
+                before = self.stations.primary_sent(me.id, self._own_ids(events, before, skew, now))
             for seq, i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                 if seq <= me.seq:
                     # delivered before (the station retried): already applied. One it couldn't apply is listed again
@@ -1531,8 +1533,8 @@ class Hub:
                     if (me.epoch, seq) in me._rejections:
                         rejected.append(dict(me._rejections[(me.epoch, seq)], i=i))
                     continue
-                if since is not None and (t := began(ev, skew, now)) is not None and (
-                        t < since or t < before["until"] + COPY_S and self._copy(ev, t - before["skew"])):
+                if before is not None and (t := began(ev, skew, now)) is not None and (
+                        t < before["at"] or t < before["until"] + COPY_S and self._copy(me, ev, t - before["skew"])):
                     me.seq = seq
                     old += 1
                     continue
@@ -1588,11 +1590,29 @@ class Hub:
                 me.live.on_change()         # push the display now, not on its next second
             return _json(200, {"ok": True, "acked": me.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
 
-    def _copy(self, ev: dict, start: float) -> bool:
-        """A new primary's event is one the old one had sent already, and that one alerted (start: on the old one's
-        clock)."""
+    @staticmethod
+    def _own_ids(events: list, before: dict, skew: float | None, now: float) -> list[str]:
+        """The ids in a new primary's batch that a later event of its could be taken for a copy of."""
+        return [str(ev["data"]["id"]) for _, _, ev in events
+                if ev.get("type") in ("page", "page_text", "traffic", "alarm") and isinstance(ev.get("data"), dict)
+                and ev["data"].get("id") and ((t := began(ev, skew, now)) is None
+                                              or before["at"] <= t < before["until"] + 2 * COPY_S)]
+
+    def _copy(self, me: StationState, ev: dict, start: float) -> bool:
+        """A new primary's event is its copy of one that the old one sent and that alerted (start: on the old one's clock):
+        dropped. One that says more than the old one's goes to that one's alarm (its alarm_key)."""
+        d = ev.get("data")
         try:
-            return self.app.alerted_copy(str(ev.get("type")), ev.get("data") or {}, start)
+            before = self.stations._before(me.id)
+            got = self.app.old_copy(str(ev.get("type")), d, start, before) if before and isinstance(d, dict) else None
+            if got is None:
+                return False
+            old, drop = got
+            if drop:
+                self.stations.primary_copy(me.id, old, str(d.get("id") or ""))
+            else:
+                ev["data"] = {**d, "alarm_key": old}
+            return drop
         except Exception as e:  # noqa: BLE001 - not sure: applied
             self.log(f"hub: a copy not looked for: {type(e).__name__}")
             return False
@@ -1673,6 +1693,10 @@ def _bounded(steps: list, wait_s: float, log: Callable[[str], None]) -> str:
 def _our_tg(t) -> int | None:
     """A transmission's talkgroup for its clip's row, None for another P25 system's (#409): see _where."""
     return None if sourcekeys.is_context(t.__dict__) else t.talkgroup
+
+
+def _radio_ids(said) -> set[str]:
+    return {x.strip() for x in str(said or "").split(",") if x.strip()}
 
 
 def _where(d: dict) -> dict:
@@ -2089,21 +2113,54 @@ class HubApp(SecondReading, App):
             raise BadEvent(f"bad id {cid[:40]!r}")
         return cid
 
-    def alerted_copy(self, kind: str, d: dict, start: float) -> bool:
-        """Another station's copy of this page, transmission or button is here and did its alerting: the page is on a
-        call, the transmission raised an alarm. Any other copy is applied: it may be read better than the first."""
-        cid = str(d.get("id") or "")
+    def old_copy(self, kind: str, d: dict, start: float, before: dict) -> tuple[str, bool] | None:
+        """A new primary's event (start: on the old one's clock) is its copy of one the OLD one sent: (that one's id, drop
+        it). Only when that is sure, as a repeat is better than a loss: the same channel and moment, never an id the new
+        one sent (before: StationRegistry._before), one copy for each. None: apply it as it is.
+        A page: to the same departments, and the old one's is on a call.
+        A button or a transmission: from the same known radio, and the old one's raised an alarm before the Delete.
+        Dropped when that alarm has all it says; else (False) its button or words go to that alarm."""
+        cid, sent, copies = str(d.get("id") or ""), set(before.get("sent") or []), before.get("copies") or {}
+        ids = {cid, str(d.get("alarm_key") or cid)}
+
+        def olds(oid: str) -> bool:
+            return oid not in sent and oid not in ids and copies.get(oid, cid) in ids
+
         if kind in ("page", "page_text"):
+            to = set(page_from_dict(d).departments)
             on = {p for i in list(self.store.incidents) for p in i.pages}
             with self._lock:
-                return any(p.id in on and p.id != cid and p.label == d.get("label") and abs(p.start - start) <= COPY_S
-                           for p in self.pages) and not any(p.id == cid for p in self.pages)
-        if kind in ("traffic", "alarm"):
-            src = str(d.get("source") or "")
-            return self.cad.store.one("SELECT 1 AS x FROM alarms WHERE channel = ? AND talkgroup IS ? AND traffic_id != ? "
-                                      "AND ABS(at - ?) <= ?", (RENAMED.get(src, src), d.get("talkgroup"), cid, start,
-                                                              COPY_TX_S)) is not None
-        return False
+                pages = list(self.pages)
+            if not to or any(p.id == cid for p in pages):
+                return None
+            near = [(abs(p.start - start), p.id) for p in pages if p.id in on and olds(p.id) and p.label == d.get("label")
+                    and abs(p.start - start) <= COPY_S and set(p.departments) == to]
+            return (min(near)[1], True) if near else None
+        radios = _radio_ids(d.get("radio_id"))
+        if kind not in ("traffic", "alarm") or not radios:
+            return None
+        src, db = str(d.get("source") or ""), self.cad.store
+        if any(db.one("SELECT 1 AS x FROM alarms WHERE traffic_id = ?", (i,)) for i in ids):
+            return None                                  # (it has its own alarm here)
+        near = [a for a in db.q("SELECT * FROM alarms WHERE channel = ? AND talkgroup IS ? AND ABS(at - ?) <= ? AND "
+                                "created_at <= ?", (RENAMED.get(src, src), d.get("talkgroup"), start, COPY_TX_S,
+                                                    before["deleted"]))
+                if olds(a["traffic_id"]) and _radio_ids(a["radio_id"]) == radios
+                and start < max(a["end"] or 0.0, a["at"] + 0.5)]       # (one radio's two transmissions never overlap)
+        if not near:
+            return None
+        a = min(near, key=lambda a: abs(a["at"] - start))
+        button = bool(d.get("emergency", kind == "alarm"))
+        drop = bool(a["emergency"]) or not button
+        if kind == "traffic" and drop:
+            row = db.one("SELECT text, end FROM radio_traffic WHERE id = ?", (a["traffic_id"],))
+            text = str(d.get("text") or "")
+            words = alarms.find(text, self.cad.alarms.config()["keywords"])[0]
+            length = float(d.get("end") or 0) - float(d.get("start") or 0)
+            drop = (row is not None and bool((row["text"] or "").strip()) and (bool(text) or d.get("status") == "no_speech")
+                    and row["end"] - a["at"] >= length - COPY_TX_S
+                    and set(words) <= set(json.loads(a["keywords"] or "[]")))
+        return (a["traffic_id"], drop) if drop or a["clear_at"] is None else None
 
     def _apply_page(self, d: dict, audio: bytes | None) -> None:
         pid = self._id(d)
