@@ -1004,7 +1004,7 @@ the second worst. Nothing on the hub calls it yet.
   A trunked system's carrier that says it works and sends nothing while another sends five transmissions in a row (radio ids, talkgroups it is known to send), is down too, from its last sign of life, until it sends something again.
 - **Events** go by who carried the unit when they were on the air, on the hub's clock. The carrier's are applied, unless
   another's copy was: then they join it. Another's are kept 5 min, a trunked
-  system's up to 2 h while its carrier sends nothing (3000 events, 24 MB in all). At a move, what it heard since the
+  system's up to 2 h while its carrier sends nothing (3000 events, 36 MB of sound in all). At a move, what it heard since the
   carrier last provably worked is applied in order, as `filled`. An old carrier's backlog fills what nobody else heard.
 - **A page or an emergency only another station heard** is applied 2 s after the carrier's copy should have been there (a
   page: 5 s after its end, the station's own hold), at once when the carrier is down. A late copy joins and never alerts.
@@ -1020,6 +1020,8 @@ the second worst. Nothing on the hub calls it yet.
 - **After a takeover:** the choices, timelines, what was applied and what is kept and what is being applied are in
   `hub.sqlite`; `due()` gives the last again, first, under the same id. The sound of what is kept is in memory and lost. A
   kept choice that can't be read counts as never set, and is logged.
+- **Records:** one per station, id, and alarm or body, in one state: waits, given (until `done()`), applied, joined or let go,
+  with the words that followed it and aren't applied yet.
 - **Writes:** what one call changes is written at its end, all of it or nothing. Refused (`FencedWrite`): nothing is acked and
   the call was never made, in memory either. A database that is busy holds up no alert: written with the next call.
 - **After `unset()`** the primary's own pages and emergencies are applied also from when another carried the unit.

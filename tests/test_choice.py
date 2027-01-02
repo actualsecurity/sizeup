@@ -1188,6 +1188,35 @@ def test_what_could_not_be_written_is_written_later(rig, monkeypatch):
     assert [d.data["id"] for d in rig.tick(6)] == ["b1"]
 
 
+@pytest.mark.parametrize("dies", [False, True])
+def test_words_that_wait_for_the_carriers_own_survive_a_hub_that_dies(rig, dies):
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(A, t, cid="a1", text="", status="pending", transcript_pending="station")
+    assert rig.fm(B, t, cid="b1", text="", status="pending").act == JOIN
+    assert rig.send(B, "retext", {"id": "b1", "text": "ten four", "status": "done", "fill": True}).act == KEEP
+    if dies:
+        rig.make()
+    assert [(d.kind, d.data["id"], d.data["text"]) for d in rig.tick(60)] == [("retext", "a1", "ten four")]
+
+
+def test_given_again_is_the_same_again(rig):
+    """A button alarmed on already isn't alarmed on again, and what may be a repeat still says so."""
+    t = rig.now
+    rig.now = t + 30
+    alarm(rig, B, t, "7", "b1", secs=20.0)
+    d = {"id": "a1", "source": "Test 1", "start": t, "end": t + 12, "radio_id": "7", "emergency": True, "text": "ten four"}
+    got = rig.c.decide(A, "traffic", d, t, rig.now)
+    assert (got.act, got.data["emergency"], got.maybe) == (APPLY, False, "b1")
+    rig.make()                                                  # before done()
+    (again,) = rig.tick(2)
+    assert (again.data["id"], again.data["emergency"], again.maybe) == (got.data["id"], got.data["emergency"], got.maybe)
+
+
+def test_two_alarms_under_one_id_wait_for_each_other():
+    assert sequence(91732, True) == []
+
+
 # -- short sequences, in any order -----------------------------------------------------------------------------------------------
 
 class TooLong(Exception):
