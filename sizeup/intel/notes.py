@@ -623,7 +623,7 @@ class IntelNotes:
         if fmt == "jsonl":
             return "".join(json.dumps(r, separators=(",", ":"), default=str) + "\n" for r in rows).encode(), len(rows)
         out = io.StringIO()
-        cols = ["id", "first_at", "last_at", "status", "pack", "category", "level", "would", "held", "score", "score_level",
+        cols = ["id", "first_at", "last_at", "status", "pack", "category", "also", "level", "would", "held", "score", "score_level",
                 "where", "precision", "place", "town", "lat", "lon", "source", "source_key", "decided", "rules", "hits",
                 "model", "pushed_at", "feedback", "tags", "notes", "transcripts"]
         w = csv.writer(out)

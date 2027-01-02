@@ -859,8 +859,9 @@ def _intel(cad, pid: int, admin: bool, may: str, now: float, windows: dict) -> t
     now_hash = cad.intel.ruleset_hash() if hasattr(cad.intel, "ruleset_hash") else ""
     status_by = e.get("dismissed_by") or ""
     out = {
-        "summary": {"title": " · ".join(x for x in (e["pack_label"], e["label"], e["town"]) if x), "detail": e["note"],
-                    "source": "intel", "source_name": e["pack_label"], "category": e["category"], "categories": [e["category"]],
+        "summary": {"title": " · ".join(x for x in (e["pack_label"], e["label"], *e.get("also", ()), e["town"]) if x),
+                    "detail": e["note"],
+                    "source": "intel", "source_name": e["pack_label"], "category": e["category"], "categories": [e["category"], *raw.get("also", ())],
                     "category_label": e["label"], "pack": e["pack"], "at": e["first_at"], "updated_at": raw["updated_at"],
                     "last_at": e["last_at"], "until": e["until"], "level": e["level"], "what": e["what"],
                     "where": e["where"], "mode": e["mode"], "safety": e["safety"], "count": len(raw["traffic_ids"]),

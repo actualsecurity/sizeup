@@ -89,6 +89,21 @@ The sink (no side effect happens in the engine itself):
     sink.clear(tid, keep)         optional: a re-transcription, the rules that no longer hit tid
     sink.digest(events)           optional: the events held over a rate cap, when a digest is due
 
+One job, one pre-alert (#1759): a job that is two categories is ONE event, led by the most serious (priority, then
+score); the others are Event.also, shown beside it (push title "PD · Barricade · EDP · <town>"). The rule: nothing
+that would push on its own is silent, except a second kind in the SAME transmission about the same job (one push, both
+named). A later transmission's kind joins the open event only when its job is sure (_one_job: the same place, a
+handoff, "another caller"; never a dispatch of its own, "respond" / "also") and then alerts once more, whatever its
+seriousness, at its own priority (_owe, policy.owed); heard again, nothing. A unit or radio alone never puts a kind
+that pushes into another's event: its own event. A kind that would not push on its own only adds its word. A missed
+join is only a duplicate and a false join hides a call, so in doubt two events: never another place or call (_split,
+_two_jobs), never a shadow kind, a squawk or a mayday (APART), never into an event that has not pushed and would not
+in this feed (held, or at a cap), never past the place the kind's own rows name, never a chase ("moves") and a call
+that stays put from separate transmissions. A more serious kind takes the lead (a kind that is not the FD's drops the
+event's FYI); a new one clears "possibly cancelled". "defer_to" is as before. Each kind's score, source and time are
+Event.parts; policy.join_kind is the one place a kind joins (lead, level and score: independent sources combine, one
+source never raises itself).
+
 How a row becomes an event, per pack whose scope it is in:
   1. its rules over the text (and the other engine's alt_text, at the pack's context_factor); a "suppress" phrase
      ("disregard", "training") gives it no hits and ends the source's open events from this window;
@@ -214,6 +229,7 @@ from sizeup.intel import rules as rules_mod
 from sizeup.intel import talkers as talkers_mod
 from sizeup.intel.model import AIR_FALLBACK, Decision, Event, Hit, lowest, mode_rank, resolved_town
 from sizeup.intel.policy import Policy, level
+from sizeup.intel.policy import join_kind, kind_rose, recombine
 from sizeup.radio.p25 import UNKNOWN_SRC
 
 TICK_S = 15.0
@@ -236,6 +252,14 @@ RELAY = re.compile(r"\b(can you (send|have|get|start|take)|could you (send|have)
                    r"|your (jurisdiction|side)|(it's|its|that's|thats) (yours|in your)|we('ll| will) (send|take)"
                    r"|we're sending)\b", re.I)
 SPLITS = ("place", "console")      # _call: why a row is another call than an open one
+APART = frozenset({"mayday", "squawk"})      # categories that are always their own event (their own handling; #1759)
+# one transmission going on to another job (_two_jobs)
+NEXT_JOB = re.compile(r"\b(when you('re| are)? (clear|free|done|finished)|when you clear"
+                      r"|after (that|this) (job|call|one)|separate (job|call|incident))\b", re.I)
+NEW_JOB = re.compile(r"\b(respond|also|another|other)\b", re.I)      # a later row's own dispatch (_one_job)
+HOUSE_STREET = re.compile(r"\b(\d{1,5})\s+((?:[a-z]+\s+){0,2}?[a-z]+)\s+(?:street|st|avenue|ave|road|rd|drive|dr|lane|"
+                          r"ln|place|pl|court|ct|boulevard|blvd|terrace|parkway|pkwy|way|circle)\b", re.I)
+CLAUSE = re.compile(r"[.;!?]\s+|\balso\b", re.I)
 LEGACY_PUSHES_MAX = 500               # transmissions sizeup/atc.py pushed for, kept (IntelEngine.legacy_pushed)
 RELAY_S = 300.0                    # a relay counts for a handoff this long before the other console's dispatch
 DEPT_WORDS = frozenset({"pd", "police", "fd", "fire", "ems", "dept", "department", "village", "town", "city", "of"})
@@ -454,6 +478,9 @@ def _snapshot(settings) -> dict:
 class IntelEngine:
     def __init__(self, *, packs=None, settings=None, events=None, sink=None, locate=None, clock=time.time,
                  thread: bool = True, store=None, log=print, tz=None):
+        self._born: set = set()           # (#1759) the events the feed in hand raised
+        self._joined: list = []
+        self._was: set | None = None
         self._settings_src = settings
         self._fixed_packs = packs
         self.store = store
@@ -619,6 +646,9 @@ class IntelEngine:
         if not ats:
             return False
         ev.pushed_at, ev.push_count = min(ats), max(1, ev.push_count)
+        for p in ev.parts.values():           # (#1759: every kind it has was that push's)
+            p.pop("due", None)
+            p["told"] = True
         return True
 
     def airport_mode(self) -> str:
@@ -1165,7 +1195,9 @@ class IntelEngine:
         mine = {r.category for r, _w in hits}
         event_of: dict[str, Event] = {}
         over = False                          # a category this row speaks of reached its threshold
-        for cat, (what, contrib, best_mode) in cats.items():
+        ready: list = []                      # (#1759: most serious first, so it leads the job's event)
+        for cat, (what, contrib, best_mode) in sorted(
+                cats.items(), key=lambda x: (-int(pack.category(x[0]).get("priority", 3)), -x[1][0])):
             cd = pack.category(cat)
             thr = cd.get("threshold") if cd.get("threshold") is not None else pack.threshold
             if what < thr:
@@ -1174,8 +1206,14 @@ class IntelEngine:
                 continue                      # a candidate this row says nothing about: left as it is
             over = True
             mode = lowest(pack.mode, cd.get("mode", "push"), best_mode)
-            if mode == "off":
-                continue
+            if mode != "off":
+                ready.append((cat, cd, what, contrib, mode))
+        spoken = {r.category for r, w in hits if w > 0}
+        self._born = set()                    # (#1759) the events this feed raises: its kinds share their push
+        self._was = was if known else None    # a re-read: the categories its old words said
+        for i, (cat, cd, what, contrib, mode) in enumerate(ready):
+            if cat in event_of:
+                continue                      # (joined a more serious kind's event just now)
             dfr = self._deferred(pack, cat, cats, key, at, win.entries[tid])
             if isinstance(dfr, Event):       # the call it defers to, unplaced: this row's address is its place
                 up = self._set_place(pack, dfr, win.entries[tid].place, key, tid, at)
@@ -1185,9 +1223,14 @@ class IntelEngine:
                 continue
             if dfr:
                 continue
-            ev = self._raise(pack, row, key, cat, cd, what, contrib, mode, swin, at, tid)
+            joins = [x for x in ready[i + 1:] if cat in spoken and x[0] in spoken and x[0] not in event_of
+                     and not self._deferred(pack, x[0], cats, key, at, win.entries[tid])
+                     and not any(self._split(pack, e, win.entries[tid]) not in SPLITS      # (it has its own event)
+                                 for e in self._open_for(pack, x[0], key, at, self._merge_span(pack)))]
+            ev = self._raise(pack, row, key, cat, cd, what, contrib, mode, swin, at, tid, joins)
             if ev is not None:
                 event_of[cat] = ev
+                event_of.update({k: ev for k in self._joined if k not in event_of})     # (joined just now, no other)
                 changed.append(ev)
         if not suppressed and pack.resolved and pack.resolves(text, ws):
             changed += [x for x in self._resolve(pack, key, at, tid) if not any(x is c for c in changed)]
@@ -1236,7 +1279,7 @@ class IntelEngine:
             self.sink.hit(Hit(tid, r.id, r.v, round(float(w), 4), r.category, pack.name, at, ev.id if ev else None))
         # a re-text that no longer says a category: that category's events lose this row (scored again without it)
         for ev in [e for e in self.events.open_events() if e.pack == pack.name and tid in e.traffic_ids
-                   and e.category in was - {r.category for r, w in hits if w > 0} - {rules_mod.WILD, "routine"}]:
+                   and set(_kinds(e)) & (was - {r.category for r, w in hits if w > 0} - {rules_mod.WILD, "routine"})]:
             x = self._unsupport(pack, ev, tid, drop=False)
             if not any(x is c for c in changed):
                 changed.append(x)
@@ -1405,6 +1448,23 @@ class IntelEngine:
         thr = cd.get("threshold") if cd.get("threshold") is not None else pack.threshold
         if drop:
             ev.traffic_ids = rest
+        if ev.also and win is not None and len(have) == len(rest):        # (#1759: each kind by its own rows; one still said leads)
+            theirs = have if drop or tid not in win.entries else {**have, tid: win.entries[tid]}    # (a re-text:
+            scores = self._scores(pack, Window(theirs))                              # its new words still count)
+            kept = {k: p for k, p in ev.parts.items() if p["source"] != ev.source_key       # (not from these rows)
+                    or (k in scores and scores[k][0] >= self._threshold(pack, k))}
+            if kept:
+                lead = max(kept, key=lambda k: (kept[k]["priority"], k == ev.category))
+                gone = [t for k, p in ev.parts.items() if k not in kept for t in p.get("beside", ())]
+                ev.parts = {k: {**p, "score": scores[k][0] if k in scores else p["score"]} for k, p in kept.items()}
+                if gone:                    # (a kind no longer said: its rows stay beside the call's own)
+                    _beside(ev, lead, gone)
+                if lead != ev.category:
+                    ev.category, ev.priority = lead, kept[lead]["priority"]
+                recombine(ev)
+                got, thr = (ev.what_score, [x for k in kept if k in scores for x in scores[k][1]]), 0.0
+            else:
+                ev.parts, ev.also = {}, []
         town = ev.talker_town
         if drop and not rest:
             for f in TALKER_FIELDS:           # it rested on this row alone: nobody said it any more
@@ -1427,6 +1487,137 @@ class IntelEngine:
         self.events.save(ev)
         self.sink.event(ev, "ended" if ev.status == "ended" else "updated")
         return ev
+
+    @staticmethod
+    def _threshold(pack, cat: str) -> float:
+        thr = pack.category(cat).get("threshold")
+        return thr if thr is not None else pack.threshold
+
+    # -- one job, one pre-alert (#1759) -----------------------------------------------------------------------------
+
+    def _two_jobs(self, pack, row: dict, key: str, entry) -> bool:
+        """This transmission is about more than one job: it says so ("another call", "when you clear"), names two
+        house addresses, or two of its sentences are two different places."""
+        text = entry.text or ""
+        if OTHER_JOB.search(text) or NEW_CALL.search(text) or NEXT_JOB.search(text):
+            return True
+        if len({(m.group(1), m.group(2).split()[-1].lower()) for m in HOUSE_STREET.finditer(text)}) > 1:
+            return True
+        parts = [p for p in CLAUSE.split(text) if p.strip()]
+        if len(parts) < 2 or self.locate is None:
+            return False
+        places = [p for p in (self._where(pack, row, key, [t], list(entry.who)) for t in parts)
+                  if p is not None and p.precision in PLACED]
+        return any(not same_place(places[0], p) for p in places[1:])
+
+    def _one_job(self, pack, ev: Event, row: dict, key: str, entry, tid: str) -> str:
+        """This row, which says a category the open event is not, is about that event's job. Positive evidence only:
+        "sure" (the same transmission, the same place, a handoff, "another caller"), "tie" (only a unit or a radio
+        says so), "" (not)."""
+        if self._two_jobs(pack, row, key, entry):
+            return ""
+        if (ev.id is None or ev.id in self._born) and tid in ev.traffic_ids:
+            return "sure"                     # the same feed (a re-read of a row an event had is a later one)
+        if ev.note == WITHDRAWN or self._split(pack, ev, entry) in SPLITS:
+            return ""
+        placed = entry.place is not None and entry.place.precision in PLACED and ev.precision in PLACED
+        if placed and not same_place(entry.place, ev.place()):
+            return ""
+        if self._split(pack, ev, entry) == "handoff" or MORE_OF_SAME.search(entry.text or ""):
+            return "sure"
+        if NEW_JOB.search(entry.text or ""):
+            return ""                         # a dispatch ("respond", "also"): another job, at this place or not
+        if placed:
+            return "sure"
+        cue = self._dispatch_cue(pack)
+        if cue is not None and any(r.id == cue.id for r, _w in entry.hits):
+            return ""
+        near = self._event_entries(pack, ev, entry.at)
+        units = frozenset(u for u in entry.units if not _unit_placeholder(u))
+        theirs = frozenset(u for e in self._event_entries(pack, ev) for u in e.units)
+        if units and not units & theirs:
+            return ""                         # it names units, none of this job's
+        shared = units & frozenset(u for e in near for u in e.units)
+        if shared and not self._busy(pack, ev, shared, entry.at):
+            return "tie"
+        return "tie" if not entry.dispatcher and _ties_with(entry.ties, [e.ties for e in near if not e.dispatcher]) else ""
+
+    def _join_how(self, pack, ev: Event, row: dict, key: str, cat: str, cd: dict, mode: str, entry, at: float,
+                  tid: str, what: float, contrib) -> tuple[str, int]:
+        """How this kind joins the event: "lead" (it becomes the event's category), "word" (Event.also only), "" not
+        at all (its own event); and the priority it would push at on its own (0: it would not)."""
+        if (cat in APART or set(_kinds(ev)) & APART or "shadow" in (mode, ev.mode)
+                or bool(cd.get("highway")) != bool(pack.category(ev.category).get("highway"))
+                or (pack.src.get("airport") and _other_aircraft(entry.aircraft, ev.aircraft))):
+            return "", 0
+        if bool(cd.get("moves")) != bool(pack.category(ev.category).get("moves")) and tid not in ev.traffic_ids:
+            return "", 0                      # a chase moves its own event's place: never into one that stays put
+        tie = self._one_job(pack, ev, row, key, entry, tid)
+        if not tie or (tie == "tie" and mode_rank(mode) >= mode_rank("push")):
+            return "", 0                      # a unit or a radio alone never takes a kind that pushes into another's
+        trial = copy.deepcopy(ev)             # would it push on its own? judged by its category's own gates
+        trial.category, trial.mode, trial.pushed_at, trial.suppressed = cat, mode, None, ""
+        trial.priority = int(cd.get("priority", 3))
+        trial.near_incident, trial.fd, trial.last_at = None, "", max(ev.last_at, at)
+        # the kind's own rows, as its own event would have them: a kind built from two transmissions reaches its
+        # threshold on both
+        trial.traffic_ids = list(dict.fromkeys([*(t for t, r, w in contrib if r.category == cat and w > 0), tid]))
+        trial.what_score, trial.level = round(what, 4), level(what)
+        trial.rules = [list(x) for x in sorted({(r.id, r.v, round(float(w), 4)) for _t, r, w in contrib})]
+        # where the kind's own event would be, as _raise places one: this row's address, else its own rows' words
+        speaks = any(r.category == cat and w > 0 for r, w in entry.hits)
+        kp = entry.place if speaks and entry.place is not None else self._where(
+            pack, row, key, self._texts(pack, key, trial.traffic_ids), list(entry.who))
+        here = ev.place() if ev.precision != "none" else entry.place   # where this event would say it is
+        if trial.precision == "none":
+            if here is not None or kp is not None:
+                trial.set_place(here if here is not None else kp)
+        self._hold(pack, trial, mode)
+        pushes = not entry.late and mode_rank(trial.mode) >= mode_rank("push") and not trial.suppressed
+        own = int(trial.priority) if pushes else 0
+        host = ev.pushed_at is not None or (mode_rank(ev.mode) >= mode_rank("push")
+                                            and (not ev.suppressed or ev.suppressed in POLICY_HELD))
+        # the lead's seriousness; an FYI's lowered one (the FD is there) never outranks a kind that is not the FD's
+        top = ev.priority if ev.fd in FD_FYI and not cd.get("fire_related") \
+            else int(pack.category(ev.category).get("priority", 3))
+        worse = int(cd.get("priority", 3)) > top
+        if pushes and kp is not None and (here is None or not same_place(kp, here)):
+            return "", 0                       # its own event: the place its words name is never left out
+        # a kind that would push joins only an event that has pushed, or will push in this feed: as its word under the
+        # lead's caps, or as its lead under its own
+        if pushes and ev.pushed_at is None:
+            now = self.clock()
+            if not (host and self.policy.open_to(cat if worse else ev.category, now)):
+                # a held event never swallows a push: this kind takes the lead if it can go out itself, else its own
+                return ("lead" if (worse or cat in ev.also) and self.policy.open_to(cat, now) else ""), own
+        return ("lead" if worse and (pushes or not host) else "word"), own
+
+    def _hear(self, pack, ev: Event, kind: str, before: Event | None, at: float) -> None:
+        """This kind of a joined event is heard now (parts "heard"). Heard again after more than the merge span (the
+        talk of the other kinds kept the event open): it is news again, no longer told."""
+        p = ev.parts.get(kind)
+        if p is None:
+            return
+        if before is not None and not before.parts and before.category in ev.parts:
+            ev.parts[before.category].setdefault("heard", before.last_at)     # (joined just now: the lead's own)
+        old = before.parts.get(kind) if before is not None else None
+        last = old.get("heard", old["at"]) if old else (before.last_at if before and before.category == kind else None)
+        if last is not None and self._long_ago(pack, last, at):
+            p.pop("told", None)
+            p.pop("again", None)
+        p["heard"] = max(at, last or at)
+
+    def _long_ago(self, pack, last: float, at: float) -> bool:
+        return at - last > self._merge_span(pack)
+
+    def _owe(self, ev: Event, kind: str, priority: int) -> bool:
+        """A joined kind that would push on its own, heard in a transmission the event did not have: it is due an
+        alert (policy.due), once. An event never pushed carries it in its first push. True: due now."""
+        p = ev.parts.get(kind)
+        if not priority or p is None or p.get("told"):
+            return False
+        p["due"] = priority
+        return True
 
     def category_words(self, pack, cat: str) -> set:
         """The telling words of a category's rules ("smoke", "flames", "shots" ...)."""
@@ -1466,9 +1657,9 @@ class IntelEngine:
              or the same talker said it (the same radio ID: _talker_ties), when that talker is known and is no
                dispatcher or HQ (who voices every job).
         A row with another category's rule words is another job."""
-        if mine - {ev.category, rules_mod.WILD, "routine"}:
+        if mine - {*_kinds(ev), rules_mod.WILD, "routine"}:
             return False
-        if self.category_words(pack, ev.category) & set(ws):
+        if any(self.category_words(pack, k) & set(ws) for k in _kinds(ev)):
             return True
         if entry.place is not None and ev.precision != "none" and same_place(entry.place, ev.place()):
             return True
@@ -1480,7 +1671,7 @@ class IntelEngine:
         if not entry.dispatcher and _ties_with(entry.ties, [e.ties for e in mine_entries if not e.dispatcher]):
             return True
         # "now at", "last seen at": the one moving incident open on this source
-        movable = lambda e: pack.category(e.category).get("moves") or e.category in PEOPLE      # noqa: E731
+        movable = lambda e: any(pack.category(k).get("moves") or k in PEOPLE for k in _kinds(e))      # noqa: E731
         if MOVE_WORDS.search(entry.text) and movable(ev):
             return [e.id for e in self._open_for(pack, None, ev.source_key, entry.at, self._merge_span(pack))
                     if movable(e)] == [ev.id]
@@ -1498,7 +1689,7 @@ class IntelEngine:
         "fled", "now at") about a person (a suspect, an EDP); a fire, a crash, an alarm never move."""
         if pack.category(ev.category).get("moves"):
             return True
-        return ev.category in PEOPLE and bool(MOVE_WORDS.search(entry.text))
+        return bool(PEOPLE & set(_kinds(ev))) and bool(MOVE_WORDS.search(entry.text))
 
     # -- the new-call judgement: another call inside an open one's window -------------------------------------------
 
@@ -1629,9 +1820,9 @@ class IntelEngine:
             if verdict == "same":
                 keep |= set(ev.traffic_ids)       # its own call's (it holds the row, or the row ties to it)
             elif verdict in SPLITS:
-                drop |= set(ev.traffic_ids)
+                drop |= _calls_rows(ev)
             else:
-                other |= set(ev.traffic_ids)
+                other |= _calls_rows(ev)
         if keep - {tid}:
             drop |= other                         # tied to its own call: never another open event's rows
         for t, e in win.entries.items():
@@ -1727,7 +1918,7 @@ class IntelEngine:
         mine = sorted((win.entries[t] for t in ev.traffic_ids if t in win.entries), key=lambda e: e.at) if win else []
         if not mine:
             return
-        says = [e for e in mine if any(r.category == ev.category and w > 0 for r, w in e.hits)]
+        says = [e for e in mine if any(r.category in _kinds(ev) and w > 0 for r, w in e.hits)]
         st = (says or mine)[0]
         ans, backed = (None, False) if st.dispatcher else self._answer(pack, win, st, ev.category)
         # an unlabelled radio: the console that answered it; a labelled one: its own town, unless the pairing is backed
@@ -2061,7 +2252,7 @@ class IntelEngine:
         unit the call named. Never by a talker's next job ("car 9 respond to ..., a dispute")."""
         if speaks:
             return True
-        if entry.at - ev.first_at > RELEASE_S or any(r.category != ev.category for r, _w in entry.hits):
+        if entry.at - ev.first_at > RELEASE_S or any(r.category not in _kinds(ev) for r, _w in entry.hits):
             return False
         talkers, units = self._held_who(pack, ev)
         if entry.units - units or not self._address_only(entry):
@@ -2119,7 +2310,8 @@ class IntelEngine:
         speaks = any(r.category == cat and w > 0 for r, w in entry.hits)
         air = bool(pack.src.get("airport"))
         for to in tos:
-            opened = (self._open_for(pack, to, key, at, self._merge_span(pack)) if to != "squawk" else
+            opened = ([e for e in self._open_for(pack, None, key, at, self._merge_span(pack)) if to in _kinds(e)]
+                      if to != "squawk" else
                       [e for e in self.events.open_events() if e.pack == pack.name and e.category == "squawk"])
             for e in opened:                  # (#1070: an open emergency squawk is any airband frequency's)
                 if speaks and self._split(pack, e, entry) in SPLITS:
@@ -2200,7 +2392,7 @@ class IntelEngine:
             return None
         return place
 
-    def _raise(self, pack, row, key, cat, cd, what, contrib, mode, win, at, tid) -> Event | None:
+    def _raise(self, pack, row, key, cat, cd, what, contrib, mode, win, at, tid, joins=()) -> Event | None:
         now = self.clock()
         entry = win.entries[tid]
         speaks = any(r.category == cat and w > 0 for r, w in entry.hits)     # the row itself says this category
@@ -2209,14 +2401,34 @@ class IntelEngine:
         ev, moved, reopened = None, False, False
         span = self._merge_span(pack)
         under = [e for e in self._open_for(pack, None, key, at, span)               # a deferring category's call:
-                 if e.category != cat and cat in _defers(pack, e.category)]           # taken over (one per call)
+                 if e.category != cat and (cat in _defers(pack, e.category) or cat in e.also)]  # taken over (one per
+        # call); and an event this kind has joined already (#1759)
         # the open event that already holds this row first (a re-feed after a restart, a corrected text, a late
         # read: its own call's, whatever the window holds now; #961 review), then one it ties to (_call "same": a
         # shared unit or talker, its place), then the rest in order
-        cands = self._open_for(pack, cat, key, at, span) + under
+        self._joined = []
+        two = self._two_jobs(pack, row, key, entry)
+
+        def takes(e) -> bool:      # (#1759) an event that has this kind only beside its lead
+            if e.category == cat or cat not in e.also:
+                return True
+            if two:
+                return False       # the row is two jobs: this kind of the second one is not that event's
+            if (rp is not None and e.precision != "none" and not same_place(rp, e.place()) and not cd.get("moves")
+                    and not MOVE_WORDS.search(entry.text)):
+                return False       # another address, whatever the lead is (a chase moves, this kind does not)
+            p = e.parts.get(cat, {})
+            told = p.get("told") and not self._long_ago(pack, p.get("heard", p["at"]), at)
+            if not speaks or told or mode_rank(mode) < mode_rank("push"):
+                return True        # alerted for it already (or never would): more of the same
+            return bool(self._join_how(pack, e, row, key, cat, cd, mode, entry, at, tid, what, contrib)[0])
+        cands = [e for e in self._open_for(pack, cat, key, at, span) + under if takes(e)]
         verdict = {id(e): self._split(pack, e, entry) for e in cands} if speaks else {}
-        for e in sorted(cands, key=lambda x: (tid not in x.traffic_ids, verdict.get(id(x)) != "same")):
-            if tid in e.traffic_ids:
+        # a re-read that adds this kind: an event holding the row for its other kinds is not thereby this one's
+        added = self._was is not None and cat not in self._was
+        for e in sorted(cands, key=lambda x: (tid not in x.traffic_ids, x.category != cat,
+                                              verdict.get(id(x)) != "same")):
+            if tid in e.traffic_ids and not (added and e.also):
                 ev = e
                 break
             if e.suppressed == "unplaced" and not self._may_place(pack, e, entry, speaks):
@@ -2252,14 +2464,25 @@ class IntelEngine:
                 reopened, ev.note = True, "re-opened"                                               # never "in custody")
         if ev is None and not speaks:
             return None                       # a cue alone (another job's "respond to ...") never makes an event
-        if ev is None and hasattr(self.events, "bound") and self.events.bound(tid, pack.name, cat):
+        if ev is None and not added and hasattr(self.events, "bound") and self.events.bound(tid, pack.name, cat):
             return None                       # already an event's (one expired, a re-feed after a restart): never two
+        how, own = "", 0                      # (#1759) joining another kind's event: "lead" | "word"
+        if ev is not None and cat in ev.also:
+            how, own = self._join_how(pack, ev, row, key, cat, cd, mode, entry, at, tid, what, contrib)
+            how = how or "word"
+        elif ev is None and speaks and not fresh:
+            got = [(e, h) for e in self._open_for(pack, None, key, at, span)
+                   if cat not in _kinds(e) and cat not in _defers(pack, e.category)
+                   and (h := self._join_how(pack, e, row, key, cat, cd, mode, entry, at, tid, what, contrib))[0]]
+            if len(got) == 1:                 # (two it could be: its own, never a guess)
+                ev, (how, own) = got[0]
         # its traffic: the rows that say this category (and this one when it ties), never another job's cue, never a
         # row of another call's open event (#923): another of this category, or one this row is apart from (_call);
         # one call's events of other categories may share a row (a crash and its car fire)
         held = {t for e in self._open_for(pack, None, key, at, span) if (ev is None or e.id != ev.id)
-                and (e.category == cat or (speaks and self._split(pack, e, entry) in SPLITS))
-                for t in e.traffic_ids} - {tid}
+                and (cat == e.category or (cat in e.also and e.parts.get(cat, {}).get("told"))   # (a word never
+                     or (speaks and self._split(pack, e, entry) in SPLITS))       # alerted for holds no row of its own)
+                for t in _calls_rows(e)} - {tid}
         tids = list(dict.fromkeys([*(t for t, r, _w in contrib if r.category == cat and _w > 0 and t not in held),
                                    *([tid] if speaks or (ev is not None and self._same_job(
                                        pack, ev, entry, rules_mod.words(entry.text), {cat})) else [])]))
@@ -2267,7 +2490,8 @@ class IntelEngine:
         if ev is None:
             place = rp if rp is not None else self._where(
                 pack, row, key, self._texts(pack, key, tids), [w for t in tids if t in win.entries for w in win.entries[t].who])
-        elif (not ev.confirmed or moved) and tid in tids:
+        elif (not ev.confirmed or moved) and tid in tids \
+                and (how != "word" or mode_rank(mode) >= mode_rank("push") or ev.id in self._born):   # (a map or log kind: none)
             place = rp if rp is not None else entry.place
         if ev is None and not fresh and place is not None and cd.get("highway"):
             ev = self._hw_same(pack, cat, place, at)   # another source's report of this crash: one event, one push
@@ -2285,7 +2509,10 @@ class IntelEngine:
                     mode = lowest(mode, "log")
                     break
         before = copy.deepcopy(ev) if ev is not None else None
-        if ev is not None and ev.category != cat:
+        if ev is not None and ev.category != cat and not how:
+            ev.parts.pop(ev.category, None)
+            ev.parts.pop(cat, None)
+            ev.also = [k for k in ev.also if k != cat]
             ev.category = cat                 # a deferring category's call, now this one's (one pre-alert per call)
             if ev.suppressed == "unplaced":
                 ev.suppressed = ""            # (held for its old category's sake: _hold judges it as this one)
@@ -2300,13 +2527,35 @@ class IntelEngine:
         else:
             change = "reopened" if reopened else "updated"
         ev.last_at = max(ev.last_at, at)
-        ev.what_score = round(max(what, ev.what_score if change == "updated" else 0.0), 4)
-        ev.level = level(ev.what_score)
+        if not how:                           # (a joining kind's score, priority and mode: join_kind, below)
+            ev.what_score = round(max(what, ev.what_score if change == "updated" else 0.0), 4)
+            ev.level = level(ev.what_score)
         ev.rules = [list(x) for x in sorted({tuple(x) for x in ev.rules} | set(rules))] if change == "updated" else [list(x) for x in rules]
         ev.ruleset_hash = self._hash
+        came = [t for t in tids if t not in ev.traffic_ids]
         ev.traffic_ids = list(dict.fromkeys([*ev.traffic_ids, *tids]))
-        ev.mode = mode if change == "raised" else max(ev.mode, mode, key=mode_rank)
-        ev.priority = max(int(cd.get("priority", 3)), ev.priority if change == "updated" else 0)
+        if how != "word":
+            ev.mode = mode if change == "raised" else max(ev.mode, mode, key=mode_rank)
+        if not how:
+            ev.priority = max(int(cd.get("priority", 3)), ev.priority if change == "updated" else 0)
+        if how or ev.also:
+            if how == "lead" and ev.pushed_at is None:
+                ev.suppressed = ""            # (held for the old lead's sake: _hold judges it as this one)
+            join_kind(ev, cat, what, int(cd.get("priority", 3)), key, at, lead=how == "lead")
+        owed = False
+        if how == "word" and not own and ev.id not in self._born:
+            _beside(ev, cat, came)
+        if how:
+            self._joined.append(cat)
+            if how == "lead" and not cd.get("fire_related"):
+                ev.fd = ""                    # not the FD's kind: never pushed as its FYI
+        if speaks and ev.parts:
+            if not how and cat == ev.category and mode_rank(mode) >= mode_rank("push") and not entry.late:
+                own = int(cd.get("priority", 3))          # the lead's own kind, heard again
+            self._hear(pack, ev, cat, before, at)
+            owed = self._owe(ev, cat, own)
+        if how == "word":
+            mode = self._rules_mode(pack, ev, at)      # the lead's, for _hold
         ev.until = max(ev.until, ev.last_at + float(cd.get("ttl_min", 45)) * 60)
         if entry.late:
             ev.until = max(ev.until, now + pack.window_s)    # its air-time neighbours, read just after, join it
@@ -2318,9 +2567,39 @@ class IntelEngine:
             self._air_event(pack, ev)         # its aircraft, and its place when none was heard (#1070)
         if change != "raised" and tid in tids:
             self._handed(pack, ev, row, key, entry)     # another console took this call over: recorded, its town
-        ev.subject = f"{pack.name}:{cat}:{ev.place().key or key}"
+        ev.subject = f"{pack.name}:{ev.category}:{ev.place().key or key}"
         self._talkers(pack, ev)
         self._hold(pack, ev, mode)
+        if joins and not two:                 # (#1759) this row's other kinds of the same job
+            for c, ccd, cwhat, ccontrib, cmode in joins:
+                if c == ev.category:
+                    continue
+                chow, cown = self._join_how(pack, ev, row, key, c, ccd, cmode, entry, at, tid, cwhat, ccontrib)
+                if not chow:
+                    continue
+                # "lead": the lead is only the FD's FYI and this kind outranks it. Now, not on a later pass: a new event
+                # is saved with all its transmission's kinds (the app reads it at its first commit)
+                join_kind(ev, c, cwhat, int(ccd.get("priority", 3)), key, at, lead=chow == "lead")
+                if chow == "lead":
+                    if not ccd.get("fire_related"):
+                        ev.fd = ""
+                    ev.suppressed = "" if ev.pushed_at is None else ev.suppressed
+                    ev.mode = max(ev.mode, cmode, key=mode_rank)
+                    ev.subject = f"{pack.name}:{ev.category}:{ev.place().key or key}"
+                    self._hold(pack, ev, cmode)
+                self._joined.append(c)
+                self._hear(pack, ev, c, before, at)
+                owed = self._owe(ev, c, cown) or owed
+                ev.rules = [list(x) for x in sorted({tuple(x) for x in ev.rules}
+                                                    | {(r.id, r.v, round(float(w), 4)) for _t, r, w in ccontrib})]
+                brought = [t for t, r, w in ccontrib if r.category == c and w > 0 and t not in held]
+                if not cown and ev.id is not None and ev.id not in self._born:
+                    _beside(ev, c, [t for t in brought if t not in ev.traffic_ids])
+                ev.traffic_ids = list(dict.fromkeys([*ev.traffic_ids, *brought]))
+                ev.until = max(ev.until, ev.last_at + float(ccd.get("ttl_min", 45)) * 60)
+        if ((owed and ev.pushed_at is not None) or how == "lead") and ev.note == "possibly cancelled" \
+                and at >= self._aired(pack, ev) and not entry.late:
+            ev.note = ""                      # (#1759) heard again, and more: it stands
         if entry.late and change == "raised":
             self._lost_now = self._lost_now or self._on_time_push(pack, ev, mode, now)
             ev.suppressed, ev.mode = "late", lowest(ev.mode, "log")   # logged late (#747): a record, never a push
@@ -2329,6 +2608,8 @@ class IntelEngine:
         ev.updated_at = now
         self.events.save(ev)
         self._note_who(pack, ev)
+        if change == "raised":
+            self._born.add(ev.id)         # (#1759: a kind of this same feed joining it shares the job)
         self._after(pack, ev, change, now, before, moved=moved and before is not None and before.precision != "none"
                     and not same_place(before.place(), ev.place()), tid=tid, at=at)
         if cd.get("highway"):
@@ -2471,18 +2752,20 @@ class IntelEngine:
         # what it names (a unit, a place, the category's words); naming nothing, the current window's own events, but
         # never a safety call (shots, a barricade, a fire, a water rescue): that one is only "possibly cancelled"
         # a call whose category has "cancel_ttl_min" (EDP, a dispute) flagged by an earlier disregard: this one ends it
-        again = [] if named else [ev for ev in open_ if ev.note == "possibly cancelled" and self._soft(pack, ev.category)]
-        for ev in [] if named else [ev for ev in open_ if current & set(ev.traffic_ids) and self._safe(pack, ev.category)
+        again = [] if named else [ev for ev in open_ if ev.note == "possibly cancelled" and self._soft_event(pack, ev)]
+        for ev in [] if named else [ev for ev in open_ if current & set(ev.traffic_ids) and self._safe_event(pack, ev)
                                     and ev not in again]:
             now = self.clock()
             ev.note, ev.updated_at = "possibly cancelled", now
             ev.traffic_ids = list(dict.fromkeys([*ev.traffic_ids, tid]))
-            if self._soft(pack, ev.category):            # "cancel_ttl_min": it lives no longer than this after it
-                ev.until = min(ev.until or now, now + float(pack.category(ev.category)["cancel_ttl_min"]) * 60)
+            if self._soft_event(pack, ev):               # "cancel_ttl_min": it lives no longer than this after it
+                ttl = max(float(pack.category(k)["cancel_ttl_min"]) for k in _kinds(ev) if self._soft(pack, k))
+                ev.until = min(ev.until or now, now + ttl * 60)
             self.events.save(ev)
             self.sink.event(ev, "updated")
             out.append(ev)
-        for ev in (named or [ev for ev in open_ if current & set(ev.traffic_ids) and not self._safe(pack, ev.category)]) + again:
+        for ev in (named or [ev for ev in open_ if current & set(ev.traffic_ids)
+                             and not self._safe_event(pack, ev)]) + again:
             ev.status, ev.updated_at = "ended", self.clock()
             ev.traffic_ids = list(dict.fromkeys([*ev.traffic_ids, tid]))
             self.events.save(ev)
@@ -2558,12 +2841,20 @@ class IntelEngine:
         """A safety call a second disregard or a "resolved" phrase ends ("cancel_ttl_min": EDP, a dispute)."""
         return self._safe(pack, cat) and pack.category(cat).get("cancel_ttl_min") is not None
 
+    def _safe_event(self, pack, ev: Event) -> bool:
+        return any(self._safe(pack, k) for k in _kinds(ev))
+
+    def _soft_event(self, pack, ev: Event) -> bool:
+        """Every safety kind of it ends on a second word ("cancel_ttl_min"): one that doesn't keeps the event."""
+        safe = [k for k in _kinds(ev) if self._safe(pack, k)]
+        return bool(safe) and all(self._soft(pack, k) for k in safe)
+
     def _resolve(self, pack, key: str, at: float, tid: str) -> list[Event]:
         """A "resolved" phrase ("unfounded", "the caller called back"): the source's "possibly cancelled" calls with
         "cancel_ttl_min" end."""
         out = []
         for ev in self._open_for(pack, None, key, at, self._merge_span(pack)):
-            if ev.note == "possibly cancelled" and self._soft(pack, ev.category):
+            if ev.note == "possibly cancelled" and self._soft_event(pack, ev):
                 ev.status, ev.updated_at = "ended", self.clock()
                 ev.traffic_ids = list(dict.fromkeys([*ev.traffic_ids, tid]))
                 self.events.save(ev)
@@ -2598,11 +2889,12 @@ class IntelEngine:
         was = ev.suppressed
         self._legacy_mark(ev)                 # the old watch pushed this call already (#1070 review): never again here
         d = self.policy.decide(ev, change, now, before, moved)
+        owed, again = self.policy.owed(ev, now), ev.pushed_at is not None
         win = self.windows.get((pack.name, ev.source_key))
         if d.would_push and tid and win is not None and tid in win.entries and win.entries[tid].late:
             d = Decision(d.mode, False, "late", d.priority)   # a late row (read late, #747's) never pushes
         elif (d.would_push and ev.pushed_at is not None and before is not None and at is not None
-                and tid in before.traffic_ids):
+                and tid in before.traffic_ids and not kind_rose(before, ev) and not owed):
             d = Decision(d.mode, False, "late", d.priority)   # a re-text of its own row, or a row read late: never a
                                                               # push again, out of air-time order
         if d.would_push:
@@ -2613,7 +2905,9 @@ class IntelEngine:
             msg = push_mod.compose(ev, pack.label, cat, self.public_url, self.tz, doubtful=doubtful,
                                    number=self._numbers.get(ev.near_incident or 0, ("", None))[0],
                                    fd_at=self._numbers.get(ev.near_incident or 0, ("", None))[1],
-                                   heard=self._heard(pack, ev) if pii else "")
+                                   heard=self._heard(pack, ev) if pii else "",
+                                   also=push_mod.also_labels(pack, ev.also))
+            msg["priority"] = d.priority      # (a joined kind's alert: at its own, policy.due)
             why = "" if pii else push_mod.scrub(msg, self._who(pack, ev))
             if why:
                 self.log(f"intel: push of event {ev.id} withheld by the scrub ({why})")
@@ -2628,7 +2922,14 @@ class IntelEngine:
                 if told.get("status") == "probable" and told.get("hex") and not told.get("picked"):
                     told["told"] = told["hex"]
                 ev.aircraft = told
-            self.policy.sent_now(ev, now)
+            self.policy.sent_now(ev, now, owed[0] if owed and again else None)
+            for k, p in ev.parts.items():     # (#1759) told: never a second alert for the same kind
+                if p.pop("due", None):
+                    p["told"] = True
+                    if again:
+                        p["again"] = True     # its alert is not one of the event's repushes
+                elif k == ev.category:
+                    p["told"] = True
             if ev.id in self.policy.held:
                 self.policy.held.remove(ev.id)
             self.save_policy()
@@ -3547,11 +3848,30 @@ def _defers(pack, cat: str) -> list:
     return cd.get("defer_all") or ([cd["defer_to"]] if cd.get("defer_to") else [])
 
 
+def _beside(ev: Event, kind: str, tids) -> None:
+    """The rows a kind that would not push on its own brought to the event (parts "beside")."""
+    p = ev.parts.get(kind)
+    if p is not None and tids:
+        p["beside"] = [*p.get("beside", ()), *tids]
+
+
+def _calls_rows(ev: Event) -> set:
+    """The event's rows as its own call's, for setting another call's rows apart: never those a kind only beside it
+    brought (#1759: they still count toward that kind's own event)."""
+    beside = {t for p in ev.parts.values() for t in p.get("beside", ())}
+    return {t for t in ev.traffic_ids if t not in beside}
+
+
 def _same(a: Event, b: Event) -> bool:
     keys = ("what_score", "level", "rules", "traffic_ids", "mode", "priority", "precision", "lat", "lon", "label_full",
-            "confirmed", "status", "category", "near_incident", "suppressed", "fd", "town", "handoff", "aircraft",
+            "confirmed", "status", "category", "also", "near_incident", "suppressed", "fd", "town", "handoff", "aircraft",
             *TALKER_FIELDS)
     return all(getattr(a, k) == getattr(b, k) for k in keys)
+
+
+def _kinds(ev: Event) -> tuple:
+    """The event's categories: the one it leads with, and those that joined it (#1759)."""
+    return (ev.category, *ev.also)
 
 
 def _takes_done(n) -> bool:
@@ -3644,8 +3964,9 @@ class LiveSink:
         by: dict[str, int] = {}
         for e in evs:
             p = self.engine.pack(e.pack)
-            label = (p.category(e.category).get("label") if p else "") or e.category
-            by[label] = by.get(label, 0) + 1
+            for k in _kinds(e):
+                label = (p.category(k).get("label") if p else "") or k
+                by[label] = by.get(label, 0) + 1
         title = f"{len(evs)} more pre-alerts (over the hourly limit)"
         n.send(title, " · ".join(f"{k} {v}" for k, v in sorted(by.items())), 2, ["information_source"], "")
 

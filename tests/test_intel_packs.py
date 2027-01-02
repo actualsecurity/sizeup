@@ -418,7 +418,7 @@ def test_a_crash_and_the_ambulance_asked_for_in_the_next_transmission_are_one_ev
     e, sink = engine()
     assert e.feed(crow("t1", "two car m v a at Sample St and Test Rd", 1000.0)) == []       # the word alone: a hit, no event
     evs = {ev.category: ev for ev in e.feed(crow("t2", "start e m s for the driver", 1010.0))}
-    assert set(evs) == {"mva_injury", "ems_call"}                           # the crash, and EMS asked for
+    assert set(evs) == {"mva_injury"} and evs["mva_injury"].also == ["ems_call"]     # one job, one event (#1759)
     assert (evs["mva_injury"].mode, evs["mva_injury"].traffic_ids) == ("log", ["t1", "t2"])
     assert {h.rule_id for h in sink.hits} >= {"cpd.mva_word", "cpd.mva_ems"}                # every hit is counted (recall)
     e2, _ = engine()

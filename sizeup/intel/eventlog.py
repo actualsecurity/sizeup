@@ -208,7 +208,7 @@ END"""
 LEVEL_SQL = {"push": "pushed_at IS NOT NULL", "held": "pushed_at IS NULL AND mode = 'push'",     # (on the listing's
              "map": "pushed_at IS NULL AND mode = 'map'", "log": "pushed_at IS NULL AND mode = 'log'",  # own columns)
              "shadow": "pushed_at IS NULL AND mode = 'shadow'"}
-COLS = ("id, pack, category, source_key, system, first_at, last_at, status, what_score, level, rules, precision, "
+COLS = ("id, pack, category, also, source_key, system, first_at, last_at, status, what_score, level, rules, precision, "
         "label_full, town, confirmed, mode, pushed_at, suppressed, near_incident, incident_id, traffic_ids, lat, lon, "
         "radius_m, stated_by, stated_town, answered_by, answered_town, talker_town, handoff, aircraft")
 PLACED = "COALESCE(precision, 'none') != 'none' AND lat IS NOT NULL AND lon IS NOT NULL"   # (the listing's columns; row()'s placed)
@@ -328,6 +328,22 @@ def held_label(key: str, mode: str = "") -> tuple[str, str]:
     if key in ("mode_pack", "mode_category", "mode_rule") and mode:
         label = f"{label} {mode}"
     return label, tip
+
+
+def _also(raw) -> list:
+    """intel_events.also (JSON text): the categories that joined the event (#1759)."""
+    try:
+        got = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return got if isinstance(got, list) else []
+
+
+def _label(pack, r) -> str:
+    """The row's words: its category's, then those that joined it (#1759)."""
+    from sizeup.intel.push import also_labels, category_label
+    lead = category_label(_category(pack, r["category"]), pack.label if pack else "", r["category"])
+    return " · ".join([lead, *also_labels(pack, _also(r.get("also")))])
 
 
 def held_options() -> list[dict]:
@@ -509,7 +525,10 @@ class IntelLog:
             args.update({f"st{i}": s for i, s in enumerate(statuses)})
         for k, col in (("category", "category"), ("pack", "pack"), ("source", "source_key"), ("system", "system")):
             v = one(k, 120)
-            if v:
+            if v and k == "category":                   # the lead's or a joined one's (#1759)
+                where.append("(category = :category OR instr(also, :also_q) > 0)")
+                args.update(category=v, also_q=json.dumps(v))
+            elif v:
                 where.append(f"{col} = :{k}")
                 args[k] = v
         if decided:
@@ -821,7 +840,7 @@ class IntelLog:
         n = store.one(f"SELECT COALESCE(SUM(CASE WHEN {PLACED} THEN 1 ELSE 0 END), 0) AS placed, "
                       f"COALESCE(SUM(CASE WHEN {PLACED} THEN 0 ELSE 1 END), 0) AS unplaced FROM ({inner}) WHERE {outer}",
                       args)
-        cols = ("id, pack, category, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held, first_at, "
+        cols = ("id, pack, category, also, lat, lon, precision, radius_m, confirmed, mode, pushed_at, held, first_at, "
                 "(aircraft LIKE '%\"hex\": \"%') AS air")
         rows = store.q(f"SELECT {cols} FROM ({inner}) WHERE ({outer}) AND {PLACED} ORDER BY first_at DESC, id DESC LIMIT :lim",
                        {**args, "lim": MAP_MAX})
@@ -829,14 +848,13 @@ class IntelLog:
             pins_air = store.q(f"SELECT {cols} FROM ({f['alerts']}) WHERE ({outer}) AND {PLACED}", args)
             rows = sorted([*rows, *pins_air], key=lambda r: (r["first_at"], r["id"]), reverse=True)[:MAP_MAX]
             n = {"placed": n["placed"] + len(pins_air), "unplaced": n["unplaced"] + len(air) - len(pins_air)}
-        from sizeup.intel.push import category_label
         labels: dict = {}
         pins = []
         for r in rows:
-            lk = (r["pack"], r["category"])
+            lk = (r["pack"], r["category"], r.get("also"))
             if lk not in labels:
                 p = self.engine.pack(r["pack"]) if hasattr(self.engine, "pack") else None
-                labels[lk] = category_label(_category(p, r["category"]), p.label if p else "", r["category"])
+                labels[lk] = _label(p, r)
             pushed = r["pushed_at"] is not None
             pins.append({"id": r["id"], "lat": round(r["lat"], 6), "lon": round(r["lon"], 6), "precision": r["precision"],
                          "radius_m": round(r["radius_m"] or 0), "confirmed": bool(r["confirmed"]),
@@ -878,7 +896,7 @@ class IntelLog:
         # the range's newest SEARCH_SCAN events, off the store's lock (the calls search's own read-only connection); the
         # area and the words over them here: never a scan of the whole range
         rows = self._rq(
-            "SELECT e.id, e.pack, e.category, e.first_at, e.status, e.mode, e.pushed_at, e.precision, e.lat, e.lon, "
+            "SELECT e.id, e.pack, e.category, e.also, e.first_at, e.status, e.mode, e.pushed_at, e.precision, e.lat, e.lon, "
             "e.radius_m, e.confirmed, e.label_full, e.town, e.talker_town, e.handoff, e.traffic_ids FROM intel_events e "
             "WHERE e.first_at >= :since AND e.first_at < :until ORDER BY e.first_at DESC, e.id DESC LIMIT :scan",
             {"since": since, "until": until, "scan": SEARCH_SCAN + 1})
@@ -890,13 +908,11 @@ class IntelLog:
         if area:
             rows = [r for r in rows if r["precision"] not in (None, "none") and _in_area(area, f"{r['label_full']} {r['town']}")]
         packs = {p.name: p for p in getattr(self.engine, "packs", []) or []}
-        from sizeup.intel.push import category_label
         labels: dict = {}
         for r in rows:
-            k = (r["pack"], r["category"])
+            k = (r["pack"], r["category"], r.get("also"))
             if k not in labels:
-                p = packs.get(r["pack"])
-                labels[k] = category_label(_category(p, r["category"]), p.label if p else "", r["category"])
+                labels[k] = _label(packs.get(r["pack"]), r)
         matched: dict[int, set] = {}
         words = _words(one("text", 200))[:SEARCH_WORDS]
         more = False
@@ -908,7 +924,8 @@ class IntelLog:
                 chunk = rows[i:i + WORD_CHUNK]
                 open_: dict[int, set] = {}
                 for r in chunk:
-                    cat = _wordset(f"{labels[(r['pack'], r['category'])]} {r['category'].replace('_', ' ')}")
+                    codes = " ".join((r["category"], *_also(r.get("also")))).replace("_", " ")
+                    cat = _wordset(f"{labels[(r['pack'], r['category'], r.get('also'))]} {codes}")
                     place = _wordset(f"{r['label_full']} {r['town']}") if r["precision"] != "none" else set()
                     m = matched[r["id"]] = set()
                     left = set()
@@ -957,7 +974,7 @@ class IntelLog:
             press = {"page": presses[r["id"]]} if r["id"] in presses else {}
             out.append({**press, "id": r["id"], "at": r["first_at"], "status": r["status"], "category": r["category"],
                         "label": POSSIBLE_MAYDAY if held and held["key"] == "unconfirmed" else
-                        labels[(r["pack"], r["category"])],
+                        labels[(r["pack"], r["category"], r.get("also"))],
                         "pack_label": p.label if p else prerows.PACK_LABEL if r["pack"] == prerows.PACK else r["pack"],
                         "level": "push" if pushed else "held" if r["mode"] == "push" else r["mode"], "held": held,
                         "place": r["label_full"] if r["precision"] != "none" else "", "precision": r["precision"],
@@ -1150,8 +1167,6 @@ class IntelLog:
         except ValueError:
             n = 0
         p = self.engine.pack(r["pack"]) if hasattr(self.engine, "pack") else None
-        cat = _category(p, r["category"])
-        from sizeup.intel.push import category_label
         key = r["held"] or ""
         held = None
         if r["pushed_at"] is None:
@@ -1164,8 +1179,8 @@ class IntelLog:
         return {"id": r["id"], "at": r["first_at"], "last_at": r["last_at"], "status": r["status"], "pack": r["pack"],
                 "pack_label": p.label if p else prerows.PACK_LABEL if r["pack"] == prerows.PACK else r["pack"],
                 "category": r["category"],
-                "label": POSSIBLE_MAYDAY if key == "unconfirmed" else
-                category_label(cat, p.label if p else "", r["category"]), "level": level,
+                **({"also": _also(r.get("also"))} if _also(r.get("also")) else {}),
+                "label": POSSIBLE_MAYDAY if key == "unconfirmed" else _label(p, r), "level": level,
                 "would": self.would({**r, "rules": rules}, key, decided) if held else "",
                 "what": r["what_score"], "score_level": r["level"],
                 "parts": [[str(x[0]), x[2] if len(x) > 2 else None] for x in rules if x],
@@ -1205,8 +1220,8 @@ class IntelLog:
         cats: dict = {}
         srcs: dict = {}
         systems: dict = {}
-        sql = ("SELECT pack, category, source_key, system, COUNT(*) AS n FROM intel_events WHERE first_at >= :since AND "
-               "first_at < :until{hide} GROUP BY pack, category, source_key, system")
+        sql = ("SELECT pack, category, also, source_key, system, COUNT(*) AS n FROM intel_events WHERE first_at >= "
+               ":since AND first_at < :until{hide} GROUP BY pack, category, also, source_key, system")
         args = {"since": since, "until": until}
         got = None
         if f is not None and (f["air"] or f["pre"]):
@@ -1225,8 +1240,8 @@ class IntelLog:
                     args.update({k: f["args"][k] for k in ("upto_ph", "upto_in")})
                 beside = self._beside(air, "a.at >= :since AND a.at < :until", f["pre"])
                 got = (self.cad.store.q(sql.format(hide=" AND id NOT IN (SELECT value FROM json_each(:hide_e))"), args)
-                       + self.cad.store.q(f"SELECT pack, category, source_key, system, COUNT(*) AS n FROM ({beside}) "
-                                          "GROUP BY pack, category, source_key, system", args))
+                       + self.cad.store.q(f"SELECT pack, category, also, source_key, system, COUNT(*) AS n FROM "
+                                          f"({beside}) GROUP BY pack, category, also, source_key, system", args))
                 names = {**names, "adsb": "ADS-B", **prerows.SOURCES}
                 if f["air"]:
                     got += self._folded_choices(f["twins"], hide_e, hide_a, args)
@@ -1234,7 +1249,8 @@ class IntelLog:
                 self.cad.log(f"CAD: Intel page: pre-alerts not counted ({type(e).__name__})")
         for g in got if got is not None else self.cad.store.q(sql.format(hide=""), args):
             if g["category"]:
-                cats[g["category"]] = cats.get(g["category"], 0) + g["n"]
+                for c in (g["category"], *_also(g.get("also"))):
+                    cats[c] = cats.get(c, 0) + g["n"]
             if g["source_key"]:
                 s = srcs.setdefault(g["source_key"], {"key": g["source_key"], "name": source_name(names, g["source_key"]),
                                                       "system": g["system"], "n": 0})

@@ -79,6 +79,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS intel_events (
   id INTEGER PRIMARY KEY,
   domain TEXT NOT NULL, pack TEXT NOT NULL, category TEXT NOT NULL, subject TEXT NOT NULL,
+  also TEXT NOT NULL DEFAULT '[]',                   -- other categories of the same job (model.py Event.also)
+  parts TEXT NOT NULL DEFAULT '{}',                  -- each one's score, source and time (model.py Event.parts)
   source_key TEXT NOT NULL DEFAULT '', system TEXT NOT NULL DEFAULT '', service TEXT NOT NULL DEFAULT '',
   dept TEXT NOT NULL DEFAULT '',
   first_at REAL NOT NULL, last_at REAL NOT NULL, until REAL NOT NULL,
@@ -171,8 +173,8 @@ CREATE TABLE IF NOT EXISTS intel_air_trails (
 );
 """
 
-JSON_COLS = ("rules", "alts", "traffic_ids", "handoff", "aircraft")
-JSON_DICTS = ("aircraft",)         # (an object, "{}" when none; the others lists)
+JSON_COLS = ("also", "parts", "rules", "alts", "traffic_ids", "handoff", "aircraft")
+JSON_DICTS = ("aircraft", "parts")         # (an object, "{}" when none; the others lists)
 TALKER_COLS = ("stated_by", "stated_town", "answered_by", "answered_town", "talker_town")     # added to an older table
 # intel_notes' picked place (sizeup/intel/notes.py), added to an older table at start
 NOTE_PLACE_COLS = (("corrected_lat", "REAL"), ("corrected_lon", "REAL"),
@@ -250,7 +252,7 @@ class MemoryEvents:
 
     def recent_closed(self, pack: str, category: str, since: float) -> list[Event]:
         return [e for e in self.rows.values() if e.status in ("ended", "dismissed") and e.pack == pack
-                and e.category == category and e.updated_at >= since]
+                and category in (e.category, *e.also) and e.updated_at >= since]
 
     # an airport event's aircraft trail (airtrail.py): {event id: {hex, pts, state, updated_at}}
     def trail(self, eid: int) -> dict | None:
@@ -283,6 +285,9 @@ class SqlEvents:
                                  "WHERE pushed_at IS NOT NULL OR suppressed = 'unsent'")
             if "delivery" not in cols:              # a table from before the column
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN delivery TEXT NOT NULL DEFAULT ''")
+            for c, empty in (("also", "[]"), ("parts", "{}")):     # ... and from before one job could be two (#1759)
+                if c not in cols:
+                    store.db.execute(f"ALTER TABLE intel_events ADD COLUMN {c} TEXT NOT NULL DEFAULT '{empty}'")
             if "fd" not in cols:                    # a table from before the FD check (engine._fire)
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN fd TEXT NOT NULL DEFAULT ''")
             for c in TALKER_COLS:                   # ... and from before who said it (engine._talkers)
@@ -353,8 +358,8 @@ class SqlEvents:
     def recent_closed(self, pack: str, category: str, since: float) -> list[Event]:
         """The events of this pack and category ended or dismissed since then (the mute compares their places)."""
         return [row_event(r) for r in self.store.q(
-            "SELECT * FROM intel_events WHERE status IN ('ended', 'dismissed') AND pack = ? AND category = ? AND "
-            "updated_at >= ? LIMIT 50", (pack, category, since))]
+            "SELECT * FROM intel_events WHERE status IN ('ended', 'dismissed') AND pack = ? AND (category = ? OR "
+            "instr(also, ?) > 0) AND updated_at >= ? LIMIT 50", (pack, category, json.dumps(category), since))]
 
     def open_events(self, packs=None) -> list[Event]:
         if packs is None:
@@ -401,7 +406,7 @@ class SqlEvents:
         """The events people are told of (TOLD) that are open or were until then, newest first (the app's list,
         sizeup/api/v1/prealerts.py), or event eid alone when it is one of those. Through an index; no transcript, no
         talker, no rule."""
-        cols = ("SELECT id, pack, category, first_at, until, updated_at, status, precision, label_full, town, basis, "
+        cols = ("SELECT id, pack, category, also, first_at, until, updated_at, status, precision, label_full, town, basis, "
                 f"confirmed, note, near_incident, incident_id, fd, aircraft FROM intel_events WHERE {TOLD} AND ")
         if eid is not None:
             return self.store.q(cols + "id = ?", (int(eid),))

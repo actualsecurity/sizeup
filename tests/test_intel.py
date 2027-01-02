@@ -561,7 +561,7 @@ def test_intel_never_writes_incidents_links_incoming_or_alarms(live):
         cad.intel.consider(tid)
     cad.intel.drain()
     cad.intel.tick(cad.clock() + 10 ** 6)
-    assert len(n.sent) >= len(TRIGGER) - 1
+    assert len(n.sent) == len(TRIGGER) - 1     # all but aided (map only): the barricade, joining the smoke, alerts too
     assert counts(cad) == before
 
 
@@ -635,7 +635,7 @@ def test_replay_reads_a_read_only_database_and_writes_nothing(tmp_path, monkeypa
                    "VALUES ('x', 'y', 1, 1, 'c', 'p', 0)")
     ro.close()
     assert e.policy.cfg["per_hour"] == 3
-    assert len({ev.id for ev, _c in sink.events}) == len(TRIGGER)
+    assert len({ev.id for ev, _c in sink.events}) == len(TRIGGER) - 1    # the barricade joins the smoke's address (#1759)
     assert sum(d.would_push for _e, d in sink.pushes) == 3            # 400 s apart: the snapshot's 3 an hour
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
 

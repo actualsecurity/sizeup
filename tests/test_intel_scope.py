@@ -251,7 +251,8 @@ def test_the_safety_categories_are_never_held_for_a_place():
     clock = Clock()
     e, sink = engine(clock=clock)
     e.feed(row("t1", "Respond to 12 Example Road, barricaded subject with a weapon.", clock()))
-    assert {ev.category for ev, _d in pushed(sink)} == {"barricade", "weapons"}
+    [(ev, _d)] = pushed(sink)                               # one job, one pre-alert (#1759)
+    assert {ev.category, *ev.also} == {"barricade", "weapons"}
     assert all(ev.suppressed == "" and ev.precision == "none" for ev in e.events.open_events())
 
 
@@ -362,7 +363,8 @@ def test_only_a_drill_said_as_one_is_suppressed():
 def test_not_a_drill_is_a_real_call():
     e, sink = engine()
     e.feed(row("t1", "This is not a drill, barricaded subject with a gun at 12 Example Road.", e.clock()))
-    assert {ev.category for ev, _d in pushed(sink)} == {"barricade", "weapons"}
+    [(ev, _d)] = pushed(sink)                               # one job, one pre-alert (#1759)
+    assert {ev.category, *ev.also} == {"barricade", "weapons"}
 
 
 @pytest.mark.parametrize("opener, cat", [

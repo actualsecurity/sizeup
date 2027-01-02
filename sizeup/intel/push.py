@@ -1,6 +1,7 @@
 """The push for an intel event: composed from an allow-list of fields, then (push_pii off) scrubbed, failing closed.
 
-    Title  "PD · Smoke / fire reported · Port Chester"         the pack's label, the category's, the town; " ·m" at
+    Title  "PD · Smoke / fire reported · Port Chester"         the pack's label, the category's (then those that joined
+                                                               it, #1759: "PD · Barricade · EDP · ..."), the town; " ·m" at
                                                                the end when the local model raised it (backing.py)
     Body   "100 Example Ave"                                   line 1, where: the gazetteer's address when the words
                                                                confirm it (user, 2026-11-12); unconfirmed: only the
@@ -105,6 +106,12 @@ def category_label(cat: dict, pack_label: str, category: str) -> str:
     return label[len(pre):] if pre and label.startswith(pre) and len(label) > len(pre) else label
 
 
+def also_labels(pack, also) -> list[str]:
+    """The words of the categories that joined an event (#1759), as shown beside its lead."""
+    name = pack.label if pack else ""
+    return [category_label((pack.category(k) if pack else None) or {}, name, k) for k in also or []]
+
+
 FD_SHOWN = {"on_scene": "FD on scene", "dispatched": "FD dispatched", "there": "FD there"}
 FYI = frozenset(FD_SHOWN)
 
@@ -120,15 +127,15 @@ def fd_text(fd: str, number: str = "", at=None, tz=None) -> str:
 
 
 def compose(ev, pack_label: str, cat: dict, public_url: str = "", tz=None, doubtful: bool = False,
-            number: str = "", fd_at=None, heard: str = "") -> dict:
+            number: str = "", fd_at=None, heard: str = "", also=()) -> dict:
     """{title, body, tags, priority, click} for the event (never the transcript). number: the incident it is linked
     to (an FYI's "FD on scene · #<number>"); fd_at: when the FD cleared it ("FD here HH:MM"); heard: who it was heard
     from, as Settings > Radios labels the radio ("" none)."""
     if cat.get("highway"):
-        return _highway(ev, pack_label, cat, public_url, tz)
+        return _highway(ev, pack_label, cat, public_url, tz, also)
     town = resolved_town(ev)                  # the one town (model.py): the heard place's, else the coarse one
     fd = fd_text(getattr(ev, "fd", ""), number, fd_at, tz)
-    title = " · ".join(x for x in ("FYI" if getattr(ev, "fd", "") in FYI else "", pack_label, category_label(cat, pack_label, ev.category), town) if x)
+    title = " · ".join(x for x in ("FYI" if getattr(ev, "fd", "") in FYI else "", pack_label, category_label(cat, pack_label, ev.category), *also, town) if x)
     if any(str(r[0]).startswith("model.") for r in ev.rules or [] if r):
         title += " ·m"                        # the local model raised it, not the rules alone (backing.py)
     where = where_text(ev, doubtful)
@@ -151,7 +158,7 @@ def compose(ev, pack_label: str, cat: dict, public_url: str = "", tz=None, doubt
 SERVICE_LABEL = {"police": "PD", "ems": "EMS", "fire": "FD", "transit": "Transit"}
 
 
-def _highway(ev, pack_label: str, cat: dict, public_url: str = "", tz=None) -> dict:
+def _highway(ev, pack_label: str, cat: dict, public_url: str = "", tz=None, also=()) -> dict:
     """A "highway": true category's push (sizeup/intel/highway.py): "PD · Crash · I-287 WB near exit 10 (Sample PD)";
     body "I-287 WB exit 10 · Sampletown" (the route alone: "· exit not heard"), then the time and the level (the rules'
     confidence: low / medium / high). Never transcript words."""
@@ -159,7 +166,7 @@ def _highway(ev, pack_label: str, cat: dict, public_url: str = "", tz=None) -> d
     label = ev.label_full if ev.precision != "none" else ""
     where = title_where(label)
     head = SERVICE_LABEL.get(str(getattr(ev, "service", "") or ""), pack_label)
-    title = " · ".join(x for x in (head, category_label(cat, pack_label, ev.category), where) if x)
+    title = " · ".join(x for x in (head, category_label(cat, pack_label, ev.category), *also, where) if x)
     if getattr(ev, "dept", ""):
         title += f" ({ev.dept})"
     if any(str(r[0]).startswith("model.") for r in ev.rules or [] if r):

@@ -62,7 +62,7 @@ window.IntelCard = (() => {
     const conf = el("span", `aa-conf ${e.level}`, `${e.level} ${pct(e.what)}`);
     conf.title = `What ${pct(e.what)} · where ${pct(e.where)} (${e.precision})\nRules: ${(e.rules || []).map((r) => r[0]).join(", ")}`
       + (e.suppressed ? `\nNot pushed: ${e.suppressed}` : e.pushed_at ? `\nPushed ${deps.time(e.pushed_at)} · ${delivered(e, deps.time)}` : "");
-    head.append(el("b", "aa-title", [e.pack_label, e.label, e.town].filter(Boolean).join(" · ")), conf);
+    head.append(el("b", "aa-title", [e.pack_label, e.label, ...(e.also || []), e.town].filter(Boolean).join(" · ")), conf);
     li.append(head);
     const loc = el("div", "aa-loc" + (e.confirmed || e.precision === "town" ? "" : " approx"), where(e));     // (a town: no "?")
     if (e.precision === "town") loc.title = e.basis === "handoff" ? "The town of the console that took the call" : "No place heard: the town of who said it (Settings > App > Radio > Radio IDs)";

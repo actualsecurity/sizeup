@@ -102,9 +102,16 @@ def test_on_scene_and_only_more_detail_is_still_logged():
                                    "officer down"])
 def test_on_scene_and_a_safety_change_is_a_safety_fyi(extra):
     e, sink = engine(inc(n=43, label="30 Test Ave", dlat=0.02, typ="ALARM", fd="on_scene"))
+    if extra in ("a man with a knife on scene", "officer down"):
+        # a more serious kind of the same job leads: one pre-alert, the alarm its second word (#1759)
+        [ev] = e.feed(row("t1", f"{SCHOOL}, {extra}", NOW))
+        assert ev.also == ["alarm"] and ev.category in ("weapons", "officer")
+        [(_ev, d)] = pushed(sink)
+        assert d.priority == 5 and " · Alarm · " in d.message["title"]
+        return
     ev = one(e, f"{SCHOOL}, {extra}")
     assert ev.category == "alarm" and ev.fd == "on_scene" and ev.near_incident == 43 and ev.suppressed == ""
-    [(_ev, d)] = [(p, d) for p, d in pushed(sink) if p.category == "alarm"]     # (a weapon is its own pre-alert too)
+    [(_ev, d)] = [(p, d) for p, d in pushed(sink) if p.category == "alarm"]
     assert d.priority == 4 and d.message["title"] == "FYI · PD · Alarm · Port Chester"
     assert d.message["body"].endswith(" · FD on scene · #26-000043")
 
