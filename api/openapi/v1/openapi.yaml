@@ -82,6 +82,10 @@ paths:
     $ref: ./paths/me-push-choices.yaml
   /api/v1/me/push-tests/{key}:
     $ref: ./paths/me-push-test.yaml
+  /api/v1/me/card:
+    $ref: ./paths/me-card.yaml
+  /api/v1/me/card-start:
+    $ref: ./paths/me-card-start.yaml
   /api/v1/me/alert-times:
     $ref: ./paths/me-alert-times.yaml
   /api/v1/me/profile:

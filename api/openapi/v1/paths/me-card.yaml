@@ -1,0 +1,139 @@
+put:
+  operationId: putMyCard
+  summary: The update token of this phone's lock screen card
+  description: >
+    The `live_card` feature. A phone has one card, for all open calls. The app sends its token when ActivityKit gives it
+    one, and again when it changes: the newest replaces the last. `incident` is the call the card was started for. Kept
+    until the card ends (DELETE), 12 hours at most, and gone with the phone's push registration (sign-out, revocation,
+    deactivation). The token is a secret: never answered or logged.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../schemas/CardToken.yaml
+        example:
+          $ref: ../examples/CardToken.yaml
+  responses:
+    "204":
+      description: Done. Nothing is answered, least of all the token.
+    "400":
+      description: "A body that is not the schema's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "409":
+      description: "This phone is not registered for alerts (not_registered): PUT /me/push first."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "413":
+      description: "A body over 4 KB (body_too_large)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the `live_card` feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy, or push is not set up on this hub (push_unavailable)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+delete:
+  operationId: deleteMyCard
+  summary: The card is gone from this phone
+  description: >
+    The app calls it when the card has ended or was swiped away. The same answer whether or not one was kept.
+  parameters:
+    - name: activity_id
+      in: query
+      required: true
+      description: The card that is gone. Another card's token is not removed.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9-]{8,64}$"
+    - name: seq
+      in: query
+      required: true
+      description: As in the PUT. A removal older than what the hub has is ignored.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 9007199254740992
+  responses:
+    "204":
+      description: Done. Nothing is answered, least of all the token.
+    "400":
+      description: "A query that is not the spec's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the `live_card` feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "Deploy handover (updating), busy, or push is not set up on this hub (push_unavailable)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

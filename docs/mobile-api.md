@@ -1036,6 +1036,60 @@ log). A report that beats the log, after a publish that timed out, is dropped. A
 `Retry-After`. Both are pruned hourly by the leader, also with push switched off. On Health: one row per kind in Feeds,
 "Alert time: &lt;kind>", as median / slowest (count).
 
+#### Lock screen card
+
+One Live Activity per phone for all open calls. It is beside the dispatch alert, which stays what wakes people: the card
+never delays or replaces it. Features `live_card` (updates and the end of a card the app started; needs `push` and
+`auth`) and `live_card_start` (started by push; needs `live_card`, and stays off until a phone has shown that the start's
+own alert is no second banner beside the critical one). Both off. **As built: registration only**; nothing is sent.
+
+| Endpoint | What |
+|---|---|
+| `PUT /api/v1/me/card` | the card's update token, with `activity_id`, `incident`, `environment`, `seq` |
+| `DELETE /api/v1/me/card?activity_id=&seq=` | removed only if it is that card's |
+| `PUT /api/v1/me/card-start` | the phone's push-to-start token, with `environment`, `seq` |
+| `DELETE /api/v1/me/card-start?seq=` | removed |
+
+`seq` is the phone's counter for these writes: one older than what the hub has changes nothing, whatever order they
+arrive in, and answers as usual. Both need the phone registered for alerts and die with that registration; tokens are never
+answered or logged. They are kept as they are in hub.sqlite (the device token is not: SNS keeps that one).
+
+**On the card:** type, street (never an apartment; only a place on the map), running time, my answer, how many are
+coming, the rigs, a mayday line, "as of". Two calls, then "+N". Never a name, radio words or a comment. The rigs line
+names only rigs on scene or responding ("E1 on scene · E2 responding", "not confirmed" in words); when too long, on
+scene first, then "+N". Notices never.
+
+**Who, when started by push:** everyone the dispatch alert goes to, after it; not one who said "Not coming" unless the
+call turns emergency; only a phone with no card registered.
+
+**Sending.** Every push carries the whole state and a timestamp. At once, priority 10 (counts against Apple's hourly
+budget): start, a second call, the address, mayday, all clear, closed. Gathered 15 s, priority 5 (does not count): answers,
+counts, rigs. A newer state replaces one still waiting. `stale-date` 8 min ahead, refreshed every 5 min while open: past
+it the card says "Tap to update · as of HH:MM". `apns-expiration`: counts, rigs and refresh 60 s; start 2 min; address,
+mayday, all clear 5 min; end 4 h; one attempt 10 s. State and attributes under 1 KB (Apple's limit 4 KB).
+
+**The content-state.** `schemas/CardState.yaml` is what the hub sends; `examples/LockScreenCard.json` has one call,
+two calls, a mayday, closed and TEST, and is read by the hub's tests and (vendored) the app's.
+
+- Attributes: `attributes-type` `CallAttributes`, `attributes` `{"call": "<incident id, text>"}` (the call it was started for).
+- State: `calls` (0 to 2), `more`, `asOf`, `alarm` (left out or null: none). A call: `id`, `type`, `address`,
+  `isEmergency`, `opened`, `answer`, `coming`, `isGoing`, `rigs`. Limits and what null means are in the schema.
+- **Times** are plain numbers, unix seconds (since 1970). There is no date field, so ActivityKit's default decoding of
+  dates (seconds since 2001) never applies: never add one as a date.
+- The app needs only `asOf`, `calls`, and each call's `id` and `type`; anything else may be left out or null. It ignores
+  a field it doesn't know, so an older app shows a newer state without it. A missing needed field or a changed type
+  makes iOS drop the whole update: never remove or retype one.
+- Only an app that registers a token is sent anything, and the first such version already reads all of the above.
+- `closed`: `event` `end` with no calls, `dismissal-date` past.
+- TEST (card-test): the card's real content with `TEST · ` in front of each call's `type` (the whole cut to 60); a
+  standing `alarm` stays. With no call open, one line of `type` `TEST`, no address, `opened` 0 (`test_no_call`). The
+  real state follows after 20 s; the TEST one goes stale after 60 s. The app takes either for a test and replaces it at
+  once on real news (address, mayday, a second call, all clear, closed).
+- The app's own updates keep the last `rigs` it was sent. The rigs line shows when one call is open.
+
+**Limits.** iOS ends a Live Activity after 8 h (gone from the lock screen within 12); opening the app starts a new one.
+Apple says nothing of Low Power, a force-quit app or a reboot before unlock: to be tried on a phone.
+
 ### 4.4 Device push: as built (#563)
 
 The hub side of 4.3 is `sizeup/push/`, started from #656 by @bentdoug. It is idle until ALL of: the app's sign-in is

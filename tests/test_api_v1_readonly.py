@@ -38,6 +38,10 @@ DEVICE_BOOKKEEPING: dict[tuple[str, str], str] = {
     ("PUT", "/api/v1/me/push"): "a phone registers its own push address: its own row in push_phones, hub.sqlite (#563)",
     ("DELETE", "/api/v1/me/push"): "a phone removes its own push address: its own rows in hub.sqlite (#563)",
     ("PUT", "/api/v1/me/push-choices"): "a person's own alert choices: their row in push_choices, hub.sqlite (#563)",
+    ("PUT", "/api/v1/me/card"): "the update token of the caller's own lock screen card: push_cards, hub.sqlite",
+    ("DELETE", "/api/v1/me/card"): "the caller's own lock screen card's token is removed: push_cards, hub.sqlite",
+    ("PUT", "/api/v1/me/card-start"): "the caller's own phone's push-to-start token: push_cards, hub.sqlite",
+    ("DELETE", "/api/v1/me/card-start"): "the caller's own phone's push-to-start token is removed: push_cards, hub.sqlite",
     ("PUT", "/api/v1/me/alert-times"):
         "how long alerts took to reach the caller's own phone, times only, in hub.sqlite (#1431)",
     ("PUT", "/api/v1/me/incidents/{id}/acknowledgement"): "a person has seen a notice: their row in hub.sqlite (#1349)",
