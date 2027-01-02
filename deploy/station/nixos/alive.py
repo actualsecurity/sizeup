@@ -146,11 +146,14 @@ def start(boot: str, now: float, uptime: float, state: Path = STATE, root: Path 
 
 def shutting_down() -> bool:
     """The system is being shut down or restarted (and not only this service, at an update)."""
-    try:
-        r = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.stdout.strip() == "stopping"
+    for _ in range(3):                                # (no answer: the same stop signal hit systemctl too)
+        try:
+            r = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if r.stdout.strip():
+            return r.stdout.strip() == "stopping"
+    return False
 
 
 def main() -> int:

@@ -92,6 +92,14 @@ def test_marked_only_when_the_system_goes_down(monkeypatch, state, clean):
     assert alive.shutting_down() is clean
 
 
+def test_asked_again_when_the_stop_signal_hit_the_question_too(monkeypatch):
+    said = ["stopping\n", ""]
+    monkeypatch.setattr(alive.subprocess, "run", lambda *a, **k: alive.subprocess.CompletedProcess(a, 0, said.pop(), ""))
+    assert alive.shutting_down() is True and not said
+    monkeypatch.setattr(alive.subprocess, "run", lambda *a, **k: alive.subprocess.CompletedProcess(a, -15, "", ""))
+    assert alive.shutting_down() is False
+
+
 def test_a_full_disk_says_the_line_once_and_goes_on(pc, monkeypatch, capsys):
     def full(*a):
         raise OSError(28, "No space left on device")

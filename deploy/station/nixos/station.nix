@@ -228,6 +228,7 @@ in
       path = [ config.systemd.package ];
       serviceConfig = {
         ExecStart = "${python}/bin/python3 -I ${./alive.py}";
+        KillMode = "mixed";        # the stop signal to it alone, not to the systemctl it then asks
         SyslogIdentifier = "sizeup-alive";
         StateDirectory = "sizeup-boot";
         Restart = "always";
