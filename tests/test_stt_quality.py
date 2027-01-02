@@ -126,6 +126,19 @@ def test_a_whispers_thank_you_alone_is_filler_amazons_and_one_with_more_words_st
     assert "filler" in Q.REQUEUE and Q.label("filler") == "Unclear (stock phrase)"
 
 
+def test_a_whispers_small_talk_on_a_very_short_clip_is_filler():
+    """(#1731) written on a second of noise; on a longer clip, by another engine or with more words it stands."""
+    w = "large-v3-turbo-q5_0 (GPU gpu-1)"
+    for t in ("I love you.", "Have a great day!", "What's up?", "Thank you, sir.", "Thank you. Thank you. Thank you.",
+              "All right, thank you."):
+        assert Q.assess(t, 1.0, model=w) == "filler" and Q.assess(t, 2.9, model=w) == "filler", t
+        assert Q.assess(t, 1.0, model="aws-transcribe") == "", t
+    for t in ("I love you.", "Have a great day!", "Thank you, sir."):
+        assert Q.assess(t, 3.0, model=w) == "" and Q.assess(t, None, model=w) == "", t
+    for t in ("Go ahead.", "10-4.", "All right.", "Thank you, Engine 97.", "Proceed.", "Yes, sir."):
+        assert Q.assess(t, 1.0, model=w) == "", t
+
+
 @pytest.mark.parametrize("text,seconds", CLEAN)
 def test_real_radio_shapes_stand(text, seconds):
     assert Q.assess(text, seconds) == ""
