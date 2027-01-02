@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +16,7 @@ from sizeup.api.v1.handler import V1
 from sizeup.api.v1.principal import Principal
 from sizeup.api.v1.routes import ROUTES
 from sizeup.api.v1.switches import Switches
-from sizeup.config import MOBILE_CRITICAL_ENV, MOBILE_ENV, ConfigError
+from sizeup.config import MOBILE_CRITICAL_ENV, MOBILE_ENV, ConfigError, _mobile_with_env
 from tests.test_api_v1_auth import conf
 from tests.test_health import Rig
 
@@ -155,6 +157,53 @@ def test_a_feature_that_cannot_run_is_left_out_by_itself_and_said(tmp_path, monk
 def test_nothing_is_switched_on_that_was_not_named(tmp_path, monkeypatch):
     env(monkeypatch, enabled="true", features="rig_choice,incoming_page,a_later_one")
     assert conf(tmp_path, HUB + 'features = ["auth", "reads", "push"]\n').mobile_features == ()
+
+
+ON = 'features_on = ["map_outlines", "map_objects"]\n'
+
+
+@pytest.mark.parametrize("named, on, said", [
+    ("auth,reads", ("auth", "reads", "map_outlines", "map_objects"), ""),                  # on by the update alone
+    ("auth,reads,map_objects", ("auth", "reads", "map_objects", "map_outlines"), ""),      # in both: once
+    ("auth,reads,-map_objects", ("auth", "reads", "map_outlines"), ""),                    # taken out
+    ("-map_objects,auth,reads,map_objects", ("auth", "reads", "map_outlines"), ""),        # ... wins over both lists
+    ("auth,reads,push,-push", ("auth", "reads", "map_outlines", "map_objects"), ""),
+    ("auth,reads,-a_later_one", ("auth", "reads", "map_outlines", "map_objects"), "'-a_later_one' is not known"),
+    ("reads", ("reads",), ""), ("auth,reads,-auth", ("reads",), "")])                      # no sign-in: nothing added
+def test_features_the_update_brings_join_the_environments(tmp_path, monkeypatch, named, on, said):
+    env(monkeypatch, enabled="true", features=named)
+    cfg = conf(tmp_path, HUB + ON)
+    assert cfg.mobile_enabled and cfg.mobile_features == on
+    assert said in cfg.mobile_note if said else cfg.mobile_note == ""
+
+
+def test_a_feature_the_update_brings_without_its_partner_costs_only_itself(tmp_path, monkeypatch):
+    env(monkeypatch, enabled="true", features="auth,reads,push")
+    cfg = conf(tmp_path, HUB + 'features_on = ["rig_choice", "map_objects"]\n')
+    assert cfg.mobile_enabled and cfg.mobile_features == ("auth", "reads", "push", "map_objects")
+    assert '"rig_choice" needs "responders"' in cfg.mobile_note
+
+
+def test_the_update_alone_never_switches_the_app_on(tmp_path, monkeypatch):
+    assert conf(tmp_path, HUB + ON).mobile_features == ()                      # nothing named anywhere
+    env(monkeypatch, enabled="false", features="auth,reads")
+    assert not conf(tmp_path, HUB + ON).mobile_enabled
+    assert conf(tmp_path, HUB + 'features = ["auth"]\n' + ON.replace('"map_outlines", ', "")).mobile_features[0] == "auth"
+
+
+@pytest.mark.parametrize("bad", ['features_on = ["a_later_one"]\n', 'features_on = "map_objects"\n', "features_on = [1]\n",
+                                 'features = "auth"\n' + ON])
+def test_a_bad_list_in_the_file_stops_startup(tmp_path, bad):
+    with pytest.raises(ConfigError):
+        conf(tmp_path, HUB + bad)
+
+
+def test_the_hubs_own_file_switches_on_the_map_and_holds_the_base_map(monkeypatch):
+    section = {"mobile": tomllib.loads(Path("deploy/hub/config.hub.toml").read_text())["mobile"]}
+    env(monkeypatch, enabled="true", features="auth,reads,stream,push")
+    got = _mobile_with_env(section, "hub", True)
+    assert got["mobile_enabled"] and not got.get("mobile_note")
+    assert got["mobile_features"] == ("auth", "reads", "stream", "push", "map_outlines", "map_objects")
 
 
 def test_the_health_panel_says_what_was_left_out_and_nothing_is_pushed(tmp_path):
