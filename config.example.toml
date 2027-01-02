@@ -190,8 +190,8 @@ emergency_window_min = 10
 # The trunk-recorder watchdog (#547, sizeup/radio/trunkrecd.py; the station's trunk-recorder service reads these):
 # restart a trunk-recorder with no new call file for watchdog_factor x the system's mean gap between calls (the 3 h
 # before the last call), never sooner than watchdog_min_min nor later than watchdog_max_min; at most
-# watchdog_per_hour restarts an hour (0: no watchdog). Calls that end without a file: after 2 min. Nobody talking (the
-# control channel decoded, no call to record): not before 1 h.
+# watchdog_per_hour restarts an hour (0: no watchdog). The county's calls end without a file: after 2 min. Nobody
+# talking (the control channel decoded, no call to record): not before 1 h.
 # watchdog_min_min = 15
 # watchdog_max_min = 180
 # watchdog_factor = 10

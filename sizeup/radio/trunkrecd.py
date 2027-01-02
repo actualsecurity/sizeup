@@ -65,10 +65,11 @@ restarted (Watchdog). Faults, each judged from trunk-recorder's start at the ear
               with no call since the last one doubles it, so a really quiet 4 am is restarted at most once or twice.
               Its own lines say which silence it is (#1705, Grants: what it did with each grant since the last file):
                 stuck   WATCH_STUCK_N (5) calls it concluded and no file, over WATCH_STUCK_S (2 min): restarted then,
-                        once an hour at most and not twice without a file between (then the limit above, doubled)
+                        once an hour at most and not twice without a file between (then the limit above, doubled).
+                        The county's only: on a weaker system calls with nothing in them are common
                 quiet   under WATCH_WANTED_N (3) grants it should have recorded and the control channel decoded: nobody
                         talks. Never sooner than WATCH_QUIET_S (1 h; it could also hang without a line), said once.
-                        When it ends (calls again, the control channel gone) the limit above counts from there
+                        When it ends (calls again, the control channel gone): not before watchdog_min_min from there
     decoder   with "controlWarnRate": -1 trunk-recorder logs its control channel's decode rate every 3 s; once such a line
               has said the rate is healthy (so it logs them all), none for CC_SILENT_S (2 min) is a hung decoder
     control   the decode rate under CC_LOW (2/s) for CC_LOST_RESTART_S (10 min): trunk-recorder's own retunes didn't help
@@ -708,7 +709,8 @@ class Watchdog:
     (its output's lines, the restarts, how long trunk-recorder has run) is time.monotonic()'s `mono`, so a step of the
     wall clock (NTP, WSL2 resyncing after the host slept) is never a decoder silent for that long."""
 
-    def __init__(self):
+    def __init__(self, quick: bool = True):
+        self.quick = quick                                   # (#1705) stuck() may restart it
         self.root = ""
         self.dirs: dict[str, tuple[int, list[str]]] = {}    # directory -> (its mtime, its subdirectories) as last listed
         self.calls: deque[float] = deque()                  # calls it concluded (its output), WATCH_BASE_S back
@@ -720,6 +722,7 @@ class Watchdog:
         self.before = Grants()                               # ... of the runs before this one, no call file since
         self.quiet_at: float | None = None                   # (mono) last judged a quiet system, in this silence
         self.stuck_at: float | None = None                   # (mono) the last restart of a stuck one
+        self.stuck_tried = False                             # ... and no call file since
         self.quiet_said = False                              # this silence said to be a quiet one (once)
         self.restarts: deque[float] = deque()                # watchdog restarts, the last hour (mono)
         self.quiet = 0                                       # call-file restarts since the last new call file
@@ -755,7 +758,7 @@ class Watchdog:
     def _new_file(self) -> None:
         with self._lock:
             self.grants, self.before = Grants(), Grants()
-        self.quiet_said, self.quiet_at = False, None
+        self.quiet_said, self.quiet_at, self.stuck_tried = False, None, False
 
     def scan(self, now: float, force: bool = False) -> bool:
         """The capture directory's last change (every WATCH_SCAN_S): its newest call JSON, or the newest change of a
@@ -903,7 +906,7 @@ class Watchdog:
     def stuck(self, mono: float) -> str:
         """Why it is stuck ("" it isn't): it concludes calls and writes no file (#1705). Once: a restart that brought no
         file didn't help, and one an hour, so the other faults keep theirs of the hour's."""
-        if self.quiet or (self.stuck_at is not None and mono - self.stuck_at < 3600):
+        if not self.quick or self.stuck_tried or (self.stuck_at is not None and mono - self.stuck_at < 3600):
             return ""
         with self._lock:
             n, at, full = self.grants.done, self.grants.done_at, self.grants.full_at
@@ -948,8 +951,8 @@ class Watchdog:
             lim, why, quiet = self.silence(mono, cfg)
             if quiet:
                 self.quiet_at = mono
-            elif self.quiet_at is not None and mono - self.quiet_at < lim:
-                return "", ""                                # the quiet ended: the limit counts from there
+            elif self.quiet_at is not None and mono - self.quiet_at < min(lim, cfg["min_s"]):
+                return "", ""                                # the quiet only just ended: calls may be on their way
             if now - since >= lim:
                 with self._lock:
                     what = self.grants.text()
@@ -965,7 +968,7 @@ class Watchdog:
         self.restarts.append(mono)
         self.last = {"at": now, "why": why}
         if kind == "stuck":
-            self.stuck_at = mono
+            self.stuck_at, self.stuck_tried = mono, True
         if kind in ("calls", "stuck"):
             self.quiet += 1
         elif kind == "control":
@@ -977,6 +980,7 @@ class Watchdog:
         never holds back a trunk-recorder that has only now got its dongles again."""
         self.restarts.clear()
         self.quiet = self.lost_n = 0
+        self.stuck_at, self.stuck_tried = None, False
         self.capped = False
 
     def report(self, mono: float, cfg: dict | None) -> dict:
@@ -1566,6 +1570,8 @@ class LoadLine:
 class Supervisor:
     """One step every STEP_S (step(now)); all state in self.status. popen / found / killpg / pid are for the tests."""
 
+    QUICK = True                                    # its watchdog's quick restart of a stuck one (#1705)
+
     def __init__(self, config: str = CONFIG, state: str = STATE, status_path: str = STATUS, claims: Path | None = None,
                  popen=subprocess.Popen, found=devices, killpg=os.killpg, pid: int | None = None,
                  log=lambda m: print(m, flush=True), mono=time.monotonic):
@@ -1587,7 +1593,7 @@ class Supervisor:
         self._drain_thread: threading.Thread | None = None
         self.status: dict = {"state": "off", "detail": "", "since": None}
         self.load: LoadLine | None = LoadLine(lambda m: self.log(m))   # (the other systems' overruns are in OVERRUNS)
-        self.watchdog = Watchdog()                  # #547: running but no longer working: restarted
+        self.watchdog = Watchdog(self.QUICK)        # #547: running but no longer working: restarted
         self.shipper = Shipper(self.log, self.tag)  # #547: its own lines worth seeing, into the journal
         self.calls_open = OpenCalls()               # the calls it records now (a config change waits for them, #647)
         self._wcfg: dict | None = None              # the watchdog's limits ([p25] watchdog_*), as last read
@@ -1896,6 +1902,8 @@ class Supervisor:
         if kind in ("calls", "stuck"):                       # never on a look up to WATCH_SCAN_S old
             wd.scan(self._m, force=True)
             kind, why = wd.fault(now, self._m, self.started_at, self.started_mono, cfg)
+            if kind == "calls" and wd.silence(self._m, cfg)[2] and self.calls_open.busy(self._m):
+                return False                         # the quiet hour is up in the first call after it: let it end
         if not why:
             wd.capped = False
             if said := wd.quiet_line(now, self._m, self.started_at, cfg):
@@ -2220,6 +2228,8 @@ class SystemSupervisor(Supervisor):
     use must be free and plugged in: one held by another app, or gone, and nothing starts (said in the status). One
     unplugged while it runs stops it ("absent"); it starts again, with "dongles back after m:ss", once every one is
     back (#592: _unplugged, _coming_back)."""
+
+    QUICK = False
 
     def __init__(self, name: str, config: str = CONFIG, state: str = STATE, status_path: str = STATUS, **kw):
         super().__init__(config, system_state_path(name, state), system_status_path(name, status_path), **kw)
