@@ -245,6 +245,10 @@ leader makes one per list and own vocabulary, the first time a channel of that p
 The task role's `transcribe` policy (sizeup-aws step 12) covers `vocabulary/sizeup-*`: Create, Update, Get and
 Delete. Settings > Radios > Vocabulary's state (`GET /api/cad/stt`) has each pair's under `terms`.
 
+**A list that can't be meant is refused** (`stt_terms.refused`, #1732): under 20 terms, or under a quarter of the one in
+use. The one in use stays (none, when there was none), and the hub's log says which list and how many terms. A list that
+is removed is dropped as before.
+
 ## How a phrase is built
 
 `build_vocabulary(phrases)` returns `{phrases, skipped, respell}`. Each phrase goes through `to_aws()`:

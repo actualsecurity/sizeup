@@ -172,7 +172,7 @@ class SecondReading:
             if page is None:
                 return
             text, status = (text, "done") if text else ("", "no_speech")
-            if text and stt_quality.assess(text, App._clip_seconds(page)):
+            if text and stt_quality.assess(text, App._clip_seconds(page), model=model):
                 status = stt_quality.UNCLEAR
             with self._second_lock:
                 st = page.second
@@ -218,6 +218,8 @@ class SecondReading:
         vocab_v = str(job.extra.get("vocab_v") or "")
         if ctx == "list":
             vocab_v = str(job.extra.get("list_vocab_v") or "")
+        elif ctx == "none":
+            vocab_v = ""                                # (no prompt reached it: no term list in it, #1730)
         sent = job.prompt if ctx == "prompt" else ", ".join(job.context) if ctx == "list" else ""
         text, _ = judge(raw, job.seconds, prompt=sent, vocab_v=(vocab_v or "list") if ctx == "list" and sent
                         else vocab_v if ctx == "prompt" else "")

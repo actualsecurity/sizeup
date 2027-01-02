@@ -65,6 +65,11 @@ def move(h, old: str, new: str) -> None:
     enrol(reg, token_for(new))
 
 
+def clock(h, sid: str) -> None:
+    """Its first state post: after another station it is heard only once its clock is known (test_new_primary_backlog)."""
+    assert call(h.url + "/api/station/state", "POST", {"at": time.time()}, token=token_for(sid))[0] == 200
+
+
 # -- the cursor --------------------------------------------------------------------------------------------------------
 
 def test_the_cursor_moves_over_from_the_one_station_keys(tmp_path):
@@ -142,11 +147,13 @@ def test_another_station_as_the_primary_starts_from_its_own_cursor(tmp_path, res
     assert h.app.hub.station("t") is None
     if restart:
         h = again(h, tmp_path)
+    clock(h, "st-b")
     n = len(h.applied)
     assert events(h, [1, 2], token=B)[1]["acked"] == 2 and h.applied[n:] == [1, 2]
     me = h.app.hub.station("st-b")
     assert me is not was and h.app.hub.seq == me.seq == 2 and h.app.live is h.app.hub.live is me.live
     move(h, "st-b", "t")                                    # ... and back, with the outbox it had: none twice
+    clock(h, "t")
     n = len(h.applied)
     assert events(h, [1, 2, 3, 4], token=token_for("t"))[1]["acked"] == 4 and h.applied[n:] == [4]
     h.close()

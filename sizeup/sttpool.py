@@ -219,7 +219,11 @@ class Job:
     def public(self) -> dict:
         """What the worker is told (never the audio itself: it fetches that with its lease)."""
         return {"lease": self.lease, "id": self.id, "kind": self.kind, "channel": self.channel,
-                "class": class_key(self.cls), "prompt": self.prompt, "seconds": round(self.seconds, 2),
+                # whisper's prompt: a station's own whisper (English only) gets it, a GPU worker's never (#1730): with one,
+                # the multilingual whisper there wrote Icelandic on weak clips, language=en or not. (A llama-asr model's
+                # context is its own list, below.)
+                "class": class_key(self.cls), "prompt": self.prompt if self.extra.get("kind") == "station" else "",
+                "seconds": round(self.seconds, 2),
                 "lease_s": round(max(0.0, self.expires - (self.claimed_at or 0.0)), 1), "cap_at": self.cap_at,
                 "fast": not self.chall and (self.cls in FAST_CLASSES or self.cls == CATCHUP
                                             or self.extra.get("kind") == "station"),
