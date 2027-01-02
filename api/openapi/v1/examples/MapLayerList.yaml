@@ -1,0 +1,4 @@
+layers:
+  - {key: nursing_homes, name: Nursing homes, group: Facilities, shape: point, icon: nursing-home, color: warn, count: 1,
+     version: 0123456789abcdef, data_date: "NYS DOH, Sept 2020", data_year: 2020, fetched_at: 1790000000,
+     credit: Westchester County GIS}

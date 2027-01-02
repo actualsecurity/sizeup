@@ -1,0 +1,69 @@
+get:
+  operationId: listMapLayers
+  summary: The county layers the app's map can show
+  description: >
+    Feature `map_layers` (it needs `reads`). Each layer's name, look and version. The app reads a layer only when it is
+    switched on and the version listed differs from its copy's; every layer starts off. A layer the hub has no data for
+    is not listed: the app keeps any copy it has. More layers may be listed later: an app leaves out a key, a shape or a
+    field it does not know. Takes no parameters, so the hub learns nothing about where the phone is.
+  parameters:
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The answer.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=3600
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/MapLayerList.yaml
+          example:
+            $ref: ../examples/MapLayerList.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, max-age=3600
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile, `reads` or `map_layers` is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "The layers are not loaded yet, deploy handover or busy, with Retry-After. The app keeps its copy."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

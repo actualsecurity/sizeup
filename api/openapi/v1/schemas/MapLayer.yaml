@@ -1,0 +1,66 @@
+type: object
+description: One layer, with `points` or `areas` by its shape. A field the app does not know is ignored.
+required: [key, version, data_date, data_year, fetched_at, credit, note]
+properties:
+  key: {type: string}
+  version: {type: string, pattern: "^[0-9a-f]{16}$", description: "Of the points or outlines alone."}
+  data_date:
+    type: [string, "null"]
+    description: >
+      The date the county states for the data, in its words ("NYS DOH, Sept 2020"). It is the data's, not the hub's:
+      some of it is years old. Null where none is stated.
+  data_year: {type: [integer, "null"], description: "The year of `data_date`, to show under the layer's name."}
+  fetched_at: {type: number, description: "When the hub last read its copy from the county: not the data's date."}
+  credit: {type: string, description: "Shown with the layer."}
+  note: {type: string, description: "What the web says with every feature of the layer; \"\": nothing."}
+  points:
+    type: array
+    maxItems: 5000
+    items:
+      type: object
+      required: [lat, lon, name, address, city, phone, facts]
+      properties:
+        lat: {type: number}
+        lon: {type: number}
+        name:
+          type: [string, "null"]
+          description: >
+            Null where none is sent: a fuel storage site is named only when it is clearly an organisation (the state's
+            registry has private homes in it). Show the address then.
+        address: {type: [string, "null"]}
+        city: {type: [string, "null"]}
+        phone: {type: [string, "null"], description: "The facility's own."}
+        facts:
+          type: array
+          description: What else the web's box says, ready to show.
+          items:
+            type: object
+            required: [label, value]
+            properties:
+              label: {type: string}
+              value: {type: string}
+  areas:
+    type: array
+    maxItems: 5000
+    items:
+      type: object
+      required: [name, ours, facts, geometry]
+      properties:
+        name: {type: [string, "null"]}
+        ours: {type: boolean, description: "One of our own department's: drawn apart."}
+        facts:
+          type: array
+          description: What else the web's box says, ready to show.
+          items:
+            type: object
+            required: [label, value]
+            properties:
+              label: {type: string}
+              value: {type: string}
+        geometry:
+          type: object
+          description: GeoJSON, longitude first, simplified to about 10 m. Drawn as an outline.
+          required: [type, coordinates]
+          properties:
+            type: {type: string, enum: [Polygon, MultiPolygon]}
+            coordinates: {type: array}
