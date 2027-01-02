@@ -3650,7 +3650,7 @@ class HubApp(SecondReading, App):
             if status == stt_quality.UNCLEAR and not text:      # (the item's text is "": the engine's words, kept apart)
                 text = str(getattr(item, "unclear_text", "") or "")
             elif status == "done" and text and stt_quality.assess(text, App._clip_seconds(item) if item is not None
-                                                                   else None, language):
+                                                                   else None, language, model):
                 status = stt_quality.UNCLEAR                    # (a loop, noise: the run says so, with its engine)
             if not key and item is not None:
                 key = traffic_key(item) if isinstance(item, Traffic) else str(getattr(item, "label", "") or "")

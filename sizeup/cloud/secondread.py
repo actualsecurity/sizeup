@@ -172,7 +172,7 @@ class SecondReading:
             if page is None:
                 return
             text, status = (text, "done") if text else ("", "no_speech")
-            if text and stt_quality.assess(text, App._clip_seconds(page)):
+            if text and stt_quality.assess(text, App._clip_seconds(page), model=model):
                 status = stt_quality.UNCLEAR
             with self._second_lock:
                 st = page.second
