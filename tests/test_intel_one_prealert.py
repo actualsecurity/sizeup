@@ -20,6 +20,7 @@ from tests.test_intel import Clock, engine, example_locate, row
 BOTH = "respond to 100 Example Ave, barricaded subject, emotionally disturbed"
 EDP = "respond to 100 Example Ave for an emotionally disturbed male"
 BARRICADE = "barricaded subject at 100 Example Ave"
+EDP_HERE = "emotionally disturbed male at 100 Example Ave"     # no "respond": the same job, not a new dispatch
 
 
 def kinds(ev):
@@ -75,14 +76,14 @@ def test_a_later_less_serious_kind_at_the_same_place_alerts_once_at_its_own_prio
     first = only(e)
     score, level = first.what_score, first.level
     clock.t = 1070
-    e.feed(row("t2", EDP, 1060))                        # within repush_min: all the same
+    e.feed(row("t2", EDP_HERE, 1060))                        # within repush_min: all the same
     ev = only(e)
     assert ev.id == first.id and kinds(ev) == ["barricade", "edp"] and (ev.what_score, ev.level, ev.priority) == (score, level, 5)
     d = pushed(sink)[-1]
     assert len(pushed(sink)) == 2 and d.priority == d.message["priority"] == 3
     assert d.message["title"] == "PD · Barricade · EDP · Port Chester"
     clock.t = 1100
-    e.feed(row("t3", EDP, 1090))                        # heard again: no further alert
+    e.feed(row("t3", EDP_HERE, 1090))                        # heard again: no further alert
     assert len(pushed(sink)) == 2 and len(e.events.all()) == 1
 
 
@@ -91,7 +92,7 @@ def test_a_later_kind_that_would_not_push_only_adds_its_word():
     e, sink = engine(settings={"intel_packs": {"police": {"categories": {"edp": {"mode": "log"}}}}}, clock=clock)
     e.feed(row("t1", BARRICADE, 1000))
     clock.t = 1070
-    e.feed(row("t2", EDP, 1060))
+    e.feed(row("t2", EDP_HERE, 1060))
     assert kinds(only(e)) == ["barricade", "edp"] and len(pushed(sink)) == 1
 
 
@@ -410,3 +411,60 @@ def test_the_api_lists_one_row_that_keeps_its_id(tmp_path):
     [after] = api.build()[0].rows
     assert (after["id"], after["kind"], after["also"]) == (before["id"], "barricade", ["edp"])
     assert after["title"] == "PD · Barricade · EDP · Port Chester" and after["rev"] != before["rev"]
+
+
+# -- re-reads, kinds built over two transmissions, kinds heard again ---------------------------------------------------
+
+AT_100, AT_SAMPLE = " at 100 Example Ave", " at Sample St and Test Rd"
+
+
+@pytest.mark.parametrize("first, again, kind, street", [
+    ("barricaded subject" + AT_100, "officer needs help" + AT_100, "officer", "100 Example"),
+    ("shots fired" + AT_100, "officer needs help" + AT_SAMPLE, "officer", "Sample St"),
+    ("barricaded subject" + AT_100, "barricaded subject" + AT_100 + ", shots fired", "weapons", "100 Example"),
+])
+def test_a_re_read_that_adds_or_changes_a_kind_alerts_where_it_says(first, again, kind, street):
+    clock = Clock()
+    e, sink = engine(clock=clock)
+    e.feed(row("t1", first, 1000))
+    e.feed(row("t1", again, 1000))
+    assert len(pushed(sink)) == 2
+    [d] = pushed(sink)[1:]
+    assert street in d.message["body"]
+    [ev] = [x for x in e.events.open_events() if kind in kinds(x)]
+    assert street in ev.label_full
+    e.feed(row("t1", again, 1000))                      # the same text again: nothing
+    assert len(pushed(sink)) == 2
+
+
+def test_a_kind_built_from_two_transmissions_alerts_beside_an_open_event():
+    clock = Clock()
+    e, sink = engine(clock=clock)
+    e.feed(row("t1", BARRICADE, 1000))
+    clock.t = 1050
+    e.feed(row("t2", "there is a burning smell" + AT_100, 1040))
+    assert len(pushed(sink)) == 1
+    clock.t = 1070
+    e.feed(row("t3", "notify the fire department to 100 Example Ave", 1060))
+    assert len(pushed(sink)) == 2 and any("fire_call" in kinds(x) for x in e.events.open_events())
+
+
+@pytest.mark.parametrize("again", [EDP_HERE, BARRICADE])
+def test_a_kind_heard_again_long_after_alerts_though_other_talk_kept_the_event_open(again):
+    clock = Clock()
+    e, sink = engine(clock=clock)
+    e.feed(row("t1", BARRICADE, 1000))
+    clock.t = 1070
+    e.feed(row("t2", EDP_HERE, 1060))
+    keep = EDP_HERE if again == BARRICADE else BARRICADE
+    for i in range(1, 5):                               # only the other kind is heard, ten minutes apart
+        clock.t = 1070 + 600 * i
+        e.feed(row(f"k{i}", keep, clock.t - 5))
+    n = len(pushed(sink))
+    assert n == 2 and len(e.events.open_events()) == 1
+    clock.t += 60
+    e.feed(row("l", again, clock.t - 5))
+    assert len(pushed(sink)) == n + 1
+    clock.t += 60
+    e.feed(row("m", again, clock.t - 5))                # and only once
+    assert len(pushed(sink)) == n + 1
