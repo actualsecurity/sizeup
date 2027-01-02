@@ -130,6 +130,20 @@ def test_the_whole_trunk_silent_past_the_window_alerts_and_recovers_on_a_call():
     assert [m["title"].split(" · ")[0] for m in r.n.msgs[1:]] == ["All clear: Fire/EMS 15 back"]
 
 
+def test_the_alert_says_what_trunk_recorder_heard_meanwhile():
+    """#1705: nobody talking, or calls that never became a file; a station before it says neither."""
+    for grants, text in (({"wanted": 0, "other": 6}, "(grants meanwhile: 0 to record, 6 other; alert after 20 min)"),
+                         (None, "(alert after 20 min)"), ({"wanted": "x"}, "(alert after 20 min)")):
+        r = Rig()
+        st = p25(0)
+        if grants is not None:
+            st["health"]["recorder"]["grants"] = grants
+        r.at(0, st)
+        r.at(21 * 60, st)
+        (a,) = r.alerts()
+        assert a["title"] == "P25 trunk silent" and a["text"].endswith(text)
+
+
 def test_the_night_window_and_the_learned_one(monkeypatch):
     r = Rig()
     monkeypatch.setattr(healthmod, "_part", lambda t: NIGHT)
