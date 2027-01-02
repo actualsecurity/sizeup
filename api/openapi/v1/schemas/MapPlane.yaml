@@ -1,0 +1,31 @@
+type: object
+description: >
+  One aircraft as the web map draws it. A part that is not known is left out. Clients ignore parts they don't know.
+required: [id, lat, lon, fix_at]
+properties:
+  id: {type: string, description: "The aircraft's ICAO address; a leading ~ means it is not a real one. Stable while it is tracked."}
+  callsign: {type: string, description: "Flight or registration, as the web labels it."}
+  registration: {type: string}
+  type: {type: string, description: "ICAO type designator, e.g. E75L."}
+  model: {type: string, description: "Make and model."}
+  airline: {type: string}
+  category: {type: string, description: "ADS-B emitter category: A1 light, A2 small, A5 heavy, A7 helicopter."}
+  helicopter: {type: boolean, description: "Sent when it is one."}
+  phase: {type: string, description: "arriving, departing, near, ground or low; the hub's reading of the track, never ATC's word. Left out on overhead ones. Clients must tolerate a value they do not know."}
+  overhead: {type: boolean, description: "Sent when it is above the local ceiling: the web draws it small and grey, with no trail and no label."}
+  lat: {type: number}
+  lon: {type: number}
+  altitude_ft: {type: integer}
+  on_ground: {type: boolean, description: "Sent when it is on the ground."}
+  speed_kt: {type: integer, description: "Ground speed."}
+  track_deg: {type: integer, description: "Direction of travel, degrees true."}
+  turn_dps: {type: number, description: "How fast it is turning, degrees a second (positive: right)."}
+  vertical_fpm: {type: integer, description: "Climb (positive) or descent."}
+  trend: {type: string, description: "climbing, descending or level (within 300 fpm), as the web says it."}
+  squawk: {type: string}
+  emergency: {type: string, description: "Sent only for a confirmed emergency: what it is, in words. Draw it first, in red."}
+  distance_nm: {type: number, description: "From HPN."}
+  eta_s: {type: integer, description: "Arriving only: distance over ground speed."}
+  position: {type: string, description: "adsb, adsr, mlat (computed from several receivers), tisb (radar) or other."}
+  fix_at: {type: number, description: "When the position was so, hub clock. Older than stale_s: draw hollow, at that position; older than drop_s: drop it."}
+  trail: {type: array, maxItems: 30, description: "Where it has just been, oldest first: [lon, lat].", items: {type: array, minItems: 2, maxItems: 2, items: {type: number}}}

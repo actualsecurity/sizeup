@@ -1,0 +1,68 @@
+get:
+  operationId: getMapAircraft
+  summary: The aircraft near HPN, as the web map draws them
+  description: >
+    Ask only while the app's Aircraft layer is on, every every_s. A read never fetches from a source and never waits:
+    it marks that someone is looking, so that the hub keeps its own schedule, the same as with a web map open, however
+    many phones ask. The hub builds one copy for everyone.
+  parameters:
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The answer.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, no-cache
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/MapAircraft.yaml
+          example:
+            $ref: ../examples/MapAircraft.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, no-cache
+    "401":
+      description: "No signed-in device (unauthorized)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "403":
+      description: "The account was deactivated (user_inactive)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: "Mobile or the feature is off (not_found)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "429":
+      description: "Rate limited (rate_limited), with Retry-After."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "503":
+      description: "No current data from any source, or busy, with Retry-After. This is never \"no planes\"."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: "An error."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

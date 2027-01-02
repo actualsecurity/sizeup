@@ -95,7 +95,7 @@ def make_v1(cad):
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
     flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True, "map_objects": True,
              "around": True, "documents": True, "listen": True, "lookup": True,
-             "site_info": True, "profiles": True, "area": True, "map_outlines": True, "map_base": True}
+             "site_info": True, "profiles": True, "area": True, "map_outlines": True, "map_base": True, "map_aircraft": True}
     cad.profiles = True
     v1 = V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
             limits=Limits(clock=_ticks()))
@@ -180,7 +180,7 @@ def all_gets(cad, tmp_path, monkeypatch):
              "/api/v1/layers": "",
              "/api/v1/map/roads": "", "/api/v1/map/hydrants": "", "/api/v1/map/firehouses": "",
              "/api/v1/map/sites": "", "/api/v1/map/outlines": "", "/api/v1/map/outlines/all": "",
-             "/api/v1/map/base": ""}
+             "/api/v1/map/base": "", "/api/v1/map/aircraft": ""}
     with cad.store.tx() as db:                    # one hydrant of the hub's own, for the map's read (#1709)
         db.execute("INSERT INTO hydrants (key, lat, lon, created_at, updated_at) VALUES ('h1', 41.0, -73.66, 0, 0)")
     # a recording to read (#564): a row on a channel with Record on, and its audio
@@ -238,6 +238,9 @@ def test_no_read_changes_a_byte_of_the_cad_for_any_kind_of_person(cad, token, tm
         if path == "/api/v1/map/sites" and status == 503:     # the first ask only starts working the outlines out
             cad.mapobjects.wait()                             # (inside the guard: that work writes nothing either)
             status = v1.respond("GET", path, query, {"Authorization": token})[0]
+        if path == "/api/v1/map/aircraft" and token != "Bearer t-inactive":    # (no aircraft layer in this CAD: never "none")
+            assert status == 503, (path, status)
+            continue
         if token != "Bearer t-inactive" and path in FAIL_CLOSED:
             assert status == 503, (path, status)
             continue

@@ -1786,6 +1786,21 @@ default). A signed-in device, role `read`.
 
 ---
 
+### 5.9 Live aircraft on the app's map
+
+Behind `map_aircraft` (it needs `reads`; on with the update through `features_on`): every signed-in active person.
+`GET /api/v1/map/aircraft`, `sizeup/api/v1/live.py`: the aircraft the web map draws, from the hub's own picture.
+
+- **A read fetches nothing and waits for nothing.** It marks that someone is looking, so the layer reads its sources on
+  the schedule of one open web map, however many phones ask; the mark runs out by itself. `every_s` is that schedule.
+- **One answer for everyone**, built once for each new picture, with ETag/304, at most 250 aircraft.
+- **What is sent:** identity, type, phase, position, altitude, speed, track, turn, climb, squawk, a confirmed
+  emergency in words, the time of the fix, the short trail; the small grey ones above the local ceiling, marked. Never
+  an owner or operator. The long emergency trail, receiver and source status and radio talkers stay on the web.
+- **Never a quiet sky by mistake:** no current data is a 503; sources that fail or report nothing are `stale`.
+- **Credits** come as text and link. adsb.fi: personal, non-commercial use only, cite it and link its home page, and it
+  may end access. adsb.lol: ODbL 1.0, name and licence link. The app shows them on the map while the layer is on.
+
 ## 6. Location from phones
 
 What exists: `Cad.positions` with the generic fix shape and staleness; follow, routes and motion built on it (#358); a
@@ -2450,7 +2465,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects, map_outlines, map_base (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), `map_base` (with `auth`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects, map_outlines, map_base, map_aircraft (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), `map_base` (with `auth`), `map_aircraft` (with `reads`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

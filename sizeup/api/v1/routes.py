@@ -21,7 +21,7 @@ from typing import Callable, NamedTuple
 
 from sizeup import rbac
 
-from . import (API_VERSION, basemap, changes, incoming, layers, mapobjects, outlines, profiles, push, reads, responding, rigs,
+from . import (API_VERSION, basemap, changes, incoming, layers, live, mapobjects, outlines, profiles, push, reads, responding, rigs,
                site, stream)
 
 # The oldest app each platform may run (forced upgrades, #566 enforces it). 0.0.0: nothing is refused yet.
@@ -136,6 +136,8 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/map/hydrants", mapobjects.get_hydrants, "device", "map_objects", "read"),
     Route("GET", "/api/v1/map/firehouses", mapobjects.get_firehouses, "device", "map_objects", "read"),
     Route("GET", "/api/v1/map/sites", mapobjects.get_sites, "device", "map_objects", "read"),
+    # the live layers (live.py): a read fetches nothing
+    Route("GET", "/api/v1/map/aircraft", live.get_aircraft, "device", "map_aircraft", "read"),
     # the app's own base map file (#1709)
     Route("GET", "/api/v1/map/base", basemap.get_info, "device", "map_base", "read"),
     Route("GET", "/api/v1/map/base/{version}", basemap.get_file, "device", "map_base", "read"),
