@@ -1118,6 +1118,76 @@ def test_what_follows_a_kept_page_survives_a_hub_that_dies(rig):
     assert rig.tick(20) == [] and not rig.db.db.execute(f"SELECT 1 FROM {mod.TABLE} WHERE kind = 'kept'").fetchall()
 
 
+def test_the_primarys_own_around_an_unset(rig):
+    """The standby carried both then, and its copies never came."""
+    rig.views = {A: BROKEN, B: up()}
+    rig.tick(5)
+    rig.views = {A: up(), B: up()}
+    t = rig.now
+    rig.now = t + 25
+    rig.c.unset(PAGE)
+    rig.c.unset(FG)
+    rig.c.step(rig.views, rig.now)
+    assert rig.c.carrier(PAGE, t) == B and rig.c.carrier(PAGE) == A
+    got = [rig.page(A, t, cid="a1"), alarm(rig, A, t, "7", "a2"), rig.fm(A, t + 9, cid="a3", text="mayday"),
+           rig.c.decide(A, "page", {"id": "a4", "label": "Test Page"}, None, rig.now), *rig.tick(8)]
+    assert sorted(d.data["id"] for d in got if d.act == APPLY) == ["a1", "a2", "a3", "a4"]
+
+
+@pytest.mark.parametrize("n", range(1, 9))
+@pytest.mark.parametrize("how", ["its words", "another's mayday", "what was let go", "done()"])
+def test_a_write_refused_in_the_middle_changes_nothing(rig, how, n):
+    """The nth question whether it may write is answered no: the same call again does all of it."""
+    t, left = rig.now, [n]
+
+    def may():
+        left[0] -= 1
+        return left[0] != 0
+
+    def again(call):
+        rig.db.may_write = may
+        try:
+            return call()
+        except FencedWrite:
+            return call()
+        finally:
+            rig.db.may_write = lambda: True
+    rig.now = t + 4
+    pending, cry = {"text": "", "status": "pending"}, {**CRY, "text": "mayday engine five cellar"}
+    if how == "what was let go":
+        rig.c.set(FG, A, failover=False, now=t - 20)
+        assert rig.fm(B, t, cid="b1", **pending).act == DROP
+    elif how != "done()":
+        rig.fm(A, t, cid="a1", radio_id="7", text="mayday ladder two roof")
+        rig.c.decide(B, "traffic", {"id": "b1", "source": "Test 1", "start": t, "end": t + 3, "radio_id": "8", **pending}, t, rig.now, b"x")
+    got = []
+    if how == "done()":
+        rig.now = t + 6
+        d = rig.c.decide(B, "traffic", {"id": "b1", "source": "Test 1", "start": t, "end": t + 3, "text": cry["text"]}, t, rig.now)
+        got += [d]
+        again(lambda: rig.c.done(d))
+        assert rig.fm(A, t, cid="a1", text=cry["text"]).act == JOIN
+    else:
+        assert again(lambda: rig.send(B, "retext", {"id": "b1", **cry})).act == KEEP
+    got += rig.tick(3)
+    assert [(d.kind, d.data["id"]) for d in got] == [("traffic", "b1")] + [("retext", "b1")] * (how != "done()")
+    rig.make()
+    assert rig.tick(3) == []
+
+
+def test_what_could_not_be_written_is_written_later(rig, monkeypatch):
+    def locked(*_a):
+        raise sqlite3.OperationalError("database is locked")
+    t = rig.now
+    rig.now = t + 22
+    with monkeypatch.context() as m:
+        m.setattr(rig.c, "_write", locked)
+        assert rig.page(B, t, cid="b1").act == KEEP
+    rig.c.step(rig.views, rig.now)
+    rig.make()
+    assert [d.data["id"] for d in rig.tick(6)] == ["b1"]
+
+
 # -- short sequences, in any order -----------------------------------------------------------------------------------------------
 
 class TooLong(Exception):
@@ -1137,13 +1207,18 @@ def limited(call, *args, secs=2.0, **kw):
         signal.signal(signal.SIGVTALRM, was)
 
 
-def sequence(seed: int) -> list[str]:
-    """2 to 8 events of two stations about one moment, done() late, never or failing, hubs that die. -> what is wrong."""
+def sequence(seed: int, rough: bool = False) -> list[str]:
+    """2 to 8 events of two stations about one moment, done() late, never or failing, hubs that die. rough: also two
+    moments, pins and unset() in the middle, writes that fail or are refused, a hub that dies with things open.
+    -> what is wrong."""
     rng, log = random.Random(seed), []
     r = Rig(units=(FG,))
     t = r.now
-    queue = {A: [], B: []}
-    heard, pressed, left = set(), set(), rng.randint(2, 8)
+    queue, past = {A: [], B: []}, {A: [], B: []}
+    heard, pressed, left = {}, {}, rng.randint(2, 8)            # a radio -> the copies that say so
+    dropped, gone = set(), set()                                # copies let go; those nobody can ask for any more
+    apart = rng.choice((5, 30)) if rough else 5
+    bad_writes = rng.choice((0.0, 0.1, 0.3)) if rough else 0.0
     calls = {w for w in "78" if rng.random() < 0.6}             # the radios that call a mayday
     push = {w for w in "78" if rng.random() < 0.4}
     for s in rng.sample((A, B), 2):
@@ -1152,7 +1227,7 @@ def sequence(seed: int) -> list[str]:
                 break
             who = rng.choice(("7", "8", "78", "78"))
             shown = "" if rng.random() < 0.25 else ", ".join(who)
-            start, secs = t + 5 * n + rng.uniform(0, 0.3), rng.choice((3.0, 3.2, 8.0))
+            start, secs = t + apart * n + rng.uniform(0, 0.3), rng.choice((3.0, 3.2, 8.0))
             cry = "mayday " + " ".join(f"{w}one {w}two {w}three" for w in who if w in calls) if calls & set(who) else ""
             how = rng.choice(("first", "retext", "none", "both"))
             d = {"id": f"{s[-1]}{n}", "source": "Test 1", "start": start, "end": start + secs, "radio_id": shown, "talkgroup": None,
@@ -1163,7 +1238,8 @@ def sequence(seed: int) -> list[str]:
             if hit:
                 d["emergency"] = True
                 if shown:
-                    pressed |= set(who)                         # (which of them isn't said: each may have)
+                    for w in who:                               # (which of them isn't said: each may have)
+                        pressed.setdefault(w, set()).add(d["id"])
                 if rng.random() < 0.7:
                     queue[s].append(("alarm", d, None))
                     left -= 1
@@ -1173,12 +1249,45 @@ def sequence(seed: int) -> list[str]:
                 queue[s].append(("retext", {"id": d["id"], "text": cry or "ten four", "status": "done", "fill": True}, None))
                 left -= 1
             if cry and how != "none":
-                heard |= calls & set(who)
+                for w in calls & set(who):
+                    heard.setdefault(w, set()).add(d["id"])
     log += [f"{s} {k} {d['id']} [{d.get('radio_id')}] {d.get('emergency', '')} {d['text']}" for s in (A, B) for k, d, _w in queue[s]]
     words: dict[str, str] = {}                                  # the app: an id's mayday words, the radios of its alarm
     alarms: dict[str, set] = {}
     there: set[str] = set()
-    open_, r.now = [], t + 12
+    open_, r.now = [], t + 12                                   # [(a Decision, its station, its place in what that sent)]
+    run = r.db.db.execute
+
+    def execute(sql, *args):
+        if sql.split()[0] in ("BEGIN", "CREATE", "INSERT", "DELETE", "COMMIT") and rng.random() < bad_writes / 2:
+            raise sqlite3.OperationalError("database is locked")
+        return run(sql, *args)
+    if rough:
+        r.db.db.execute = execute
+        r.db.may_write = lambda: rng.random() >= bad_writes / 2
+
+    def back(station, n) -> None:
+        """Not acked: it sends from there again."""
+        queue[station], past[station] = past[station][n:] + queue[station], past[station][:n]
+        open_[:] = [x for x in open_ if x[1] != station or x[2] < n]
+
+    def dies() -> None:
+        for s in (A, B):
+            if (n := min((n for _d, x, n in open_ if x == s), default=None)) is not None:
+                back(s, n)
+        open_.clear()
+        gone.update(dropped)
+        log.append(f"{r.now - t:.0f} a new hub")
+        limited(r.make)
+        limited(r.c.step, r.views, r.now)
+
+    def done(d, ok, station=None, n=0) -> None:
+        try:
+            limited(r.c.done, d, ok, r.now)
+        except FencedWrite:
+            log.append(f"{r.now - t:.0f} done() of {d.kind} {d.data['id']} refused")
+            if station:
+                back(station, n)
 
     def app(d) -> None:
         rid = d.data["id"]
@@ -1187,32 +1296,45 @@ def sequence(seed: int) -> list[str]:
             return
         # (as the hub: an alarm's text isn't read, nor a second transmission under one id)
         if "mayday" in d.data.get("text", "") and d.kind != "alarm" and not (d.kind == "traffic" and rid in there):
-            words[rid] = d.data["text"]
+            words[rid] = (words.get(rid, "") if rough else "") + d.data["text"]     # (one alarmed on stays alarmed)
         if d.kind == "traffic":
             there.add(rid)
         if d.kind == "alarm" or d.kind == "traffic" and d.data.get("emergency"):
             alarms.setdefault(rid, {w for w in d.data["radio_id"] if w in "78"})
 
-    def settle(d, station=None, item=None) -> None:
-        how = rng.random()
-        if how < 0.15 and d.act == APPLY:                       # it failed: the station sends it again
-            limited(r.c.done, d, False, r.now)
+    def settle(d, station=None) -> None:
+        how, n = rng.random(), len(past[station]) - 1 if station else 0
+        if how < 0.15 and d.act == APPLY and (d.kind != "traffic" or d.data["id"] not in there):
+            # it failed (one the app has can't): the station sends it again
+            done(d, False)
             if station:
-                queue[station].insert(0, item)
+                back(station, n)
             return
         app(d)
         if how < 0.3:
-            open_.append(d)
+            open_.append((d, station, n))
         else:
-            limited(r.c.done, d, True, r.now)
+            done(d, True, station, n)
 
     def due(well=False) -> None:
-        for d in limited(lambda: [x for x in r.c.due(r.now) if (settle(x) if not well else (app(x), r.c.done(x, True, r.now))) or True]):
-            pass
+        try:
+            limited(lambda: [settle(x) if not well else (app(x), r.c.done(x, True, r.now)) for x in r.c.due(r.now)])
+        except FencedWrite:
+            log.append(f"{r.now - t:.0f} due() refused")
     while queue[A] or queue[B]:
         s = rng.choice([x for x in (A, B) if queue[x]])
-        item = queue[s].pop(0)
-        settle(limited(r.c.decide, s, item[0], dict(item[1]), item[1].get("start"), r.now, item[2]), s, item)
+        past[s].append(item := queue[s].pop(0))
+        try:
+            d = limited(r.c.decide, s, item[0], dict(item[1]), item[1].get("start"), r.now, item[2])
+        except FencedWrite:
+            log.append(f"{r.now - t:.0f} {s} {item[0]} {item[1]['id']} refused")
+            back(s, len(past[s]) - 1)
+        else:
+            if item[0] == "traffic":
+                (dropped.add if d.act == DROP else dropped.discard)(d.data["id"])
+                if d.act == DROP and s == B and ("mayday" in d.data["text"] or d.data.get("emergency")):
+                    gone.add(d.data["id"])                      # (nobody chose anything: what B hears is nobody's)
+            settle(d, s)
         what = rng.random()
         if what < 0.4:
             due()
@@ -1221,29 +1343,41 @@ def sequence(seed: int) -> list[str]:
         elif what < 0.55:
             r.views = rng.choice(({A: up(), B: up()}, {A: UNHEARD, B: up()}, {A: up(), B: BROKEN}))
             limited(r.c.step, r.views, r.now)
-        elif what < 0.6 and not open_:
-            limited(r.make)
+        elif what < 0.6 and (rough or not open_) and not getattr(r.c, "_rows", None):     # (what couldn't be written yet dies with it)
+            dies()
+        elif rough and what < 0.7:
+            log.append(f"{r.now - t:.0f} chosen anew")
+            try:
+                rng.choice((lambda: r.c.unset(FG, r.now), lambda: r.c.set(FG, B, failover=False, now=r.now),
+                            lambda: r.c.set(FG, A, now=r.now), lambda: r.c.set(FG, AUTO, (A, B), now=r.now)))()
+            except (FencedWrite, sqlite3.OperationalError):
+                pass
         if open_ and rng.random() < 0.5:
-            limited(r.c.done, open_.pop(rng.randrange(len(open_))), True, r.now)
-    for d in open_:
-        limited(r.c.done, d, True, r.now)
+            d, s, n = open_.pop(rng.randrange(len(open_)))
+            done(d, True, s, n)
+        if not (queue[A] or queue[B]):
+            bad_writes = 0.0
+            for d, s, n in open_[:]:
+                done(d, True, s, n)
+            open_.clear()
     for _ in range(50):
         r.now += 1
         limited(r.c.step, r.views, r.now)
         due(well=True)
-    bad = [f"mayday of {w} lost" for w in heard if not any(f"{w}one {w}two" in x for x in words.values())]
-    bad += [f"button of {w} lost" for w in pressed if not any(w in x or not x for x in alarms.values())]
+    bad = [f"mayday of {w} lost" for w, by in sorted(heard.items()) if by - gone and not any(f"{w}one {w}two" in x for x in words.values())]
+    bad += [f"button of {w} lost" for w, by in sorted(pressed.items()) if by - gone and not any(w in x or not x for x in alarms.values())]
     # (an alarm without a radio id is out for whoever pressed then)
     if r.c._texts or any(e.urgent for rows in r.c._kept.values() for e in rows):
         bad.append("something still waits")
     return [f"seed {seed}: {bad}", *log] if bad else []
 
 
+@pytest.mark.parametrize("rough", [False, True])
 @pytest.mark.parametrize("part", range(4))
-def test_any_short_sequence_ends_and_loses_no_mayday_and_no_button(part):
+def test_any_short_sequence_ends_and_loses_no_mayday_and_no_button(part, rough):
     for seed in range(1000 * part, 1000 * part + 1000):
         try:
-            bad = sequence(seed)
+            bad = sequence(seed, rough)
         except TooLong:
             pytest.fail(f"seed {seed}: a call that doesn't end")
         assert not bad, "\n".join(bad)

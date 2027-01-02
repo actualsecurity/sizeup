@@ -49,12 +49,14 @@ Kept in hub.sqlite (behind its fence: a hub that can't write moves nothing and a
     what waits or is kept, and a page or emergency being applied, without the audio     it is acked already: else a
                                          takeover loses it, or the mayday its words turn out to be; or alerts again under
                                          the other copy's id: due() gives what was being applied again, first, same id
+Each call's changes go there together (_whole); refused (FencedWrite: nothing is acked), the call was never made.
 In memory only: the audio of all that, and what was let go (its words may still turn out to be a mayday)."""
 
 from __future__ import annotations
 
 import bisect
 import copy
+import functools
 import json
 import re
 import sqlite3
@@ -69,6 +71,7 @@ from sizeup.cad.alarms import KEYWORDS
 from sizeup.cloud import copies
 from sizeup.cloud.copies import KINDS, SAME, TEXTS, TOL, TOL_MORE, TOL_PAGE, TOL_PER_TX, _Copy, _length, _num, _tone, _union
 from sizeup.config import PAGING_CONTINUE_S, PAGING_HANG_S
+from sizeup.fence import FencedWrite
 from sizeup.sourcekeys import COUNTY
 
 APPLY, JOIN, KEEP, DROP = "apply", "join", "keep", "drop"
@@ -152,14 +155,16 @@ class _Applied:
     """One transmission that was applied: under `id`; whose event is its alarm and its body; the copies joined to it.
     button: its alarm's own copy, its ids those that may have pressed. came: its body's id at its station. lens: when each
     copy was, by "<station> <id>". read: the same of those whose words it has. who: its body's radio ids. mayday: an
-    alarm word is in them: [that copy's radio ids, its words, its station, its id there, its length]."""
+    alarm word is in them: [that copy's radio ids, its words, its station, its id there, its length]. calls: [the mayday it
+    had], while that one is given and not done(): a takeover gives it again."""
     __slots__ = ("id", "unit", "copy", "slots", "also", "waits", "audio", "urgent", "button", "came", "lens", "read", "mayday",
-                 "who", "others")
+                 "who", "others", "calls")
 
     def doc(self) -> dict:
         return {"copy": self._flat(self.copy), "button": self._flat(self.button) if self.button is not None else None,
                 "unit": self.unit, "slots": self.slots, "also": self.also, "waits": self.waits, "audio": self.audio,
-                "urgent": self.urgent, "came": self.came, "lens": self.lens, "read": self.read, "mayday": self.mayday,
+                "urgent": self.urgent, "came": self.came, "lens": self.lens, "read": self.read,
+                "mayday": self.calls[0] if self.calls else self.mayday,
                 "who": sorted(self.who), "others": [[e.station, e.kind, e.data, e.at, e.came] for e in self.others.values()]}
 
     @staticmethod
@@ -181,7 +186,7 @@ class _Applied:
         r.id, r.unit, r.slots, r.waits = rid, d["unit"], dict(d["slots"]), d["waits"]
         r.also, r.audio, r.urgent = [tuple(x) for x in d["also"]], d["audio"], d["urgent"]
         r.came, r.lens, r.read, r.mayday = d["came"], dict(d["lens"]), [[float(x), float(y)] for x, y in d["read"]], d["mayday"]
-        r.who, r.others = set(d["who"]), {}                     # others: the transmissions that joined it, as they came
+        r.who, r.others, r.calls = set(d["who"]), {}, None                     # others: the transmissions that joined it, as they came
         r.copy, r.button = cls._copy(d["copy"]), cls._copy(d["button"]) if d["button"] else None
         return r
 
@@ -269,6 +274,22 @@ def _works(view: dict | None, unit: str, early: bool) -> tuple[bool | None, str]
     return (w if isinstance(w, bool) else None), str(j.get("why") or ("" if w else "not said"))
 
 
+def _whole(call: Callable) -> Callable:
+    """What a call changes is written at its end, all of it or nothing. A hub that may not write: as if it was never made."""
+    @functools.wraps(call)
+    def made(self, *args, **kw):
+        with self._lock:
+            had = dict(self._rows), self._out.copy(), list(self._texts)
+            try:
+                got = call(self, *args, **kw)
+                self._flush()
+                return got
+            except FencedWrite:
+                self._undo(*had)
+                raise
+    return made
+
+
 class Choice:
     def __init__(self, mdb, primary: Callable[[], str], best: Callable[[str], dict] | None = None,
                  clock_err: Callable[[str], float] | None = None, log: Callable[[str], None] = print,
@@ -284,23 +305,16 @@ class Choice:
         # kept: unit -> {choice: {station, order, failover} | None, set, asked, line: [{at, station, from, why, by}],
         # holes: [{from, to, who}]}
         self._units: dict[str, dict] = {}
-        self._recs: dict[str, _Applied] = {}
-        self._ids: dict[tuple[str, str], _Applied] = {}            # (station, its id) -> where it went
-        self._at: dict[str, list[tuple[float, str]]] = {}          # key -> [(start, applied id)], sorted
-        self._longest: dict[str, float] = {}
-        self._kept: dict[str, list[_Event]] = {}                   # unit -> by start
-        self._kept_ids: dict[tuple[str, str], _Event] = {}
-        self._bytes = self._n = 0
-        self._let_go: OrderedDict = OrderedDict()                  # (station, id) not applied, nor what follows it: the event
+        self._rows: dict[tuple[str, str], tuple[float, str] | None] = {}   # (kind, id) -> not written yet (None: to go)
+        self._left: tuple = ([], {}, [])                           # what _undo() leaves to _load()
         self._pressed: OrderedDict = OrderedDict()                 # (station, id) whose button came as an event of its own
+        self._let_go: OrderedDict = OrderedDict()                  # (station, id) not applied, nor what follows it: the event
         self._spare: OrderedDict = OrderedDict()                   # (station, id) -> (audio, copy) of a joined copy
         self._spare_bytes = 0
-        self._out: OrderedDict = OrderedDict()                     # ... -> an event given to be applied, until done()
-        self._joined: OrderedDict = OrderedDict()                  # ... -> its event: its words may be another's mayday
+        self._clear()
         self._sign: dict[tuple[str, str], float] = {}              # (unit, station): the last radio id or key-up it sent
         self._lag: dict[tuple[str, str], deque] = {}               # ... how long after its end a transmission came
         self._sends: dict[tuple[str, str], set[str]] = {}          # ... the talkgroups it is known to send
-        self._texts: list[list] = []                              # [_Applied, Decision, until, True: whatever there is by then]
         self._marks: OrderedDict = OrderedDict()
         self._views: dict[str, dict] = {}
         self._alone = ""                                           # the only station there is
@@ -312,6 +326,19 @@ class Choice:
         self._best: dict[str, tuple[float, str | None, str]] = {}
         self._pruned = self._began
         self.dropped = 0                                           # kept events let go for want of room
+
+    def _clear(self) -> None:
+        """What _load() makes of hub.sqlite."""
+        self._recs: dict[str, _Applied] = {}
+        self._ids: dict[tuple[str, str], _Applied] = {}            # (station, its id) -> where it went
+        self._at: dict[str, list[tuple[float, str]]] = {}          # key -> [(start, applied id)], sorted
+        self._longest: dict[str, float] = {}
+        self._kept: dict[str, list[_Event]] = {}                   # unit -> by start
+        self._kept_ids: dict[tuple[str, str], _Event] = {}
+        self._bytes = self._n = 0
+        self._out: OrderedDict = OrderedDict()                     # ... -> an event given to be applied, until done()
+        self._joined: OrderedDict = OrderedDict()                  # ... -> its event: its words may be another's mayday
+        self._texts: list[list] = []                              # [_Applied, Decision, until, True: whatever there is by then]
 
     # -- hub.sqlite --------------------------------------------------------------------------------------------------
 
@@ -336,7 +363,10 @@ class Choice:
                 if "no such table" not in str(e):
                     raise
         self._units = units
-        for kind, rid, doc in rows:
+        rows = {(kind, rid): doc for kind, rid, doc in rows}
+        for k, x in self._rows.items():                         # (not written yet: it counts all the same)
+            rows.pop(k, None) if x is None else rows.update({k: x[1]})
+        for (kind, rid), doc in sorted(rows.items()):
             try:
                 d = json.loads(doc)
                 if kind == "applied":
@@ -348,7 +378,9 @@ class Choice:
                     ev.kids, ev.row, ev.urgent = [tuple(k) for k in d["kids"]], True, d["urgent"] is True
                     ev.apart = str(d.get("apart") or "")
                     if d["doing"] is True:                      # (the app may have it already: now, under the same id)
-                        ev.doing, ev.deadline = True, 0.0
+                        ev.doing, ev.deadline, ev.to, ev.out = True, 0.0, str(d.get("to") or ""), self.clock()
+                        if ev.slot == "body":
+                            self._out[(ev.station, ev.cid)] = ev
                     self._put(ev)
             except Exception as e:  # noqa: BLE001 - one row: the others count
                 self.log(f"choice: a kept row not read: {type(e).__name__}")
@@ -357,31 +389,82 @@ class Choice:
                 self._sends.setdefault((r.unit, k.rsplit(" ", 1)[0]), set()).add(r.copy.key)
             if (s := r.slots.get("body")):
                 self._prove(r.unit, s, r.copy.end)
+        self._take_back()
         self._loaded = True
 
-    def _write(self, sql: str, args: tuple) -> None:
-        with self.mdb._lock:
-            self.mdb.db.execute(SCHEMA)
-            self.mdb.db.execute(sql, args)
+    def _undo(self, rows: dict, out: OrderedDict, texts: list) -> None:
+        """A call that may not write was never made: memory is read again from hub.sqlite (_load), and keeps what isn't there:
+        what the stations said, the sound, what was let go, and what was out or waited before the call."""
+        self._rows = rows
+        if not self._loaded:
+            return
+        self._left, self._loaded = ([ev for evs in self._kept.values() for ev in evs], out, texts), False
+        self._clear()
 
-    def _soft(self, write: Callable, *args) -> bool:
-        """A write that must not stop the event it is for (a lost lease does: FencedWrite)."""
+    def _take_back(self) -> None:
+        kept, out, texts = self._left
+        self._left = ([], {}, [])
+        now = {self._row_id(ev): ev for evs in self._kept.values() for ev in evs}
+        for old in kept:
+            if not old.cid:
+                self._put(old)                                  # (never written)
+            elif (ev := now.get(self._row_id(old))) is not None:
+                ev.audio, ev.given, ev.to, ev.out = old.audio, old.given, old.to, old.out
+                self._bytes += len(ev.audio or b"")
+                if old.tries:
+                    ev.tries, ev.deadline = old.tries, old.deadline
+        held = {k: ev for k, ev in self._kept_ids.items() if ev.slot == "body"}
+        for k, old in out.items():
+            self._out[k] = ev = held.get(k, old)
+            ev.to, ev.out = old.to, old.out
+        for x in texts:
+            if (x[1].station, x[1].cid) not in held:            # (else they are on it)
+                x[0] = x[1]._rec = self._now(x[1], x[0])
+                self._texts.append(x)
+
+    def _now(self, d: Decision, rec: _Applied) -> _Applied:
+        """The applied one a decision is about, as it is since (_undo)."""
+        new = self._recs.get(rec.id, rec)
+        if new is not rec and d._had is not None and not new.mayday:
+            new.mayday, new.calls = rec.mayday, rec.calls
+        return new
+
+    def _write(self, *todo: tuple[str, tuple]) -> None:
+        """All of it, or nothing."""
+        with self.mdb._lock:
+            db = self.mdb.db
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(SCHEMA)
+                for sql, args in todo:
+                    db.execute(sql, args)
+                db.execute("COMMIT")
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+
+    def _flush(self) -> None:
+        """Writes what changed. What can't be written now must not stop the event it is for: with the next (a lost lease
+        does: FencedWrite)."""
+        if not self._rows:
+            return
         try:
-            write(*args)
-            return True
-        except sqlite3.Error as e:
+            self._write(*((f"DELETE FROM {TABLE} WHERE kind = ? AND id = ?", k) if x is None else
+                          (f"INSERT INTO {TABLE} (kind, id, at, doc) VALUES (?, ?, ?, ?) ON CONFLICT(kind, id) DO UPDATE SET "
+                           "at = excluded.at, doc = excluded.doc", (*k, *x)) for k, x in self._rows.items()))
+            self._rows.clear()
+        except sqlite3.OperationalError as e:
+            self.log(f"choice: not written down yet: {type(e).__name__}")
+        except (sqlite3.Error, ValueError) as e:                # (one of them never will be: it mustn't hold up the next)
+            self._rows.clear()
             self.log(f"choice: not written down: {type(e).__name__}")
-            return False
+
+    def _row(self, kind: str, rid: str, at: float, doc: dict) -> None:
+        self._rows[(kind, rid)] = at, json.dumps(doc, separators=(",", ":"))
 
     def _save(self, rec: _Applied) -> None:
-        self._soft(self._save_row, "applied", rec.id, rec.copy.start, rec.doc())
-
-    def _delete(self, kind: str, ids: list[str]) -> None:
-        self._write(f"DELETE FROM {TABLE} WHERE kind = ? AND id IN (SELECT value FROM json_each(?))", (kind, json.dumps(ids)))
-
-    def _save_row(self, kind: str, rid: str, at: float, doc: dict) -> None:
-        self._write(f"INSERT INTO {TABLE} (kind, id, at, doc) VALUES (?, ?, ?, ?) ON CONFLICT(kind, id) DO UPDATE SET "
-                    "at = excluded.at, doc = excluded.doc", (kind, rid, at, json.dumps(doc, separators=(",", ":"))))
+        self._row("applied", rec.id, rec.copy.start, rec.doc())
 
     def _change(self, unit: str, change: Callable[[dict], None]) -> None:
         """A unit's choice, timeline or holes: written first, then so."""
@@ -474,6 +557,10 @@ class Choice:
                     self._prune(now)
                 except Exception as e:  # noqa: BLE001 - the next hour
                     self.log(f"choice: old rows not removed: {type(e).__name__}")
+            try:
+                self._flush()
+            except FencedWrite:                                 # (nothing of this call's: what couldn't be written before)
+                pass
             return moves
 
     def _step_unit(self, unit: str, now: float) -> dict | None:
@@ -641,9 +728,11 @@ class Choice:
         gone = {r.id: r for r in self._recs.values() if r.copy.end < now - (URGENT_S if r.urgent else APPLIED_S)}
         if not gone:
             return
-        self._delete("applied", list(gone))
+        self._write((f"DELETE FROM {TABLE} WHERE kind = 'applied' AND id IN (SELECT value FROM json_each(?))",
+                     (json.dumps(list(gone)),)))
         for r in gone.values():
             del self._recs[r.id]
+            self._rows.pop(("applied", r.id), None)
             for k in [*r.also, *((s, r.id) for s in r.slots.values())]:
                 if self._ids.get(k) is r:
                     del self._ids[k]
@@ -652,6 +741,7 @@ class Choice:
 
     # -- an event ------------------------------------------------------------------------------------------------------
 
+    @_whole
     def decide(self, station: str, kind: str, data: dict, at: float | None, now: float | None = None,
                audio: bytes | None = None) -> Decision:
         """at: when it began, hub time (listen.py began()); None: no usable time."""
@@ -688,21 +778,23 @@ class Choice:
                         self._lag.setdefault((unit, station), deque(maxlen=20)).append(now - ev.end)
             elif kind in MARKS and ev.start <= now + 1:
                 self._sign[(unit, station)] = max(ev.start, self._sign.get((unit, station), 0.0))
+            k = (station, ev.cid)
+            was = (self._kept_ids.get(k) or self._out.get(k)) if ev.cid else None
+            if was is not None and was.kind == kind:            # (sent again while the first waits or is out: it is that one)
+                ev.kids, ev.row, ev.held, ev.to, ev.urgent = was.kids, was.row, was.held, was.to, was.urgent or ev.urgent
+                self._forget(was, row=False)
+                if ev.slot == "body":
+                    self._out.pop(k, None)
             d = self._judge(ev, now)
             if d is None:
                 self._keep(ev, now)
                 return Decision(KEEP, station, kind, data, None, unit=unit, why="the carrier's is waited for" if ev.urgent
                                 else "in case the carrier is down", _ev=ev)
-            if d.act == APPLY and d._ev is ev and ev.urgent and ev.cid and ev.copy is not None and not ev.row:
-                ev.doing = True                                 # (until done(): a hub that dies in between gives it again)
-                self._soft(self._save_kept, ev)
-            if d.act in (APPLY, JOIN) and (was := self._kept_ids.get((station, ev.cid)) if ev.cid else None) is not None \
-                    and was is not ev and was.kind == kind:     # (sent again while the first waits)
-                ev.kids, ev.row = [*was.kids, *ev.kids], ev.row or was.row
-                self._forget(was, row=False)
-                if d.act == JOIN:
-                    self._release(ev, now)
             self._give(d, now)
+            if d.act == DROP:
+                self._forget(ev)
+            elif d._ev is not ev or d.act == JOIN:
+                self._release(ev, now, d)
             if d.act != APPLY or d._ev is not ev:               # (remembered, not its sound)
                 ev.audio = None if not ev.back else ev.audio
             return d
@@ -715,6 +807,10 @@ class Choice:
             self._out[(ev.station, ev.cid)] = ev
             while len(self._out) > 500:
                 self._out.popitem(last=False)
+        if d.act == APPLY and ev is not None and ev.cid and ev.copy is not None and not ev.doing and (
+                ev.urgent or ev.to not in ("", ev.cid)):        # (until done(): a hub that dies in between gives it again)
+            ev.doing = True
+            self._save_kept(ev)
 
     def _went(self, station: str, cid) -> _Applied | None:
         """What a station's own id was applied under, or joined."""
@@ -791,12 +887,16 @@ class Choice:
         if ev.copy is None:                     # when it was on the air isn't known: nothing to pair it by
             if ev.station == self._carried(u, None):
                 return self._apply(ev, None, now)
-            if ev.urgent and (u["choice"] is not None or ev.held):
+            if ev.urgent and (u["choice"] is not None or ev.held or ev.station == self.primary()):
                 return self._apply(ev, None, now, filled=True, maybe="?")
             return self._drop(ev, "no usable time")
         if ev.apart and (rec := self._recs.get(ev.apart)) is not None and self._went(ev.station, ev.cid) is None:
             again = rec if ev.button is not None and ev.button.ids <= (rec.button or rec.copy).ids else None
             return self._apply(ev, None, now, filled=self._carried(u, ev.start) != ev.station, maybe=rec.id, again=again)
+        if ev.to and "body" not in getattr(rec := self._recs.get(ev.to), "slots", ()):
+            d = self._apply(ev, rec, now, filled=self._carried(u, ev.start) != ev.station)
+            d.data = {**d.data, "id": ev.to}                    # (given before, and nobody said how it went: the same id)
+            return d
         own = self._went(ev.station, ev.cid) or self._went(ev.station, ev.data.get("alarm_key"))
         if ev.slot == "alarm" and own is not None and own.slots.get("alarm") not in (None, ev.station) \
                 and not ev.copy.ids <= (own.button or own.copy).ids:
@@ -826,7 +926,7 @@ class Choice:
             maybe = next((r.id for r in self._near(ev.copy) if "body" in r.slots
                           and min(r.copy.end, ev.end) - max(r.copy.start, ev.start) > 0.5), "")
         if rec is not None and ev.slot == "body" and "body" not in rec.slots and any(
-                x is not ev and x.to == rec.id and now - x.out < DONE_S for x in self._out.values()):
+                k != (ev.station, ev.cid) and x.to == rec.id and now - x.out < DONE_S for k, x in self._out.items()):
             return None                                         # (one is being applied there: done() first)
         kind = ev.kind
         if rec is not None and ev.slot in rec.slots:            # ... and a transmission is a repeat
@@ -854,7 +954,8 @@ class Choice:
                           and r.button.ids & ev.copy.ids and _over(r.button, ev.copy) > 0), "")
         if was == ev.station:
             return self._apply(ev, rec, now, maybe=maybe, kind=kind, again=again)
-        if (u["choice"] is None or ev.start < u["set"]) and not (ev.urgent and ev.held):
+        if (u["choice"] is None or ev.start < u["set"]) and not (
+                ev.urgent and (ev.held or ev.station == self.primary())):     # (nobody else's may be there)
             return self._drop(ev, "from before it was chosen" if u["choice"] else "the primary's")
         old = ev.start < now - (URGENT_S if ev.urgent else APPLIED_S)
         if ev.urgent or rec is not None and "alarm" in rec.slots:
@@ -1059,8 +1160,8 @@ class Choice:
                 return self._kid(ev, station, kind, data, audio)
             if (ev := self._let_go.get((station, str(cid or "")))) is not None:
                 if ev.kind == "traffic" and ev.copy is not None and self._cries(kind, data):
-                    del self._let_go[(station, ev.cid)]         # (let go as ordinary traffic: it isn't)
-                    ev.tries, ev.given = 0, False
+                    ev = copy.copy(ev)                          # (let go as ordinary traffic: it isn't)
+                    ev.tries, ev.given, ev.kids = 0, False, list(ev.kids)
                     self._put(ev)
                     return self._kid(ev, station, kind, data, audio)
                 return Decision(DROP, station, kind, data, why="its transmission isn't the hub's")
@@ -1116,6 +1217,7 @@ class Choice:
         ev = self._joined.get((d.station, d.cid))
         x, y = rec.lens.get(f"{d.station} {d.cid}") or (rec.copy.start, rec.copy.end)
         d._had = [rec.mayday]
+        rec.calls = rec.calls or d._had
         rec.mayday = [sorted(ev.copy.ids if ev is not None else rec.who), cry, d.station, d.cid, y - x]
         return d
 
@@ -1139,10 +1241,10 @@ class Choice:
         return self._kid(ev, ev.station, kind, data, audio)
 
     def _kid(self, ev: _Event, station: str, kind: str, data: dict, audio: bytes | None) -> Decision:
-        ev.kids.append((kind, data))
+        ev.kids = [*(x for x in ev.kids if x != (kind, data)), (kind, data)]       # (sent again: once)
         if not ev.urgent and ev.kind == "traffic" and self._cries(kind, data):
             ev.urgent, ev.deadline = True, ev.came              # an emergency now: the carrier has had its time
-        self._soft(self._save_kept, ev)
+        self._save_kept(ev)
         return Decision(KEEP, station, kind, data, None, unit=ev.unit, why="goes where its transmission goes")
 
     # -- what waits ------------------------------------------------------------------------------------------------------
@@ -1160,9 +1262,9 @@ class Choice:
         return f"{ev.station} {ev.kind} {ev.cid}"
 
     def _save_kept(self, ev: _Event) -> None:
-        self._save_row("kept", self._row_id(ev), ev.start, {
+        self._row("kept", self._row_id(ev), ev.start, {
             "station": ev.station, "kind": ev.kind, "data": ev.data, "at": ev.at, "came": ev.came, "unit": ev.unit,
-            "kids": ev.kids, "urgent": ev.urgent, "doing": ev.doing, "apart": ev.apart})
+            "kids": ev.kids, "urgent": ev.urgent, "doing": ev.doing, "apart": ev.apart, "to": ev.to})
         ev.row = True
 
     def _keep(self, ev: _Event, now: float) -> None:
@@ -1171,7 +1273,7 @@ class Choice:
             ev.kids, ev.row, ev.urgent = was.kids, was.row, was.urgent or ev.urgent
             self._forget(was, row=False)
         if ev.cid:                                              # (not written: it is in memory all the same)
-            self._soft(self._save_kept, ev)
+            self._save_kept(ev)
         self._put(ev)
         if self._n <= KEEP_N and self._bytes <= KEEP_BYTES:
             return
@@ -1196,8 +1298,10 @@ class Choice:
                 ev.audio = None
         if self._kept_ids.get((ev.station, ev.cid)) is ev:
             del self._kept_ids[(ev.station, ev.cid)]
+        if self._out.get((ev.station, ev.cid)) is ev:
+            del self._out[(ev.station, ev.cid)]
         if ev.row and row:
-            self._soft(self._delete, "kept", [self._row_id(ev)])
+            self._rows[("kept", self._row_id(ev))] = None
 
     def due(self, now: float | None = None) -> Iterator[Decision]:
         """What was kept and is to be applied (or joined) now, in order; done() after each, before the next is asked for."""
@@ -1215,6 +1319,7 @@ class Choice:
                 return
             yield d
 
+    @_whole
     def _next(self, now: float) -> Decision | None:
         with self._lock:
             for x in list(self._texts):
@@ -1231,7 +1336,7 @@ class Choice:
                         if new.act != APPLY:
                             self._texts.remove(x)
                             if d._row and new.act != KEEP:
-                                self._soft(self._delete, "kept", [d._row])
+                                self._rows[("kept", d._row)] = None
                             continue
                         new._row, new._tries, new.late = d._row, d._tries, d.late
                         x[1] = d = new
@@ -1245,6 +1350,8 @@ class Choice:
                     d = self._judge(ev, now) if unit in self._units else \
                         self._apply(ev, None, now, filled=True, maybe="?") if ev.urgent else self._drop(ev, "not chosen any more")
                     if d is None:
+                        if self._out.get((ev.station, ev.cid)) is ev:       # (it was given; no more)
+                            del self._out[(ev.station, ev.cid)]
                         quiet = unit.startswith("p25:") and self._proof.get(
                             (unit, self._carried(self._units[unit], None)), 0.0) < ev.start      # (it may turn out dead)
                         if now - ev.came > (QUIET_S if quiet else KEEP_S) and not ev.urgent:
@@ -1253,9 +1360,6 @@ class Choice:
                         continue
                     if d.act == APPLY and d._ev is ev:
                         ev.given = True
-                        if ev.urgent and not ev.doing:
-                            ev.doing = True
-                            self._soft(self._save_kept, ev)
                         self._give(d, now)
                         return d
                     if d.act in (APPLY, JOIN):                  # (APPLY: the words of a copy that joins)
@@ -1278,7 +1382,7 @@ class Choice:
             x = self._after(ev.station, kind, data, None, now)
             if ev.back:
                 ev.kids += kids[i + 1:]
-                self._soft(self._save_kept, ev)
+                self._save_kept(ev)
                 return
             if x.act == APPLY:
                 if x._rec is not None and not x._rec.copy.page and now - x._rec.copy.end > LATE_S:
@@ -1288,8 +1392,9 @@ class Choice:
         if last is not None and ev.row:
             last._row = self._row_id(ev)
         elif ev.row:
-            self._soft(self._delete, "kept", [self._row_id(ev)])
+            self._rows[("kept", self._row_id(ev))] = None
 
+    @_whole
     def done(self, d: Decision, ok: bool = True, now: float | None = None) -> None:
         """After an APPLY: it went through (ok), or the hub couldn't apply it: then it isn't applied, and another station's
         copy still can be. After a JOIN whose better copy the hub took."""
@@ -1298,16 +1403,22 @@ class Choice:
         if d.act not in (APPLY, JOIN):
             return
         with self._lock:
+            self._load()
+            if rec is not None:
+                rec = d._rec = self._now(d, rec)
+            if ev is not None and ev.cid and (was := self._kept_ids.get((ev.station, ev.cid))) not in (None, ev) \
+                    and was.doing and was.kind == ev.kind:      # (read again since it was given: _undo)
+                ev, ev.given = was, True
             if ev is None:                                      # (a text; or a unit nobody set)
                 x = next((x for x in self._texts if x[1] is d), None)
                 if not ok and x is None and d._had is not None:
-                    rec.mayday = d._had[0]                      # (it comes again)
+                    rec.mayday, rec.calls = d._had[0], None     # (it comes again)
                 if ok:
                     self._read(d, rec)
                     if x is not None:
                         self._texts.remove(x)
                     if d._row:
-                        self._soft(self._delete, "kept", [d._row])
+                        self._rows[("kept", d._row)] = None
                 elif x is not None:                             # (from due(): nobody sends it again)
                     d._tries += 1
                     x[2] = now + min(RETRY_MAX_S, RETRY_S * 2 ** min(d._tries - 1, 9))
@@ -1316,19 +1427,19 @@ class Choice:
                         self.log(f"choice: {d.unit}: a {d.kind} could not be applied")
                         self._texts.remove(x)
                         if d._row:
-                            self._soft(self._delete, "kept", [d._row])
+                            self._rows[("kept", d._row)] = None
                 return
             kept = ev.given
-            if d.act == APPLY and self._out.get((ev.station, ev.cid)) is ev:
+            if d.act == APPLY and ev.slot == "body" and (ev.station, ev.cid) in self._out:
                 del self._out[(ev.station, ev.cid)]
             if not ok:
-                ev.tries += 1
+                ev.tries, ev.to = ev.tries + 1, ""
                 if not kept:                                    # (the station sends it again, as ever)
                     if ev.kids:                                 # (what followed it is acked: it waits for it)
                         ev.doing = False
                         self._keep(ev, now)
                     elif ev.row:
-                        self._soft(self._delete, "kept", [self._row_id(ev)])
+                        self._rows[("kept", self._row_id(ev))] = None
                 elif now - ev.came >= URGENT_S if ev.urgent else ev.tries >= TRIES:
                     self.log(f"choice: {ev.unit}: a kept {ev.kind} could not be applied")
                     self._forget(ev)
@@ -1362,7 +1473,7 @@ class Choice:
                 rec.read = [*(rec.read if d.more else ()),
                             rec.lens.get(f"{d.station} {d.cid}") or [rec.copy.start, rec.copy.end]]
         if d._had is not None:
-            rec.urgent = True
+            rec.urgent, rec.calls = True, None
         rec.audio = rec.audio or bool(d.better)
         if was != (rec.waits, rec.read, rec.mayday, rec.audio) or d._had is not None:
             self._save(rec)
@@ -1375,7 +1486,7 @@ class Choice:
             rec.id, rec.unit, rec.copy, rec.slots, rec.also = d.data.get("id") or "", ev.unit, ev.copy, {}, []
             rec.waits = rec.audio = rec.urgent = False
             rec.button, rec.came, rec.lens, rec.read, rec.mayday = None, "", {}, [], None
-            rec.who, rec.others = set(), {}
+            rec.who, rec.others, rec.calls = set(), {}, None
             self._index(rec)
         slot = "alarm" if d.kind == "alarm" else "body"
         if slot == "body" and "body" not in rec.slots:

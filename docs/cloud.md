@@ -1051,6 +1051,9 @@ runs or is written.
 - **After a takeover:** the choices, timelines, what was applied and what is kept and what is being applied are in
   `hub.sqlite`; `due()` gives the last again, first, under the same id. The sound of what is kept is in memory and lost. A
   kept choice that can't be read counts as never set, and is logged.
+- **Writes:** what one call changes is written at its end, all of it or nothing. Refused (`FencedWrite`): nothing is acked and
+  the call was never made, in memory either. A database that is busy holds up no alert: written with the next call.
+- **After `unset()`** the primary's own pages and emergencies are applied also from when another carried the unit.
 
 **On the hub** (`failover.py`; pages, alarms and traffic):
 
