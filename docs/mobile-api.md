@@ -1569,12 +1569,16 @@ The slow-changing points the web map shows that the app does not ship with (`siz
 
 | Key | Points | Kinds | The hub's copy | About |
 |---|---|---|---|---|
-| `rail-poles` | catenary structure numbers | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, 28 KB, 5 KB gzipped |
+| `rail-poles` | catenary structures: number, and the line across the tracks | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, about 65 KB with the lines |
 | `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 15 KB, 3 KB gzipped |
 | `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 68 KB, 9 KB gzipped |
 
 - **The app keeps its own copy** of each layer. It reads the list (at sign-in and now and then), then only the layers
   whose version differs from its copy's. A layer no longer listed is not a reason to drop the copy.
+- **A structure's line** (`tick`, two points) is the one the web map draws square across the tracks, worked out by
+  the hub from the track data (`railassets.RailRef`). It is left out where there is none: a structure away from the
+  line, or before the trains' line is loaded. The version covers it, so the app reads the layer again when a line
+  appears or moves. Older apps ignore the field.
 - **Nothing about the phone.** No bbox, address or call number in either request: a layer is read whole.
 - **Version and ETag.** The version is made from the points alone, in a fixed order, so a restart, a deploy hand-over or
   a re-read of the same data does not change it. The layer's ETag is that version. The list has its own ETag. Both
@@ -2473,6 +2477,12 @@ The hub takes these from its environment (SSM parameters `/sizeup-hub/mobile-*`)
 `clients`, as JSON), `SIZEUP_MOBILE_APPLE_TEAM_ID`, `SIZEUP_MOBILE_APPLE_BUNDLE_IDS`, and the key
 `SIZEUP_MOBILE_TOKEN_KEYS`. Unset or `none` leaves the file's value. A value that fails the file's checks leaves the app's
 API off, logs `mobile: off: ...` and starts the hub as usual.
+
+**A new feature goes on by merging it.** Its pull request (the one that finishes it) adds the name to `features_on` in
+`deploy/hub/config.hub.toml`, and it is on with that update: no script, no second restart. Those names join
+`SIZEUP_MOBILE_FEATURES` as long as `auth` is in it. To hold a feature back, leave it out of `features_on` and write the
+reason there. To stop one without a release, put `-name` in `SIZEUP_MOBILE_FEATURES` (`auth,reads,-map_objects`) and
+replace the task; it wins over both lists. One whose needed partner is off is left out by itself, and Health says so.
 
 In this order. `<hub host>` is the hub's hostname.
 
@@ -3687,7 +3697,7 @@ coming" never takes the place of an answer to another call):
 | The answer | Counts for | State until there | Once there |
 |---|---|---|---|
 | to the station with a rig picked | that rig only, no longer their company's or any other | `coming` | `manned` |
-| to the station at a firehouse, no rig picked | the unit they count for, if it is kept at that firehouse (the rig's own or their company's home) and they drive it; nothing else there | `coming` | `manned` |
+| to the station at a firehouse, no rig picked | the unit they count for, if it is kept at that firehouse (the rig's own or their company's home) and they drive it; nothing else there | nothing of the answer's own: they are taking no rig | `manned` |
 | to the scene | nothing: they are on a call | | |
 
 - **There:** they said they arrived, their phone was seen at the firehouse (6.2's finding, which a chief's car already

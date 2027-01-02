@@ -125,6 +125,7 @@ from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
+from sizeup.cloud.listen import COMPARED, Listen
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
 from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
@@ -424,6 +425,8 @@ class Hub:
         self.turns = Turns(app.mdb, self.taken, log=log)     # one station updates at a time (#1618)
         self._others: dict[str, StationState] = {}
         self._taking = threading.Lock()          # another station becoming the primary, one at a time
+        self.listen = Listen(self)               # the stations let in to listen (#1071 H3b, sizeup/cloud/listen.py)
+        self.copies = None                       # ... what compares their copies with the primary's: note(...)
         self._restore_talkgroups()
         self._wrong_results: set[tuple[str, str]] = set()     # (job, key) said once (_wrong_result)
         # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
@@ -513,6 +516,24 @@ class Hub:
         """The stations whose posts the hub takes and that it gives work to: the primary, until multi-station."""
         return [self._primary]
 
+    def listening(self) -> list[StationState]:
+        """The stations let in to listen: posts taken, nothing applied, no work given."""
+        return self.listen.states()
+
+    def compare(self, me: StationState, kind: str, data: dict, audio: bytes | None) -> None:
+        """A copy of a transmission or page, for self.copies: a listening station's, and the primary's while one listens.
+        On a thread of its own (listen.py Lane): never in the way of the ingest."""
+        c = self.copies
+        if c is None or kind not in COMPARED:
+            return
+        try:
+            mine = self.is_primary(me)
+            if not mine or self.stations.listening():
+                self.listen.lane.put(c.note, {"station": me.id, "primary": mine, "kind": kind, "data": dict(data),
+                                              "audio": audio, "skew": me.skew, "now": time.time()})
+        except Exception as e:  # noqa: BLE001 - the event is applied: never counted as failed for this
+            self.log(f"hub: copies: an event not handed on: {type(e).__name__}")
+
     def _state_of(self, p: Principal | None) -> StationState:
         """Whose state a request is about (None: a caller in this process, the primary's)."""
         if p is None or not p.id or p.id == self._primary.id:
@@ -544,7 +565,7 @@ class Hub:
         if of and of != sid and self._cursor_row(of) == old and of not in self._former(sid):
             return self._cursor_row(sid) or ("", 0)
         row = self._cursor_row(sid) if sid else None
-        return row if row is not None and row[0] == old[0] and row[1] > old[1] else old
+        return row if row is not None and (not old[0] or row[0] == old[0] and row[1] > old[1]) else old
 
     def _former(self, sid: str) -> list[str]:
         """The primary's ids from before a rename: the same station, unless one has a token of its own now."""
@@ -877,7 +898,8 @@ class Hub:
         """A refused station's post into its own state, in memory (st: its status, when the hub can read it)."""
         me, now, at = self._state_of(Principal(sid, "own")), time.time(), d.get("at")
         me.last_state = now
-        me.skew = now - float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else 0.0
+        me.skew_known = isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
+        me.skew = now - float(at) if me.skew_known else 0.0
         for k in ("boot_id", "proc"):
             if isinstance(d.get(k), str) and d[k]:
                 setattr(me, k, d[k][:64])
@@ -913,6 +935,8 @@ class Hub:
         rf = self.stations.refusals().get(sid)
         if rf is not None:
             out["refusal"] = rf
+        if (on := self.listen.row(sid)) is not None:
+            out["listening"] = on
         out["state"] = "online" if up else "refused" if rf is not None or (
             recent and out.get("accepted") is False) else "offline" if out.get("seen") else "never"
         return out
@@ -935,6 +959,7 @@ class Hub:
         goes too, all but its outbox's cursor: added again with the outbox it had, nothing of it is applied twice (one
         with a new outbox has a new epoch)."""
         self.view.forget(sid)
+        self.listen.forget(sid)
         with self._lock:
             me = self._primary if self._primary.id == sid else self._others.get(sid)
         if me is not None:
@@ -980,7 +1005,9 @@ class Hub:
                 self.log(f"hub: no pass for the builds ({p.id}): {type(e).__name__}: {str(e)[:200]}")
                 return _json(503, {"error": "the storage for builds doesn't answer"})
             return _json(200, got) if got else _json(404, {"error": "this hub has no storage for builds"})
-        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary():
+        listens = False
+        if path not in ("/api/station/logs", "/api/station/metrics") and p.id and p.id != self.stations.record_primary() \
+                and not (listens := p.id in self.stations.listening()):
             # one station until multi-station (#1071 H3): a second one's copies would be applied and pushed again.
             # Not "seen"; on Health
             self.view.seen(p.id, p.via, accepted=False)
@@ -988,10 +1015,11 @@ class Hub:
             # (its status: its row on Settings > Station > Stations, nothing else; the build: it keeps up to date too)
             return self._other_station(p, said, build=self.build if path == "/api/station/state" and not said else "")
         me = None
+        heard = self.listen.post                 # (a listening station's post: answered there, nothing of it applied)
         if path not in ("/api/station/logs", "/api/station/metrics"):
             # (its logs and metrics come from a thread of their own, and from any station: neither says the station's
             # link works, so a second station or a wedged primary never keeps "connected" up)
-            me = self._take(p.id) if p.id else self._primary
+            me = self.listen.take(p.id) if listens else self._take(p.id) if p.id else self._primary
             self._seen(me)
             self.view.seen(p.id, p.via)
             if p.replaces and path in ("/api/station/state", "/api/station/events", "/api/station/jobs"):
@@ -1001,21 +1029,27 @@ class Hub:
             if method == "GET" and path == "/api/station/jobs":
                 return self._jobs(query, me)
             if method == "POST" and path == "/api/station/events":
-                return self._with_want(self._events(body(MAX_EVENTS_BODY), p, me))
+                return heard("events", body(MAX_EVENTS_BODY), headers, p, me) if listens else \
+                    self._with_want(self._events(body(MAX_EVENTS_BODY), p, me))
             if method == "POST" and path == "/api/station/state":
-                return self._with_want(self._state(body(MAX_STATE_BODY), p, me))
+                return heard("state", body(MAX_STATE_BODY), headers, p, me) if listens else \
+                    self._with_want(self._state(body(MAX_STATE_BODY), p, me))
             if method == "POST" and path == "/api/station/aircraft":
-                return self._aircraft(body(MAX_AIRCRAFT_BODY), headers)
+                return heard("aircraft", body(MAX_AIRCRAFT_BODY), headers, p, me) if listens else \
+                    self._aircraft(body(MAX_AIRCRAFT_BODY), headers)
             if method == "POST" and path == "/api/station/vessels":
-                return self._vessels(body(MAX_VESSELS_BODY), headers)
+                return heard("vessels", body(MAX_VESSELS_BODY), headers, p, me) if listens else \
+                    self._vessels(body(MAX_VESSELS_BODY), headers)
             if method == "POST" and path == "/api/station/logs":
                 return self._logs(body(MAX_LOGS_BODY), headers, p)
             if method == "POST" and path == "/api/station/metrics":
                 return self._metrics(body(MAX_METRICS_BODY), headers, p)
             if method == "POST" and path == "/api/station/stt":           # (sttinput.PATH)
-                return self._stt_inputs(body(MAX_STT_BODY), headers, p)
+                return heard("stt", body(MAX_STT_BODY), headers, p, me) if listens else \
+                    self._stt_inputs(body(MAX_STT_BODY), headers, p)
             if method == "POST" and path == liveaudio.PATH and self.relay is not None:
-                return self._with_want(self._live(body(liveaudio.MAX_BODY), headers, p))
+                return heard("live", body(liveaudio.MAX_BODY), headers, p, me) if listens else \
+                    self._with_want(self._live(body(liveaudio.MAX_BODY), headers, p))
             if method == "POST" and (m := JOB_PATH.fullmatch(path)):
                 raw = body(MAX_RESULT_BODY)
                 if raw is None:
@@ -1072,7 +1106,8 @@ class Hub:
             p = self.stations.resolve(bearer)
         except Refused:
             return None
-        return p.id if p.id and not p.read_only else None
+        # (never one that listens: its whisper would write the texts of our clips)
+        return p.id if p.id and not p.read_only and p.id not in self.stations.listening() else None
 
     def _jobs(self, query: str, me: StationState) -> tuple[int, bytes, str]:
         from urllib.parse import parse_qs
@@ -1126,6 +1161,7 @@ class Hub:
         me.last_state = now
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
             me.skew = now - float(d["at"])       # (never NaN: wire.loads reads a bare NaN as None)
+            me.skew_known = True
         try:
             me.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post
@@ -1442,38 +1478,13 @@ class Hub:
         in the batch and its seq), so the station keeps it (sizeup/cloud/outbox.py quarantine). A batch it can't read
         at all: 413 {reason: too_large, max_bytes} / 400 {reason: bad_json | bad_batch}. A station from before this
         ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it)."""
-        if raw is None:
-            return self._refused_batch(413, "too_large", f"too large ({MAX_EVENTS_BODY // 1024 // 1024} MB max): "
-                                                         "send smaller batches", what=self._batch_what(None),
-                                         max_bytes=MAX_EVENTS_BODY)
-        try:
-            d = wire.loads(raw or b"{}")
-        except (ValueError, RecursionError) as e:
-            return self._refused_batch(400, "bad_json", f"bad request: not JSON ({type(e).__name__})",
-                                       what=self._batch_what(raw))
-        if not isinstance(d, dict) or not isinstance(d.get("events"), list):
-            return self._refused_batch(400, "bad_batch", "bad request: {epoch, events: [...]}",
-                                       what=self._batch_what(raw, d))
-        if p is not None:
-            self._claim(p, d.get("station"))
+        got = self._batch(raw, p)
+        if isinstance(got[0], int):
+            return got
+        epoch, events, rejected = got
         me = me or self._state_of(p)             # (its own cursor; _ingest: one station's batch at a time, as ever)
-        epoch = str(d.get("epoch") or "")[:40]
-        rejected: list[dict] = []
-        events: list[tuple[int, int, dict]] = []
-        for i, ev in enumerate(d["events"]):
-            seq = ev.get("seq") if isinstance(ev, dict) else None
-            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
-                # can't be acked or skipped by its seq: listed by its index, never moving the cursor
-                rejected.append({"i": i, "seq": seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
-                                 "type": str(ev.get("type"))[:40] if isinstance(ev, dict) else "",
-                                 "reason": "malformed", "error": "an event needs a seq (an integer from 1)"})
-                continue
-            events.append((seq, i, ev))
         with self._ingest:
-            if epoch != me.epoch:
-                if me.epoch:
-                    self.log(f"hub: the station's outbox is new (epoch {epoch}): counting its events from the start")
-                me.epoch, me.seq = epoch, 0
+            self._epoch(me, epoch)
             n = 0
             for seq, i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                 if seq <= me.seq:
@@ -1498,6 +1509,7 @@ class Hub:
                         data = {**data, "resent": isinstance(ev.get("qid"), int) and not isinstance(ev["qid"], bool)}
                     self.app.apply(kind, data, audio)
                     n += 1
+                    self.compare(me, kind, data, audio)
                 except Exception as e:  # one bad event must not block the ones behind it
                     if isinstance(e, fence_mod.FencedWrite) or fence_mod.refused() != refused:
                         raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked") from e
@@ -1528,6 +1540,43 @@ class Hub:
                 self.app.sync()
                 me.live.on_change()         # push the display now, not on its next second
             return _json(200, {"ok": True, "acked": me.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
+
+    def _epoch(self, me: StationState, epoch: str) -> None:
+        """(_ingest held) A batch of this epoch comes."""
+        if epoch != me.epoch:
+            if me.epoch:
+                self.log(f"hub: the station's outbox is new (epoch {epoch}): counting its events from the start")
+            me.epoch, me.seq = epoch, 0
+
+    def _batch(self, raw: bytes | None, p: Principal | None) -> tuple:
+        """A post's (epoch, [(seq, i, event)], the ones without a seq), or the refusal (its code first)."""
+        if raw is None:
+            return self._refused_batch(413, "too_large", f"too large ({MAX_EVENTS_BODY // 1024 // 1024} MB max): "
+                                                         "send smaller batches", what=self._batch_what(None),
+                                         max_bytes=MAX_EVENTS_BODY)
+        try:
+            d = wire.loads(raw or b"{}")
+        except (ValueError, RecursionError) as e:
+            return self._refused_batch(400, "bad_json", f"bad request: not JSON ({type(e).__name__})",
+                                       what=self._batch_what(raw))
+        if not isinstance(d, dict) or not isinstance(d.get("events"), list):
+            return self._refused_batch(400, "bad_batch", "bad request: {epoch, events: [...]}",
+                                       what=self._batch_what(raw, d))
+        if p is not None:
+            self._claim(p, d.get("station"))
+        epoch = str(d.get("epoch") or "")[:40]
+        rejected: list[dict] = []
+        events: list[tuple[int, int, dict]] = []
+        for i, ev in enumerate(d["events"]):
+            seq = ev.get("seq") if isinstance(ev, dict) else None
+            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+                # can't be acked or skipped by its seq: listed by its index, never moving the cursor
+                rejected.append({"i": i, "seq": seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
+                                 "type": str(ev.get("type"))[:40] if isinstance(ev, dict) else "",
+                                 "reason": "malformed", "error": "an event needs a seq (an integer from 1)"})
+                continue
+            events.append((seq, i, ev))
+        return epoch, events, rejected
 
 
 SOURCE_KINDS = ("source_event", "source_health", "source_seen")   # an external incident source's (#297)
@@ -3431,6 +3480,8 @@ class HubApp(SecondReading, App):
         vocab_v = str(job.extra.get("vocab_v") or "")       # a term list in its prompt: the read-back guard too
         if str(res.get("context") or "") == "list":
             vocab_v = str(job.extra.get("list_vocab_v") or "")   # (the list's own terms, when it had some)
+        elif str(res.get("context") or "") == "none":
+            vocab_v = ""                                    # (decoded without the prompt: no term list in it, #1730)
         kind = str(job.extra.get("kind") or "gpu")
         # the context it was decoded with (the worker says which form; an older worker's: the prompt it was sent)
         ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
@@ -3599,7 +3650,7 @@ class HubApp(SecondReading, App):
             if status == stt_quality.UNCLEAR and not text:      # (the item's text is "": the engine's words, kept apart)
                 text = str(getattr(item, "unclear_text", "") or "")
             elif status == "done" and text and stt_quality.assess(text, App._clip_seconds(item) if item is not None
-                                                                   else None, language):
+                                                                   else None, language, model):
                 status = stt_quality.UNCLEAR                    # (a loop, noise: the run says so, with its engine)
             if not key and item is not None:
                 key = traffic_key(item) if isinstance(item, Traffic) else str(getattr(item, "label", "") or "")

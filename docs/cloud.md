@@ -973,6 +973,16 @@ with `409` reason `multi_station_off`, logged once an hour, and shown on Setting
 card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more. The refusal of its state
 names the hub's build, and it can ask for its builds pass, so it keeps up to date too.
 
+**A second station that listens.** An admin can let such a station in with **Let it listen** on its row (Settings >
+Platform > Stations, audited; **Stop listening** refuses it again). The hub then takes its posts and nothing it hears
+changes anything: no page, call, push, transcript, live sound or map layer (`sizeup/cloud/listen.py`). Its row shows it
+online with the word "listening". Its events are acked under a cursor of its own and counted per type. What began before
+it was let in is dropped, since a refused station keeps everything and would send it all at once. It is answered with
+`role: "listening"`, the hub's build, so it updates, and without the caps for speech-to-text inputs, the pool and live
+audio. After a Revoke of the primary its events are refused (409) and it holds them: it may be the next primary. If its
+incident adapter runs, its reports are dropped and Health raises a critical alert. Kept in `hub.sqlite` meta
+`station_listen` (`{id: {at, by}}`, none by default); a revoke or a delete ends it, and so does becoming the primary.
+
 `Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
 coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never
 "working" or "idle".
@@ -2088,7 +2098,10 @@ Each channel has its own speech-to-text model on the GPU workers (`sizeup/sttmod
   radio ID. Another P25 system's clip gives only its
   radios' exact names (its talker text can hold a range's label). The station's own whisper prompt uses the same rules
   on its own radio registry: the hint switches and MRRS names set on the hub reach only what the hub builds. The hub's `[stt] talker_prompt` is `ids`
-  (never `ids+time` until every station runs #736). Context is on or off per model (the ATC whisper's is off by
+  (never `ids+time` until every station runs #736). **A GPU worker's whisper gets no prompt at all** (#1730,
+  `sttpool.Job.public`): that model knows many languages, and with a prompt ("60 Control.") it wrote Icelandic on weak
+  clips, `language=en` or not. A station's own whisper (English only) keeps its prompt, also for a pool job; a list
+  model keeps its list. Context is on or off per model (the ATC whisper's is off by
   default: a prompt raised its repetition loops) and per channel (an A/B). A run keeps its context's hash, length
   and form (`prompt_v`, `prompt_n`, `ctx`), never the content.
 - **AWS:** Amazon Transcribe streaming takes no prompt and no per-request phrases: only a custom vocabulary (or a

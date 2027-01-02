@@ -11,5 +11,20 @@ properties:
     type: string
     maxLength: 24
     description: What is written on it ("249", "243A", "25.3").
+  tick:
+    type: array
+    minItems: 2
+    maxItems: 2
+    description: >
+      A `pole` only: the thin line the web map draws for the structure, square across the tracks, from one end to the
+      other (drawn from zoom 16, the number at the end further east). The ends are in no order to rely on. Absent where
+      the hub has none, and on an older hub: the point alone then.
+    example: [{lat: 10.0, lon: 20.0}, {lat: 10.0001, lon: 20.0}]
+    items:
+      type: object
+      required: [lat, lon]
+      properties:
+        lat: {type: number, minimum: -90, maximum: 90}
+        lon: {type: number, minimum: -180, maximum: 180}
   route: {type: string, maxLength: 24, description: "A highway point's route (\"I-0\"). Absent for rail."}
   dir: {type: string, maxLength: 4, description: "A highway point's carriageway (NB, SB, EB, WB). Absent when both or rail."}
