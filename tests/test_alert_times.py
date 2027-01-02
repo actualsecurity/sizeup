@@ -14,7 +14,8 @@ from sizeup.fence import FencedWrite
 from sizeup.push import service, sns, store as store_mod
 from tests import test_api_v1_push_signin as push_signin
 from tests.test_api_v1_auth import CASEY, RIVA, http
-from tests.test_push import Hub, SignIn, mayday, no_street_lists, raw  # noqa: F401
+from tests.test_push import Hub, SignIn, airport, card_of, intel, mayday, no_street_lists, raw, squawk  # noqa: F401
+from tests.test_push_wake import _ring
 
 DAY = 86400.0
 MIDNIGHT = 1_799_971_200                             # of the test clock's first day (test_push T0)
@@ -233,7 +234,7 @@ def test_the_times_are_kept_with_the_phones_clock_taken_off(hub):
     [row] = hub.kept()
     assert row.pop("id") > 0
     assert row == {"kind": "dispatch", "level": "critical", "app_version": "1.4.0", "day": MIDNIGHT,
-                   "received_s": 1.5, "delivered_s": 0.75}
+                   "received_s": 1.5, "delivered_s": 0.75, "received_by": "wake"}
 
 
 @pytest.mark.parametrize("received, delivered, kept", [
@@ -387,7 +388,7 @@ def test_what_is_kept_matches_no_call_alert_or_phone_once_the_log_is_gone(hub):
         info = hub.send(f"{20 + n} Example St")
         hub.report(info, received=1.234, delivered=2.345)
     columns = [r["name"] for r in hub.svc.store.q("PRAGMA table_info(push_times)")]
-    assert columns == ["id", "kind", "level", "app_version", "day", "received_s", "delivered_s"]
+    assert columns == ["id", "kind", "level", "app_version", "day", "received_s", "delivered_s", "received_by"]
     assert len(hub.kept()) == 3
     hub.tick(2 * DAY + 3700)
     assert hub.sends() == []
@@ -423,6 +424,174 @@ def test_a_database_with_todays_tables_gains_the_new_ones(tmp_path):
     assert len(h.sends()) == 1 and len(h.kept()) == 1
 
 
+# -- on screen as it came, or woken (#1764) ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("reports, kept", [
+    ([(9.0, None)], (9.0, "wake")), ([(9.0, "wake")], (9.0, "wake")), ([(0.5, "screen")], (0.5, "screen")),
+    ([(9.0, "wake"), (0.5, "screen")], (0.5, "screen")), ([(0.5, "screen"), (9.0, "wake")], (0.5, "screen")),
+    ([(0.5, "screen"), (0.7, "screen")], (0.5, "screen")), ([(0.5, "screen"), (None, None)], (0.5, "screen")),
+    ([(None, None), (0.5, "screen")], (0.5, "screen")), ([(0.5, "siri")], (None, "wake")),
+    ([(0.5, "siri"), (9.0, "wake")], (9.0, "wake"))])
+def test_a_time_on_screen_replaces_a_wake_up_never_the_other_way(hub, reports, kept):
+    info = hub.send()
+    for received, by in reports:
+        hub.report(info, received=received, delivered=0.25, **({} if by is None else {"received_by": by}))
+    [row] = hub.kept()
+    assert (row["received_s"], row["received_by"], row["delivered_s"]) == (*kept, 0.25)
+
+
+def test_health_counts_only_screens_as_arrived(hub):
+    for n, by in enumerate(["screen", "wake", "screen"]):
+        hub.report(hub.send(f"{20 + n} Example St"), received=1.0 + n, received_by=by)
+    [row] = hub.svc.time_rows()
+    assert row["why"] == "arrived 2.0 / 3.0 s (2) · woken 2.0 / 2.0 s (1)"
+
+
+def test_times_from_before_count_as_wake_ups(tmp_path):
+    old = sqlite3.connect(tmp_path / "hub.sqlite")
+    for stmt in store_mod.SCHEMA:
+        if "push_steps" not in stmt:
+            old.execute(stmt)
+    old.execute("INSERT INTO push_times VALUES (1, 'dispatch', 'critical', '1', ?, 2.0, NULL)", (MIDNIGHT,))
+    old.commit()
+    old.close()
+    h = Timed(tmp_path)
+    assert [r["why"] for r in h.svc.time_rows()] == ["woken 2.0 / 2.0 s (1)"]         # (not written to yet)
+    h.phone()
+    h.report(h.send(), received=0.5, received_by="screen")
+    assert [r["why"] for r in h.svc.time_rows()] == ["arrived 0.5 / 0.5 s (1) · woken 2.0 / 2.0 s (1)"]
+
+
+# -- every step of an alert (#1764) -----------------------------------------------------------------------------------------
+
+def _steps(hub, after=31):
+    hub.tick(after)
+    return hub.svc.store.q("SELECT * FROM push_steps") if hub.svc.store.has("push_steps") else []
+
+
+def test_a_pages_steps_are_kept_once_and_shown(hub):
+    hub.phone("d2")
+    iid = hub.call(source="60 Control page", status="queued", geo_label=ADDRESS)
+    t = hub.clock.t
+    raw(hub, "INSERT INTO radio_traffic (id, start, end, channel, updated_at, text_at) VALUES ('p1', ?, ?, 'x', ?, ?)",
+        (t - 20, t - 6, t, t - 1))
+    raw(hub, "INSERT INTO radio_links (traffic_id, incident_id, why, unit) VALUES ('p1', ?, 'page', '')", (iid,))
+    hub.clock.t += 0.02
+    hub.sns.during = lambda: setattr(hub.clock, "t", hub.clock.t + 0.1)
+    hub.tick(0)
+    assert _steps(hub, 1) == []                                          # (its page may not be on it yet)
+    [row] = _steps(hub)
+    assert row.pop("id") > 0
+    assert {k: v if isinstance(v, (str, int)) else v and round(v, 2) for k, v in row.items()} == {
+        "kind": "dispatch", "day": MIDNIGHT, "heard_s": 6.0, "text_s": 1.0, "app_sent_s": 0.02, "app_taken_s": 0.12,
+        "ntfy_sent_s": None, "ntfy_taken_s": None}
+    assert [r["why"] for r in hub.svc.time_rows()] == [
+        "heard to text 5.0 s, to raised 1.0 s (1) · app sent 0.02, taken 0.12 s (1)"]
+    hub.phone("d3")
+    assert len(_steps(hub)) == 1
+
+
+def test_ntfys_steps_stand_next_to_the_apps(hub, monkeypatch):
+    from sizeup import notify
+    monkeypatch.setattr(notify, "publish", lambda *a, **kw: {"id": "x"})
+    monkeypatch.setattr(notify, "on_told", hub.svc.ntfy_told)
+    monkeypatch.setattr(notify.time, "time", hub.clock)
+    hub.cad.alarms.notifier = n = notify.Notifier("http://127.0.0.1:1", "made-up-topic-000", log=lambda m: None)
+    mayday(hub)
+    while n._q.unfinished_tasks:
+        threading.Event().wait(0.01)
+    hub.tick()
+    [row] = _steps(hub)
+    assert row["kind"] == "emergency" and None not in (row["app_sent_s"], row["app_taken_s"], row["ntfy_sent_s"],
+                                                       row["ntfy_taken_s"])
+    why = hub.svc.time_rows()[0]["why"]
+    assert "app sent" in why and "ntfy sent" in why and "answered" in why
+
+
+@pytest.mark.parametrize("make, kind", [(mayday, "emergency"), (squawk, "aircraft"), (airport, "aircraft"),
+                                        (intel, "radio"), (_ring, "prealert"), (card_of, "dispatch")])
+def test_every_kind_has_its_steps(hub, make, kind):
+    from sizeup.push.sources import moments
+    hub.phone("d2", "lee@example.org")                    # (may have radio alerts)
+    hub.svc.set_choices("lee@example.org", {**service.DEFAULT_CHOICES, "radio": "ordinary"})
+    make(hub)
+    hub.tick()
+    [alert] = hub.svc.store.q("SELECT id FROM push_alerts")
+    if make is airport:                         # (told by the test without the hub's own path: ntfy's time stands in)
+        hub.svc.ntfy_told(alert["id"], hub.clock.t - 1, hub.clock.t, hub.clock.t)
+    assert moments(hub.cad, alert["id"]) is not None
+    [row] = _steps(hub)
+    assert row["kind"] == kind and row["app_sent_s"] is not None and row["app_taken_s"] >= row["app_sent_s"]
+    assert not any("not kept" in m for m in hub.logs)
+
+
+@pytest.mark.parametrize("kind", ["county", "mayday", "squawk", "airport"])
+def test_an_ntfy_push_says_which_alert_it_is_about(hub, monkeypatch, kind):
+    from sizeup import notify
+    seen = []
+
+    class Note:
+        enabled = True
+
+        def send(self, *a, **kw):
+            seen.append(getattr(notify._about, "alert", ""))
+            return True
+    cad = hub.cad
+    if kind == "county":
+        iid = hub.call()
+        cad.sources.on_new_feed = lambda *a: Note().send()
+        cad.sources._announce(iid)
+        assert seen == [f"dispatch:{iid}"]
+    elif kind == "airport":
+        from sizeup.cad.airport_alerts import AirportAlert
+        cad.airport_alerts.notifier = Note()
+        row, _ = cad.airport_alerts.raise_alert(AirportAlert(source="atc", kind="emergency", subject="acft:N1EX", title="x"))
+        assert seen == [f"aircraft:{row['id']}"]
+    else:
+        cad.alarms.notifier = Note()
+        if kind == "mayday":
+            mayday(hub)
+        else:
+            cad.alarms.on_aircraft({"hex": "a00001", "code": "7700", "at": hub.clock.t, "callsign": "N1EX",
+                                    "meaning": "general emergency"}, push=True)
+        [a] = cad.store.q("SELECT id FROM alarms")
+        assert seen == [f"emergency:{a['id']}" if kind == "mayday" else f"aircraft:squawk-{a['id']}"]
+    assert not getattr(notify._about, "alert", "")
+
+
+def test_ntfy_is_done_whatever_becomes_of_its_times(monkeypatch):
+    from sizeup import notify
+
+    def broken(*a):
+        raise RuntimeError("x")
+    monkeypatch.setattr(notify, "publish", lambda *a, **kw: {"id": "x"})
+    monkeypatch.setattr(notify, "on_told", broken)
+    logs, done = [], []
+    n = notify.Notifier("http://127.0.0.1:1", "made-up-topic-000", log=logs.append)
+    with notify.about("emergency:1"):
+        n.send("secret title", "b", done=done.append)
+    assert n.flush() and done[0]["ok"] and n.sent == 1 and logs == ["notify: times: RuntimeError"]
+
+
+def test_no_steps_of_a_drill_or_with_the_flag_off(hub):
+    mayday(hub)
+    raw(hub, "UPDATE alarms SET drill = 1")
+    hub.tick()
+    assert _steps(hub) == []
+    hub.svc.timing = lambda: False
+    hub.send()
+    assert _steps(hub) == []
+
+
+def test_a_step_names_nothing(hub):
+    hub.send()
+    assert len(_steps(hub)) == 1
+    assert [r["name"] for r in hub.svc.store.q("PRAGMA table_info(push_steps)")] == [
+        "id", "kind", "day", "heard_s", "text_s", "app_sent_s", "app_taken_s", "ntfy_sent_s", "ntfy_taken_s"]
+    hub.tick(31 * DAY)
+    assert hub.svc.store.q("SELECT * FROM push_steps") == []
+
+
 # -- Health -----------------------------------------------------------------------------------------------------------
 
 def test_health_says_median_and_slowest_per_kind_for_seven_days(hub):
@@ -431,7 +600,7 @@ def test_health_says_median_and_slowest_per_kind_for_seven_days(hub):
         hub.report(hub.send(f"{20 + n} Example St"), received=received, delivered=delivered)
     [row] = hub.svc.time_rows()
     assert row["label"] == "Alert time: dispatch" and row["state"] == "ok" and row["title"]
-    assert row["why"] == "received 2.0 / 9.0 s (3) · delivered 4.0 / 4.0 s (1)"
+    assert row["why"] == "at Apple 4.0 / 4.0 s (1) · woken 2.0 / 9.0 s (3)"
     assert row["at"] is None and row["untimed"] is True
     hub.clock.t += 6 * DAY
     assert len(hub.svc.time_rows()) == 1
@@ -511,7 +680,7 @@ def test_a_phone_is_sent_an_alert_and_says_when_it_came(served):
     assert (row["app_version"], row["received_s"], row["delivered_s"]) == ("1.2.0", 1.25, None)
     assert served.times(casey, [item]) == (204, None) and len(served.kept()) == 1
     rows = {r["label"]: r.get("why") for r in served.app.health.feeds()}             # Health's row, from the wiring
-    assert rows["Alert time: dispatch"] == "received 1.2 / 1.2 s (1)"
+    assert rows["Alert time: dispatch"] == "woken 1.2 / 1.2 s (1)"
 
 
 def test_a_body_that_is_not_the_schemas_is_a_400_and_the_longest_fits(served):
@@ -574,5 +743,6 @@ def test_with_the_flag_off_the_path_is_not_there(tmp_path, monkeypatch):
         s, out = h.times(tok, [])
         assert s == 404 and out["error"]["code"] == "not_found"
         assert h.api("GET", "/api/v1/meta", tok)[1]["features"]["alert_times"] is False
+        assert h.api("GET", "/api/v1/meta", tok)[1]["features"]["alert_arrivals"] is False
     finally:
         h.stop()

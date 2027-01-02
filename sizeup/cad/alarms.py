@@ -99,6 +99,7 @@ from sizeup.cad.pagematch import mutual_aid
 from sizeup.cad.radios import fm_system, is_dispatcher
 from sizeup.cad.sources import PAGING
 from sizeup.cad.store import OPERATOR_MAX, TZ, CadError, assumed
+from sizeup.notify import about
 from sizeup.talkers import spoken
 
 SECTION = "alarms"                         # settings_overrides section (audited under "system")
@@ -1542,9 +1543,10 @@ class Alarms:
         self.log(f"alarms: {'DRILL ' if a['drill'] else ''}ALARM {line(a)}: {a['text']}")
         self._hook(a, PushDecision(True, PUSH_AIRCRAFT))
         if push:
-            self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
-                               "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
-        self.on_change()
+            with about(f"aircraft:squawk-{aid}"):
+                self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
+                                   "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
+            self.on_change()
         return aid
 
     def aircraft_push(self, aid: int, ev: dict) -> None:
@@ -2306,7 +2308,8 @@ class Alarms:
                     note += f" · all clear from {a['clear_by']} at {_hms(a['clear_at'])}"
             self._hook(a, d)
             try:
-                sent = self._push(a, note=note)
+                with about(f"emergency:{aid}"):
+                    sent = self._push(a, note=note)
             except Exception as e:  # noqa: BLE001 - tried again, never left marked as pushed
                 self.log(f"alarms: {aid}: push: {errkind(e)}")
                 sent = False

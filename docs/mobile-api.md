@@ -996,13 +996,18 @@ and `items`, 1 to 20 of:
 |---|---|
 | `push_id`, `rev` | the alert's `sizeup.id` and `sizeup.rev` |
 | `sent_at` | as the payload said, on the hub's clock |
-| `received_at` | or null: when iOS woke the app for this alert, on the phone's clock |
+| `received_at` | or null: when iOS woke the app for this alert, or told the app on screen of it, on the phone's clock |
+| `received_by` | optional: `"screen"` or `"wake"`, which of the two; missing or null: `"wake"`. Only for a hub with `alert_arrivals` |
 | `delivered_at` | or null: iOS's own date on the alert, still in Notification Center when the app next ran, or as it was tapped or a button on it was used, phone's clock |
 
-- **`received_at` is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
+- **`received_by` `"screen"`** (#1764): the app was open on screen and iOS told it of the alert as it came, any kind:
+  the time it arrived. Any other value than the two: `received_at` is not counted, and the rest of the item is.
+- **`received_at` of a wake-up is an upper bound** on when the alert arrived: iOS may wake the app late. Only `dispatch`, `emergency`
   and `aircraft` carry `content-available`. There is none after a force quit or with Background App Refresh off. Null does
   not mean the alert did not arrive.
-- **`delivered_at` is when iOS says the alert was delivered**, not when anyone saw or heard it. An alert that is tapped,
+- **`delivered_at` is iOS's own date on the alert**, not when anyone saw or heard it. By our numbers (under a second for
+  phones that were out of reach too) it is most likely when Apple took the alert, not when the phone had it. That is an
+  inference: Apple's documentation doesn't say so. Health calls it "at Apple". An alert that is tapped,
   or has a button on it used, leaves Notification Center, and the app takes iOS's date from that. There is none for an
   alert cleared, or replaced (a later `rev`), before the app ran, so what is reported leans to alerts tapped or left
   unread. Null does not mean the alert did not arrive.
@@ -1017,7 +1022,8 @@ it keeps the `rev` after a refusal, but after a publish whose outcome isn't know
 an item it doesn't find, one of a drill or a test, and one with neither time or a time that makes no sense once
 `clock_offset` is taken off: more than 2 s before `sent_at`, or over an hour after it. A time up to 2 s before counts as
 `sent_at`, for clocks and iOS's rounding, or the fastest alerts would be thrown away. Each send counts once, also across
-a restart: a later report fills in a time that was missing and never overwrites one. A later item with a time that makes
+a restart: a later report fills in a time that was missing and never overwrites one, but for a `"screen"` time, which replaces
+a `"wake"` one. A later item with a time that makes
 no sense is dropped whole, and what was kept stays.
 
 **Kept, 30 days:** the alert's kind, the seconds taken, its level, the app's version (of the sign-in, at the first
@@ -1025,10 +1031,18 @@ report) and the UTC day it was sent. While the send is in the 2-day log, the log
 alert; after that (or once the phone is unregistered) a kept row has only the kind, level, app version, the day and the
 seconds taken: not the person, the device, the title, the address or the incident. On a day with one alert of a kind, or
 when one person has that app version, who or which call it was can be inferred. Admins read it on Health: median and
-slowest per kind over the last 7 days, `received_at` and `delivered_at` apart, as they do not mean the same.
+slowest per kind over the last 7 days: "arrived" (`"screen"` only), "at Apple" (`delivered_at`) and "woken" apart, as
+they do not mean the same.
+
+**The steps before that** (#1764), in the same Health row, medians: heard (the transmission's end, or the phone ring), its
+words there, the alert raised, and from then the app's alert sent (handed to SNS) and taken (SNS's answer) next to ntfy's
+sent and answered. What the hub doesn't know is left out: a county feed's call was not heard, a ring's ntfy comes from the
+device. One row per alert in `push_steps` (kind, UTC day, seconds), the first phone's send, no drill or test, 30 days.
+Only in memory for its first 30 s: a restart then loses it.
 
 **Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app
-that does not see the flag in `GET /api/v1/meta` sends nothing.
+that does not see the flag in `GET /api/v1/meta` sends nothing. `alert_arrivals` there is on whenever `alert_times` is, and
+says that this hub reads `received_by` (one without it answers 400 to an item that has it).
 
 **As built.** The log is `push_sends` and the kept times `push_times`, both in hub.sqlite, written only with the flag on.
 A send is logged once its outcome is recorded and its slot freed, best effort (`push: send not logged` in the hub's
@@ -2450,7 +2464,7 @@ the dispatchers use. Every change stays inert or harmless to the browser console
 | Safeguard | Where |
 |---|---|
 | Master switch, off by default | `[mobile] enabled = false` ([cloud.md](cloud.md#the-apps-api-switches-mobile-619)). Off: every `/api/v1/*` path but `GET /api/v1/meta` is a 404 in v1's envelope; no database, token key or push is touched. Read once at start from the config: a change needs a restart (a Settings-backed switch, like intel's policy, is the planned follow-up) |
-| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, map_objects, map_outlines, map_base (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), `map_base` (with `auth`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
+| Per-feature flags | `meta.features`: auth, reads, stream, push, media, responders, documents, site_info, auto_answers, profiles, response_location, alert_times, alert_arrivals, map_objects, map_outlines, map_base (there is no writes flag: see Scope), each off until proven, and switched on by `[mobile] features`, which accepts `auth`, `reads`, `stream` (only together with `auth`), `responders` (with `auth`), `media` (with `auth`), `listen` (with `media`), `rig_choice` (with `responders`) `incoming_page` (with `auth` and `push`) `documents` (with `auth`) and `site_info` (with `documents`), `profiles`, `alert_times` (with `auth` and `push`), `map_objects` (with `reads`), `map_base` (with `auth`), plus `auto_answers` (with `responders`); each later feature's pull request adds its own. A route names its flag (`routes.py`); flag off = as if absent. A test enforces that every route declares its flag and who may call it |
 | A v1 failure stays in v1 | `handler.respond` runs every route inside one try/except: the exception class is logged (never a token, header or body) and the answer is a 500 in v1's envelope |
 | Caps | v1's share of concurrent requests (a signed-in request over it waits up to 2 s, at most 512 at once, then 503 busy; the port queues 512 connections: an alert opens every phone at once, `tools/mobile_burst.py`). **The app, on a 503, 429 or a dropped connection, tries again after `Retry-After` plus a random 0 to 1 s, backs off to 5 s, keeps what it had, and never reads it as "no calls"**; per-principal token buckets (reads 10/s burst 30, writes 2/s burst 10: 429 + `Retry-After`; no principal: per address), 2 streams per device and a cap on all (`max_streams`); in memory, no thread, no database work |
 | Console unchanged | `tests/test_console_pin.py` pins the `/api/cad`, `/api/station` and `/healthz` route tables and sample responses |

@@ -26,6 +26,7 @@ Fail closed: no platform application, no sign-in, the `push` feature off or not 
 sent. "accepted" means SNS took it; nothing here knows what reached a phone."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import re
@@ -79,9 +80,11 @@ TIMES_SHOWN_S = 7 * 86400
 EARLY_S = 2.0
 LATE_S = 3600.0
 TIMES_WAIT_S = 0.2                                    # a phone's report waits this long for a busy database, then 503
-TIMES_HINT = ("From the hub's send to the phone, last 7 days: median / slowest (how many). Received: iOS woke the app, "
-              "so the alert arrived by then. Delivered: iOS's date on an alert still listed when the app next ran, so "
-              "mostly ones tapped or left unread. Not the same measure; neither says anyone saw or heard it")
+STEPS_AFTER_S = 30.0                                  # an alert's steps are put together this long after its first
+STEPS_MAX_S = 600.0                                   # a step further from the alert than this is no step of it
+TIMES_HINT = ("Last 7 days. Each step's median after the one before; sent, taken and answered after the alert was raised "
+              "(how many). From the send: median / slowest (how many). Arrived: the app was on screen. At Apple: iOS's own "
+              "date on the alert. Woken: iOS woke the app, maybe long after.")
 WAITING = ("notice", "not_ours")           # skipped until the alarm becomes one to tell
 PRESS_AGAIN_S = 120.0                      # between two critical sounds for one person's incoming pages
 ASK_AGAIN_S = 5.0                          # a queued alarm that should not alert just now
@@ -177,6 +180,8 @@ class PushService:
         self.notice = notice                   # is that incident a notice: its alert offers Acknowledge instead (#1349)
         self.timing = timing                   # are alert times kept (`alert_times`, #1431)
         self._times_pruned = 0.0
+        self._steps: dict[str, dict] = {}      # alert -> when it was sent and taken, until they are kept (_keep_steps)
+        self._steps_lock = threading.Lock()
         self.sns, self.critical_on, self.clock, self.log = sns, bool(critical_on), clock, log
         self.active = active or (lambda: False)
         self.settings = settings or (lambda: {})
@@ -505,6 +510,7 @@ class PushService:
             self._tick()
         finally:                        # (last: after the pick, with no phone registered, and with push switched off)
             self._prune_times()
+            self._keep_steps()
 
     def _tick(self) -> None:
         self._write_due()                          # (before the check below: a draining hub sends nothing, but keeps)
@@ -584,7 +590,8 @@ class PushService:
             if now - self._times_pruned <= 3600 or self._stop.is_set() or self.draining() or not self.store.writable():
                 return
             self._times_pruned = now - 3540            # (a failure is tried again in a minute)
-            for table, column, keep in (("push_sends", "sent_at", KEEP_S), ("push_times", "day", TIMES_KEEP_S)):
+            for table, column, keep in (("push_sends", "sent_at", KEEP_S), ("push_times", "day", TIMES_KEEP_S),
+                                        ("push_steps", "day", TIMES_KEEP_S)):
                 if self.store.has(table) and self.store.one(f"SELECT 1 AS x FROM {table} WHERE {column} < ? LIMIT 1",
                                                             (now - keep,)):
                     self.store.run_briefly(f"DELETE FROM {table} WHERE {column} < ?", (now - keep,))
@@ -1112,6 +1119,7 @@ class PushService:
             view["sent_at"] = round(self.clock(), 3)   # this attempt's own, a retry's too
             self._client().publish(phone["endpoint"], payload.message(view, level, phone["env"]),
                                    payload.attributes(view, level, phone["env"], self.clock()))
+            view["taken_at"], view["alert"] = self.clock(), key[0]
         except snsmod.SnsError as e:
             if joins and not (snsmod.transient(e) or e.code == "BadAnswer"):
                 self.store.run("UPDATE push_given SET step = ? WHERE device_id = ? AND call = ?",
@@ -1160,6 +1168,8 @@ class PushService:
         effort: whatever fails here, no send fails, waits or goes again for it. Never raises."""
         try:
             if self.timing():
+                if view.get("taken_at") and not (view["drill"] or view["test"]) and payload.phase(view) == "new":
+                    self._step(view["alert"], app=(view["sent_at"], view["taken_at"]))
                 self.store.run_briefly(          # (only for a phone still registered: none comes back after unregister)
                     "INSERT OR IGNORE INTO push_sends (device_id, push_id, rev, sent_at, kind, level, drill, test) "
                     "SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM push_phones WHERE device_id = ?",
@@ -1170,6 +1180,47 @@ class PushService:
                 self.log(f"push: send not logged: {type(e).__name__}")
             except Exception:  # noqa: BLE001
                 pass
+
+    def ntfy_told(self, alert: str, queued: float, sent: float, answered: float) -> None:
+        """ntfy took its push about this alert (notify.py on_told, on its thread): only remembered here."""
+        if self.timing() and self.active():
+            self._step(alert, ntfy=(sent, answered), queued=queued)
+
+    def _step(self, alert: str, **times) -> None:
+        """The first of each counts: the phones of a call are sent to side by side."""
+        with self._steps_lock:
+            mine = self._steps.setdefault(alert, {"since": self.clock()})
+            for k, v in times.items():
+                mine.setdefault(k, v)
+
+    def _keep_steps(self) -> None:
+        """One row for each alert sent a moment ago (#1764). By then its page is on the call. Best effort: a restart
+        before that loses them. What was kept is remembered a while, so that a phone told later is no second alert."""
+        now = self.clock()
+        with self._steps_lock:
+            self._steps = {a: m for a, m in self._steps.items() if now - m["since"] < STEPS_MAX_S}
+            due = [(a, m) for a, m in self._steps.items() if "kept" not in m and now - m["since"] >= STEPS_AFTER_S]
+            for _, m in due:
+                m["kept"] = True
+        for alert, m in due:
+            try:
+                got = sources.moments(self.cad, alert)
+                raised = got and (m.get("queued") if alert.startswith("aircraft:") else None) or got and got["raised"]
+                if not raised or not self._may_send():
+                    continue
+                steps = [None if t is None else t - raised for t in (got["heard"], got["text"], *m.get("app", (None, None)),
+                                                                    *m.get("ntfy", (None, None)))]
+                # before it: how long before (a button is raised while it is still being heard: no step)
+                steps = [None if s is None or not -1.0 <= s <= STEPS_MAX_S else round(max(0.0, s), 3)
+                         for s in (*(None if s is None else -s for s in steps[:2]), *steps[2:])]
+                if any(s is not None for s in steps[2:]):
+                    self.store.run_briefly("INSERT INTO push_steps (id, kind, day, heard_s, text_s, app_sent_s, app_taken_s, "
+                                           "ntfy_sent_s, ntfy_taken_s) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                           (secrets.randbits(62), alert.partition(":")[0], int(raised // 86400) * 86400,
+                                            *steps))
+            except Exception as e:  # noqa: BLE001 - only a measure
+                with contextlib.suppress(Exception):
+                    self.log(f"push: steps not kept: {type(e).__name__}")
 
     def take_times(self, device_id: str, clock_offset: float, items: list[dict]) -> None:
         """What a phone says of alerts it was sent (PUT /me/alert-times; the items are the schema's). An item counts
@@ -1199,8 +1250,11 @@ class PushService:
                            args)
         if s is None:
             return
+        by = it.get("received_by") or "wake"
         took = [None if it[k] is None else round(it[k] - clock_offset - s["sent_at"], 3)
                 for k in ("received_at", "delivered_at")]
+        if by not in ("screen", "wake"):           # (a newer app's word: that time says nothing we can count)
+            took[0], by = None, "wake"
         if took == [None, None] or any(t is not None and not -EARLY_S <= t <= LATE_S for t in took):
             return
         row = s["kept"]
@@ -1208,38 +1262,64 @@ class PushService:
             row = secrets.randbits(62)
             if not self.store.run(f"UPDATE push_sends SET kept = ? WHERE {where} AND kept IS NULL", (row, *args)):
                 return
-        self.store.run("INSERT INTO push_times (id, kind, level, app_version, day, received_s, delivered_s) VALUES "
-                       "(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                       "received_s = COALESCE(received_s, excluded.received_s), "
+        # (on screen is when it came, a wake-up maybe long after: the first replaces the second, never the other way)
+        better = "(received_s IS NULL OR (excluded.received_by = 'screen' AND received_by != 'screen'))"
+        self.store.run("INSERT INTO push_times (id, kind, level, app_version, day, received_s, delivered_s, received_by) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                       f"received_by = CASE WHEN excluded.received_s IS NOT NULL AND {better} THEN excluded.received_by "
+                       "ELSE received_by END, "
+                       f"received_s = CASE WHEN excluded.received_s IS NOT NULL AND {better} THEN excluded.received_s "
+                       "ELSE received_s END, "
                        "delivered_s = COALESCE(delivered_s, excluded.delivered_s)",
                        (row, s["kind"], s["level"], version, int(s["sent_at"] // 86400) * 86400,
-                        *(None if t is None else max(0.0, t) for t in took)))
+                        *(None if t is None else max(0.0, t) for t in took), by if took[0] is not None else "wake"))
 
     def time_rows(self) -> list[dict]:
-        """Health's rows of how fast alerts reach the phone, one per kind (admins only), over the last 7 UTC days; []
+        """Health's rows of how fast alerts go and arrive, one per kind (admins only), over the last 7 UTC days; []
         while the flag is off or with nothing to show. Read aside: never behind a send's lock."""
         try:
             if not (self.active() and self.timing()):
                 return []
             with self.store.aside() as q:
-                if not q("SELECT 1 AS x FROM sqlite_master WHERE name = 'push_times'"):
-                    return []
+                tables = {r["name"] for r in q("SELECT name FROM sqlite_master WHERE type = 'table'")}
                 first = (int(self.clock() // 86400) - TIMES_SHOWN_S // 86400 + 1) * 86400
-                rows = q("SELECT kind, received_s, delivered_s FROM push_times WHERE day >= ?", (first,))
-            got: dict[str, dict] = {}
-            for r in rows:
-                mine = got.setdefault(r["kind"], {"received": [], "delivered": []})
-                for k in ("received", "delivered"):
-                    if r[f"{k}_s"] is not None:
-                        mine[k].append(r[f"{k}_s"])
-            return [{"key": f"push_times_{kind}", "label": f"Alert time: {kind}", "at": None, "untimed": True,
-                     "state": "ok", "title": TIMES_HINT,
-                     "why": " · ".join(f"{k} {statistics.median(v):.1f} / {max(v):.1f} s ({len(v)})"
-                                       for k in ("received", "delivered") if (v := got[kind][k]))}
-                    for kind in KINDS if kind in got]
+                # (* : a hub that has not written yet since its update has no received_by there)
+                rows = q("SELECT * FROM push_times WHERE day >= ?", (first,)) if "push_times" in tables else []
+                steps = q("SELECT * FROM push_steps WHERE day >= ?", (first,)) if "push_steps" in tables else []
+            out = []
+            for kind in KINDS:
+                why = self._steps_line([r for r in steps if r["kind"] == kind])
+                mine = [r for r in rows if r["kind"] == kind]
+                screen = [r for r in mine if r.get("received_by") == "screen"]
+                for word, key, of in (("arrived", "received_s", screen), ("at Apple", "delivered_s", mine),
+                                      ("woken", "received_s", [r for r in mine if r not in screen])):
+                    if v := [r[key] for r in of if r[key] is not None]:
+                        why.append(f"{word} {statistics.median(v):.1f} / {max(v):.1f} s ({len(v)})")
+                if why:
+                    out.append({"key": f"push_times_{kind}", "label": f"Alert time: {kind}", "at": None, "untimed": True,
+                                "state": "ok", "title": TIMES_HINT, "why": " · ".join(why)})
+            return out
         except Exception as e:  # noqa: BLE001
             return [{"key": "push_times", "label": "Alert times", "at": None, "untimed": True, "state": "error",
                      "why": type(e).__name__}]
+
+    @staticmethod
+    def _steps_line(rows: list[dict]) -> list[str]:
+        """The steps as Health says them: "heard to text 5.1 s, to raised 0.9 s (4)", "app sent 0.02, taken 0.11 s (8)"."""
+        out = []
+        both = [(r["heard_s"] - r["text_s"], r["text_s"]) for r in rows if r["heard_s"] is not None and r["text_s"] is not None]
+        alone = [r["heard_s"] for r in rows if r["heard_s"] is not None and r["text_s"] is None]
+        if both:
+            a, b = (statistics.median(v) for v in zip(*both))
+            out.append(f"heard to text {a:.1f} s, to raised {b:.1f} s ({len(both)})")
+        elif alone:
+            out.append(f"heard to raised {statistics.median(alone):.1f} s ({len(alone)})")
+        for way, word in (("app", "taken"), ("ntfy", "answered")):
+            if got := [(r[f"{way}_sent_s"], r[f"{way}_taken_s"]) for r in rows
+                       if r[f"{way}_sent_s"] is not None and r[f"{way}_taken_s"] is not None]:
+                a, b = (statistics.median(v) for v in zip(*got))
+                out.append(f"{way} sent {a:.2f}, {word} {b:.2f} s ({len(got)})")
+        return out
 
     def _retry(self, key, error: str) -> None:
         row = self._row(key)

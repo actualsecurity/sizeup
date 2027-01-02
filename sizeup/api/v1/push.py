@@ -9,7 +9,7 @@ import math
 from sizeup.push import service as svc
 
 MAX_BODY = 4096                    # (20 alert times of the longest push_id fit)
-ITEM_KEYS = {"push_id", "rev", "sent_at", "received_at", "delivered_at"}
+ITEM_KEYS = {"push_id", "rev", "sent_at", "received_at", "delivered_at"}       # (and maybe received_by, whatever it says)
 MAX_ITEMS = 20
 
 
@@ -99,7 +99,7 @@ def _text(v, most: int) -> bool:
 
 def _item(it) -> bool:
     """AlertTimesWrite's item."""
-    return (isinstance(it, dict) and set(it) == ITEM_KEYS and _text(it["push_id"], 64)
+    return (isinstance(it, dict) and set(it) - {"received_by"} == ITEM_KEYS and _text(it["push_id"], 64)
             and isinstance(it["rev"], int) and not isinstance(it["rev"], bool) and 1 <= it["rev"] <= 1e15
             and _number(it["sent_at"]) and all(it[k] is None or _number(it[k]) for k in ("received_at", "delivered_at")))
 

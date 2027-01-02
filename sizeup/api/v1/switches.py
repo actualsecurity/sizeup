@@ -16,7 +16,7 @@ FEATURES = ("auth", "reads", "stream", "push", "media", "responders", "incoming_
             "listen", "documents", "site_info", "auto_answers",
             "profiles", "area", "dispatching", "listen_clips",
             "response_location", "rig_follow", "chief_cars",
-            "driver_lists", "manning", "alert_times", "rig_signs",
+            "driver_lists", "manning", "alert_times", "alert_arrivals", "rig_signs",
             "map_objects", "map_outlines",
             "map_base")
 
@@ -46,7 +46,8 @@ class Switches:
             on = self._features()
         except Exception:
             on = {}
-        return {f: on.get(f) is True for f in FEATURES}
+        # alert_arrivals has no switch of its own: this hub reads received_by wherever it reads alert times (#1764)
+        return {f: on.get("alert_times" if f == "alert_arrivals" else f) is True for f in FEATURES}
 
     def allows(self, flag: str) -> bool:
         """May a route needing `flag` be served? "" = no flag (meta, which the handler lets through with mobile off)."""

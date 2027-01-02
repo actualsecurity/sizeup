@@ -706,6 +706,38 @@ def radio(cad, now: float, since: float) -> list[Alert]:
     return out
 
 
+def moments(cad, alert: str) -> dict | None:
+    """When an alert was raised, what it came from was heard (the transmission's end, a ring) and its words were there,
+    each None when the hub doesn't know; None: no such row, or a drill. By the alert's id; only reads (#1764)."""
+    kind, _, num = alert.partition(":")
+    squawk = num.startswith("squawk-")
+    num = int(num.removeprefix("squawk-"))
+    one, t = cad.store.one, None
+    if kind == "emergency" or squawk:
+        r = one("SELECT created_at AS raised, traffic_id, drill FROM alarms WHERE id = ?", (num,))
+        t = None if r is None or squawk else one("SELECT end, text_at FROM radio_traffic WHERE id = ?", (r["traffic_id"],))
+    elif kind == "dispatch":
+        r = one("SELECT created_at AS raised FROM incidents WHERE id = ?", (num,))
+        t = one("SELECT t.end, t.text_at FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id "
+                "JOIN incidents i ON i.id = l.incident_id WHERE l.incident_id = ? AND l.why = 'page' AND i.source = ? "
+                "ORDER BY t.start LIMIT 1", (num, PAGE_SOURCE))
+    elif kind == "prealert":
+        r = one("SELECT received_at AS raised, at AS end, NULL AS text_at, test AS drill FROM prealerts WHERE id = ?", (num,))
+        t = r
+    elif kind == "aircraft":
+        r = one("SELECT (SELECT MIN(at) FROM airport_due WHERE alert_id = a.id) AS raised, data FROM airport_alerts a "
+                "WHERE id = ?", (num,))
+        r = r and dict(r, drill=json.loads(r["data"] or "{}").get("drill"))
+    else:
+        r = one("SELECT pushed_at AS raised, traffic_ids FROM intel_events WHERE id = ?", (num,))
+        ids = json.loads(r["traffic_ids"] or "[]") if r else []
+        t = one(f"SELECT end, text_at FROM radio_traffic WHERE id IN ({', '.join('?' * len(ids))}) AND text_at <= ? "
+                "ORDER BY text_at DESC LIMIT 1", (*ids, r["raised"])) if ids and r["raised"] else None
+    if r is None or r.get("drill"):
+        return None
+    return {"raised": r["raised"], "heard": t and t["end"], "text": t and t["text_at"]}
+
+
 READERS = (dispatches, prealerts, alarms, airport, radio)
 
 

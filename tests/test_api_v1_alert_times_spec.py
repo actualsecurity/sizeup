@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from openapi_spec_validator import validate
 
+from sizeup.api.v1 import push
 from tests import openapi_spec as oas
 from tests.test_api_v1_responders_spec import errors, load
 
@@ -31,3 +32,13 @@ def test_a_phone_can_send_only_a_short_list_of_times():
                   [{**item, "sent_at": None}]):
         assert errors(schema, {**good, "items": items}), items
     assert errors(schema, {**good, "device": "x"}) and errors(schema, {"items": [item]})
+
+
+def test_an_item_may_say_how_its_time_was_taken():
+    schema = load("schemas/AlertTimesWrite.yaml")
+    good = load("examples/AlertTimesWrite.yaml")
+    item = good["items"][0]
+    for by in ("screen", "wake", None, "other"):
+        assert not errors(schema, {**good, "items": [{**item, "received_by": by}]})
+        assert push._item({**item, "received_by": by})
+    assert not push._item({**item, "received_by": "screen", "device": "x"})

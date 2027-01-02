@@ -71,6 +71,7 @@ from typing import Callable
 
 from sizeup.logerr import kind as errkind
 from sizeup.cad.store import TZ, CadError, OPERATOR_MAX, OPEN
+from sizeup.notify import about
 
 SOURCES = {"atc": "HPN ATC", "adsb": "ADS-B", "radio": "60 Control"}
 KEEP_S = 90 * 24 * 3600
@@ -264,7 +265,8 @@ class AirportAlerts:
             if new and a.join_event:
                 out = self._join_open_event(out)
         if new and a.push:
-            sent = self._push(out)                     # ntfy first: nothing of the app's stands before it
+            with about(f"aircraft:{out['id']}"):
+                sent = self._push(out)                     # ntfy first: nothing of the app's stands before it
             out = self._due(out)
             if sent:
                 out = self._pushed(out)
