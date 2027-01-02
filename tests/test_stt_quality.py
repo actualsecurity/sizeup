@@ -114,6 +114,18 @@ def test_whispers_stock_phrases_and_bare_punctuation():
     assert Q.assess("...", 2.0) == "no_words" and Q.assess("", 2.0) == ""
 
 
+def test_a_whispers_thank_you_alone_is_filler_amazons_and_one_with_more_words_stand():
+    """(#1731) what a whisper writes on noise and on words it can't make out."""
+    for m in ("large-v3-turbo-q5_0 (GPU gpu-1)", "whisper.bin", "small.en-q5_1 (station st-1)"):
+        for t in ("Thank you.", "Thanks!", "Thank you very much.", "Thank you. Thank you."):
+            assert Q.assess(t, 2.0, model=m) == "filler", (m, t)
+        for t in ("Thank you, Engine 60.", "Received, thank you.", "10-4.", "Okay."):
+            assert Q.assess(t, 2.0, model=m) == "", (m, t)
+    for m in ("aws-transcribe", "qwen3-asr-1.7b-q8_0 (GPU gpu-1)", ""):
+        assert Q.assess("Thank you.", 2.0, model=m) == "", m
+    assert "filler" in Q.REQUEUE and Q.label("filler") == "Unclear (stock phrase)"
+
+
 @pytest.mark.parametrize("text,seconds", CLEAN)
 def test_real_radio_shapes_stand(text, seconds):
     assert Q.assess(text, seconds) == ""
@@ -159,6 +171,35 @@ def test_a_gpu_workers_loop_is_unclear_never_the_text_and_aws_is_asked_once(tmp_
         db = sqlite3.connect(Path(hub.app.cfg.cad_db))
         hist = db.execute("SELECT COUNT(*) FROM radio_traffic WHERE text LIKE '%out of the out of the%'").fetchone()[0]
         assert hist == 0                                    # the loop was never a row's text
+    finally:
+        w.stop_after_hub(hub)
+        fake.close()
+
+
+def test_a_gpu_whispers_thank_you_is_never_the_text_and_aws_is_asked_once(tmp_path, monkeypatch):
+    """(#1731) the words it hid are read by another engine."""
+    patient_budgets(monkeypatch)             # (a loaded box: the worker claims late, never "unclaimed" first)
+    fake = FakeTranscribe(phrases={500: AWS_TEXT})
+    hub = HubRun(hub_cfg(tmp_path, **aws_cfg(fake)))
+    token = hub.app.hub.workers.add("gpu-1", "Test box")
+    # (in a claim the whole time, as a real worker: a pre-alert clip arriving between two claims goes straight to AWS)
+    w = FakeWorker(hub.url, token, text="Thank you.", wait_s=LONG_POLL_S).start()
+    asked = []
+    real = hub.app.aws.submit
+    hub.app.aws.submit = lambda key, job, pcm: asked.append((job.id, job.rerun)) or real(key, job, pcm)
+    try:
+        auto(hub, "FG1")                                   # (a GPU worker first: Auto · priority, #896)
+        assert wait(lambda: hub.app.sttpool.ready_forced(URGENT)[0], 5)
+        send(hub, pending_event("FG1-9", seconds=2.0))
+        # the worker's filler lands unclear: no text, its words apart, then AWS's answer (asked once) is the text
+        assert wait(lambda: row(hub, "FG1-9").get("text") == AWS_TEXT + ".", 30), row(hub, "FG1-9")
+        assert asked == [("FG1-9", True)]
+        r = row(hub, "FG1-9")
+        assert r["status"] == "done" and r["quality"] == "" and r["unclear_text"] == ""    # clean words clear the flag
+        assert wait(lambda: len(hub.app.stt_runs.of("FG1-9")) == 2, 5)
+        runs = hub.app.stt_runs.of("FG1-9")
+        assert [(x["engine"], x["status"]) for x in runs] == [("gpu-worker", "unclear"), ("aws", "done")]
+        assert runs[0]["text"] == "Thank you." and runs[0]["worker"] == "gpu-1"
     finally:
         w.stop_after_hub(hub)
         fake.close()
@@ -309,3 +350,14 @@ def test_another_systems_row_turning_unclear_is_told_to_the_context_hook(tmp_pat
                           unclear_text="flim flam " * 20))
     c.record_traffic(ctx("metro-u2", clock.t - 5, ""))                                  # no text, not unclear: nothing
     assert calls["context"] == ["metro-u1", "metro-u1"]
+
+
+def test_a_whispers_thank_you_as_the_other_engines_words_is_no_alternative(tmp_path):
+    """(#1731) "both": the alternative beside the text, checked with its own model's name."""
+    from types import SimpleNamespace as NS
+
+    from sizeup.app import App
+    me = NS(forwarding=lambda: False)
+    for model, text in (("whisper.bin", ""), ("aws-transcribe", "Thank you.")):
+        alt = App._screen_alt(me, None, {"text": "Thank you.", "model": model})
+        assert alt == {"text": text, "model": model}

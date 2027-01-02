@@ -169,7 +169,7 @@ def test_a_fixed_address_is_tried_and_put_back_when_it_does_not_work(netfiles):
     assert net.set_fixed("192.0.2.20/24", "192.0.2.1", "192.0.2.53", tried=lambda: True)
     assert net.FIXED.read_text().splitlines() == [
         "[Match]", f"MACAddress={CARD['mac']}", "", "[Network]", "DHCP=no", "Address=192.0.2.20/24", "Gateway=192.0.2.1",
-        "DNS=192.0.2.53"]
+        "DNS=192.0.2.53", "Domains=~."]
     assert not net.TRIAL.exists()
     before = net.FIXED.read_text()
     assert not net.set_fixed("198.51.100.5/24", "198.51.100.1", "198.51.100.1", tried=lambda: False)

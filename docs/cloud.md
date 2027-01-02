@@ -974,6 +974,16 @@ with `409` reason `multi_station_off`, logged once an hour, and shown on Setting
 card. Its hello, status and logs (its own stream) still go through, and its status is shown, nothing more. The refusal of its state
 names the hub's build, and it can ask for its builds pass, so it keeps up to date too.
 
+**A second station that listens.** An admin can let such a station in with **Let it listen** on its row (Settings >
+Platform > Stations, audited; **Stop listening** refuses it again). The hub then takes its posts and nothing it hears
+changes anything: no page, call, push, transcript, live sound or map layer (`sizeup/cloud/listen.py`). Its row shows it
+online with the word "listening". Its events are acked under a cursor of its own and counted per type. What began before
+it was let in is dropped, since a refused station keeps everything and would send it all at once. It is answered with
+`role: "listening"`, the hub's build, so it updates, and without the caps for speech-to-text inputs, the pool and live
+audio. After a Revoke of the primary its events are refused (409) and it holds them: it may be the next primary. If its
+incident adapter runs, its reports are dropped and Health raises a critical alert. Kept in `hub.sqlite` meta
+`station_listen` (`{id: {at, by}}`, none by default); a revoke or a delete ends it, and so does becoming the primary.
+
 `Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
 coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never
 "working" or "idle".
@@ -988,6 +998,17 @@ among those whose token isn't revoked, whichever posts first; it is written down
 (at its start, else at the first station request), and then stays through a revoke. With more than one live station,
 Health and the Stations card say which one the hub takes. A record naming a station
 that has no token yet still stands: Add that id (the card's Add form starts with it). To move the hub to another station: Revoke the old one, then Delete it (which clears the record).
+The new one's outbox may hold what it heard before. Events that began more than 2 min before the old one's Revoke are
+acked and dropped, never applied as new. If the old one was silent by then, it is 2 min before it was last heard, or 12
+min before the Revoke when that was longer ago or this hub process never heard it. In those 2 min both may have sent the
+same page or button. A repeat is better than a loss. Pages are always applied: the old one may have misread it, and a
+second copy joins the call. Phones sound again only if it changes the call's type. A button or a transmission is dropped
+only when it is surely one the old station sent: same channel, moment and known radio, and an alarm raised before the
+Delete. Words the old one never sent go to that alarm.
+An event without a usable time is applied. Its events get a 503 until its first state post says its clock, a minute at
+most. The rule (`hub.sqlite` meta `station_primary_before`) ends once its outbox is empty, when its clock is set (by more
+than 60 s, or before its first post after a reboot), or an hour after its first state post as the hub's station. It
+never applies to the same station added again.
 
 ### Each channel from one station (#1071, step 3: decided, not wired in yet)
 
@@ -2153,7 +2174,10 @@ Each channel has its own speech-to-text model on the GPU workers (`sizeup/sttmod
   radio ID. Another P25 system's clip gives only its
   radios' exact names (its talker text can hold a range's label). The station's own whisper prompt uses the same rules
   on its own radio registry: the hint switches and MRRS names set on the hub reach only what the hub builds. The hub's `[stt] talker_prompt` is `ids`
-  (never `ids+time` until every station runs #736). Context is on or off per model (the ATC whisper's is off by
+  (never `ids+time` until every station runs #736). **A GPU worker's whisper gets no prompt at all** (#1730,
+  `sttpool.Job.public`): that model knows many languages, and with a prompt ("60 Control.") it wrote Icelandic on weak
+  clips, `language=en` or not. A station's own whisper (English only) keeps its prompt, also for a pool job; a list
+  model keeps its list. Context is on or off per model (the ATC whisper's is off by
   default: a prompt raised its repetition loops) and per channel (an A/B). A run keeps its context's hash, length
   and form (`prompt_v`, `prompt_n`, `ctx`), never the content.
 - **AWS:** Amazon Transcribe streaming takes no prompt and no per-request phrases: only a custom vocabulary (or a
