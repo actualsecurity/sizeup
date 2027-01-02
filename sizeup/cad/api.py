@@ -368,7 +368,8 @@ GET  /api/cad/stations                    Settings > Station > Stations (sizeup/
                                           The hub's only; a signed-in admin only
 POST /api/cad/stations                    {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
                                           delete {id} (a revoked one) | listen {id} | stop {id} (a second station let
-                                          in to listen, #1071)}: a signed-in admin only. add / rotate answer
+                                          in to listen, #1071) | carry {unit, station: id | "auto" | "" (the hub's),
+                                          failover?} (a channel given to a station)}: a signed-in admin only. add / rotate answer
                                           {token, status_token} (no-store), the one time they are shown. In the
                                           Settings audit (System) and the person's activity: the action and id, no token
 GET  /api/cad/tapout                      Settings > Platform > Stations > Tapout (sizeup/cloud/tapout.py): the ring
@@ -418,6 +419,8 @@ GET  /api/cad/health                      the hub only, served by server.py: Set
                                           admins only (ADMIN_READS, #203: nobody else sees station health)
 GET  /api/cad/health/copies               the hub only, served by server.py: what each station hears of each channel, while
                                           a second one listens (sizeup/cloud/compare.py report()); admins only
+GET  /api/cad/health/carriers             the hub only, served by server.py: the station each channel is taken from, since when and
+                                          why, the last moves (sizeup/cloud/failover.py report()); admins only
 GET  /api/cad/perf                        the hub only, served by server.py: where the hub's CPU goes, by thread
                                           (sizeup/perf.py, #425), on Settings > Station > Health; admins only (ADMIN_READS).
                                           POST /api/cad/perf/profile {seconds}: a sampled profile (admins; WRITES)
@@ -616,6 +619,7 @@ ADMIN_READS = {
     "/api/cad/notify": "the push topics' names are secret",                  # Settings > Platform > Alerts > Pushes
     "/api/cad/health": "station health is for admins (Settings > Platform > Health)",   # #203: off the header, on an admin tab
     "/api/cad/health/copies": "which station hears a channel better is for admins (Settings > Platform > Stations)",   # server.py
+    "/api/cad/health/carriers": "which station a channel is taken from is for admins (Settings > Platform > Stations)",   # server.py
     "/api/reception": "reception tests are the admins' (Settings > Platform > Stations > Receivers)",          # #410 (server.py serves both)
     "/api/reception/sample": "a reception test's audio is for the admin running it",
     "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Platform > Health)",          # #425 (sizeup/perf.py)

@@ -1,13 +1,14 @@
 // Settings > Station > Stations (sizeup/cloud/stations.py): each station's own token, admins, the hub only.
 // GET /api/cad/stations: the stations (id, name, last used, revoked) and which is the hub's ("primary"); never a token or
-// a hash. POST /api/cad/stations {action: add | rename | rotate | revoke | delete | listen | stop}. The primary's former ids
+// a hash. POST /api/cad/stations {action: add | rename | rotate | revoke | delete | listen | stop | carry}. The primary's former ids
 // ("aliases") are still taken from it. add and rotate answer the new token and its status token, shown here ONCE (kept
 // in this page's memory until Done, never stored) with a copy button. Its own card and poll, so typing is never wiped
 // by another panel's render.
 // Each row also shows the station as the STT workers' rows show a worker (#1069, the hub's Hub.station_live under
 // "live"): state, build vs the hub's (behind), uptime, CPU · mem · disk, dongles, outbox, live lane, error lines in
 // the last hour, and the token it came on. One fact per cell; the details on hover.
-// While a second station listens, a table of what each heard (GET /api/cad/health/copies).
+// While a second station listens, a table of what each heard (GET /api/cad/health/copies), and which one each channel is
+// taken from, an admin's choice (GET /api/cad/health/carriers; POST {action: carry, unit, station}).
 // The id to enrol is the hub's (until multi-station: the primary, "the slot"), never the station's
 // display name: each row shows the [station] id the station's config says (a chip, red when it isn't the slot's), the
 // Add form starts from the slot's id and warns before a token for another id is made, and a station whose requests are
@@ -16,6 +17,7 @@
 const StationsCard = (() => {
   const POLL_MS = 15000;
   const LIVE_S = 30;                       // used this recently: "now"
+  let carry = null;                        // GET /api/cad/health/carriers: which station each channel is taken from
   let heard = null;                        // GET /api/cad/health/copies, while a second station listens
   let card = null, status = null, form = null, reveal = null, timer = null, busy = false, last = null, said = "";
   let idIn = null, nameIn = null, addBtn = null, hint = null, warnP = null, fresh = null, editing = "", prefilled = "";
@@ -187,6 +189,48 @@ const StationsCard = (() => {
       tr.append(cell(others.map((s) => `${s.day.diff > 0 ? "+" : ""}${s.day.diff} ${r.unit}`).join(" / ") || "—",
         others.length ? "t" : "dim", others.map((s) => `${nameOf(s.station)} against the best other: + is better`).join("\n")));
       tr.append(cell(r.best ? nameOf(r.best) : "—", r.best ? "" : "dim", r.why));
+      t.tBodies[0].append(tr);
+    }
+    const wrap = el("div", "tscroll");
+    wrap.append(t);
+    box.append(wrap);
+    return box;
+  }
+
+  // which station each channel is taken from (GET /api/cad/health/carriers): an admin's choice per row
+  function carryTable(d) {
+    const box = el("div", "");
+    box.append(el("h3", "hl-sub", "Taken from"));
+    const nameOf = (id) => {
+      const s = (d.stations || []).find((x) => x.id === id) || {};
+      return s.name || (s.live || {}).name || id;
+    };
+    const t = el("table", "evtable st-carry");
+    const hr = el("tr");
+    for (const h of ["Channel", "Station", "Now", "Since", "Why"]) hr.append(el("th", "", h));
+    t.append(el("thead"), el("tbody"));
+    t.tHead.append(hr);
+    for (const r of carry.rows) {
+      const tr = el("tr");
+      const pick = el("select");
+      pick.setAttribute("aria-label", `Station: ${r.name}`);
+      pick.title = "Auto: the better one, and another while that is down. A station: that one, another only while it is down";
+      const opts = [["", `${nameOf(carry.stations[0])} (default)`], ["auto", "Auto"], ...carry.stations.map((id) => [id, nameOf(id)])];
+      if (r.choice && !opts.some(([v]) => v === r.choice)) opts.push([r.choice, r.choice]);
+      for (const [v, label] of opts) {
+        const o = el("option", "", label);
+        o.value = v;
+        pick.append(o);
+      }
+      pick.value = r.choice;
+      pick.addEventListener("change", () => act({ action: "carry", unit: r.unit, station: pick.value }, ""));
+      const td = el("td", "");
+      td.append(pick);
+      const st = Object.entries(r.states).map(([id, [ok, why]]) => `${nameOf(id)}: ${ok ? "works" : why || "not known"}`);
+      const bad = r.states[r.station] && r.states[r.station][0] === false;
+      const moved = r.moves.map((m) => `${when(m.at)} ${nameOf(m.from)} → ${nameOf(m.to)}: ${m.why}`).join("\n");
+      tr.append(cell(r.name, "", r.unit), td, cell(nameOf(r.station), bad ? "hl-bad" : "", st.join("\n")),
+        cell(r.since ? when(r.since) : "—", r.since ? "t" : "dim", moved), cell(r.why || "—", r.why ? "" : "dim", moved));
       t.tBodies[0].append(tr);
     }
     const wrap = el("div", "tscroll");
@@ -423,10 +467,13 @@ const StationsCard = (() => {
     const wrap = el("div", "tscroll");          // (13 columns: scrolls sideways on a narrow screen, never cut off)
     wrap.append(t);
     const kids = [head, wrap];
-    if (d.primary && (d.stations || []).filter((s) => !s.revoked && !(s.live || {}).listening).length > 1)
+    if (d.primary && !(carry && carry.on) && (d.stations || []).filter((s) => !s.revoked && !(s.live || {}).listening).length > 1)
       kids.push(el("p", "dim small", `The hub takes ${d.primary} only: multi-station isn't on yet`));
     if (said) kids.push(el("p", "dim small", said));
     if (heard && heard.on && (d.stations || []).some((s) => (s.live || {}).listening)) kids.push(heardTable(d));
+    // (not while a choice is open: the poll would close it)
+    const open = document.activeElement && document.activeElement.closest && document.activeElement.closest(".st-carry");
+    if (carry && carry.rows.length) kids.push(open && status.contains(open) ? open.parentNode.parentNode : carryTable(d));
     kids.push(el("p", "dim small", `hub.sqlite · ${when(d.at)}`));
     status.replaceChildren(...kids);
     // the hub's station isn't on the list yet: its id is the one to add (it must be exactly that); until
@@ -454,6 +501,8 @@ const StationsCard = (() => {
         const h = on ? await fetch("/api/cad/health/copies", { headers: { Accept: "application/json" }, cache: "no-store" })
           .catch(() => null) : null;
         heard = h && h.ok ? await h.json() : on ? heard : null;
+        const c = await fetch("/api/cad/health/carriers", { headers: { Accept: "application/json" }, cache: "no-store" }).catch(() => null);
+        carry = c && c.ok ? await c.json() : null;
         card.hidden = false;
         if (!editing) render();
       }

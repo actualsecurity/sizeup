@@ -17,6 +17,9 @@ The hub takes from it
               budget drops them (or it is the primary)
     jobs, builds, logs, metrics    as any station's; its job queue is its own, and nothing is put there
 
+Once an admin gives a channel to a station (failover.py), a listening station's events are decided (choice.py) and applied or
+not, and one that can carry such a channel gets work and update turns (Hub.taken). The rest of this stays as it is.
+
 Its old outbox. A refused station keeps its events, without an age limit (sizeup/cloud/outbox.py drops audio only), and
 sends them all once it is let in. What began before that is acked, counted and dropped. Its own time decides, corrected by
 its clock's skew; without a usable time (none, one still to come, or its clock not known: no state post to this process
@@ -213,6 +216,10 @@ class Listen:
             return got
         epoch, events, rejected = got
         now = time.time()
+        on = hub.failover.on()                   # (a channel is given to a station: what it hears may be applied)
+        if on and events and hub.failover.waits(me, now):
+            return h._json(503, {"error": "the station's clock isn't known yet: send it again after a state post"})
+        applied = 0
         skew = me.skew if me.skew_known else None
         compared: list[dict] = []
         types: dict[str, int] = {}
@@ -225,9 +232,18 @@ class Listen:
                 return hub._other_station(p)     # (nothing acked: it holds them)
             if not took_over:
                 hub._epoch(me, epoch)
+                kept = hub.failover.due(now) if on else 0
                 for seq, _i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                     if seq <= me.seq:
+                        if on and (me.epoch, seq) in me._rejections:
+                            rejected.append(dict(me._rejections[(me.epoch, seq)], i=_i))
                         continue                 # (delivered before)
+                    if on and not str(ev.get("type")).startswith(SOURCE) and (
+                            (t := began(ev, skew, now)) is None or t >= since):
+                        applied += hub._one(me, p, seq, _i, ev, skew, now, rejected) or 0       # (compared there too)
+                        me.seq = seq
+                        types[str(ev.get("type"))[:40]] = types.get(str(ev.get("type"))[:40], 0) + 1
+                        continue
                     me.seq = seq
                     kind = str(ev.get("type"))[:40]
                     types[kind] = types.get(kind, 0) + 1
@@ -243,10 +259,15 @@ class Listen:
                         hub._save_cursor(hub._primary)     # (the older builds' keys still say this one's: the primary's now)
                     hub._save_cursor(me)
                 except Exception:                # (not the leader: nothing acked, all of it comes again)
-                    me.epoch, me.seq = was
+                    if not on:
+                        me.epoch, me.seq = was
                     raise
+                if applied or kept:
+                    hub.app.sync()
         if took_over:
             return self._as_primary("events", raw, headers, p)
+        if applied or kept:
+            hub._primary.live.on_change()
         with self._lock:
             c = self._counts(me.id, since)
             first = old and not c["old"]
@@ -267,5 +288,5 @@ class Listen:
                 except (TypeError, ValueError):
                     audio = None
                 hub.compare(me, ev["type"], ev["data"], audio)
-        return h._json(200, {"ok": True, "acked": me.seq, "applied": 0, **({"rejected": rejected} if rejected else {}),
+        return h._json(200, {"ok": True, "acked": me.seq, "applied": applied, **({"rejected": rejected} if rejected else {}),
                              **self._want()})

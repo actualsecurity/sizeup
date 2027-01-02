@@ -31,6 +31,7 @@ SIZE_PROPS = re.compile(r"^(font|font-size|line-height|(min-|max-)?(height|block
 
 # Classes the scripts and the page use as hooks or states only (looked up, toggled, or data), not styled.
 HOOKS = {
+    "st-carry",       # ... which station each channel is taken from, the same
     "st-heard",       # the table of what each station heard (stations.js), found by its test
     "console-only", "board-only", "ro-ok", "in-settings", "modal", "stale", "ro-dispatch", "ro-settings", "access", "unset",
     "boot", "active", "blocked", "on", "off", "open", "folded", "fold", "collapsed", "sel", "warn", "ok", "err", "info",

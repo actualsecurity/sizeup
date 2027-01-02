@@ -79,6 +79,8 @@ notice when it clears:
                   operator's override for a false positive, to be removed)
     adapter_twice:<id>  a listening station (sizeup/cloud/listen.py) sends incident-source events: its        critical
                   adapter polls beside the primary's. Dropped, never applied
+    no_carrier:<unit>  a channel given to a station (sizeup/cloud/failover.py) whose carrier doesn't work,    critical
+                  with no other to take it, for UNCOVERED_S
     tapout:<what> the ring detector posting to the hub (sizeup/prealert.py health_alert): detector (stuck or   critical
                   not armed) and ntfy (the crew page refused) are critical; page:<ring> (a ring not paged), silent and fault are warnings
 
@@ -268,7 +270,7 @@ REPLICA_STALE = 3.0         # the Replicas row says "stale" when the last check 
 
 def hub_own(key: str) -> bool:
     """Decided on the hub's own data (the replicas too: "replica:cad"), the station silent or not."""
-    return key in HUB_OWN or str(key).startswith(("replica:", "tapout:", "adapter_twice:"))
+    return key in HUB_OWN or str(key).startswith(("replica:", "tapout:", "adapter_twice:", "no_carrier:"))
 MUTE_SECTION = "alert_mutes"    # the CAD settings section of the mutes (sizeup/cad/settings.py _mutes_op)
 # The alert kinds an admin may mute (#340): the part of an alert's key before ":" (aws_budget80 is aws_budget's).
 MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "stt_backlog": "Speech-to-text behind",
@@ -285,8 +287,10 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "hub_errors": "Hub errors", "litestream": "Litestream too old",
               "replication_checks": "Takeover checks skipped",
               "tapout": "Tapout ring detector", "adapter_twice": "Incident adapter on a second station",
+              "no_carrier": "Channel without a working station",
               "metrics_shift": "Signal shift warnings"}   # #606: Health hints only, never pushed; muted: not shown
-MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off", "tapout", "adapter_twice")   # critical ones: muted for a time
+MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off", "tapout", "adapter_twice",
+                   "no_carrier")   # critical ones: muted for a time
                                                                                    # only, never until unmuted
 # the mute list's hover (Settings > Platform > Alerts > Pushes > Mute alerts)
 MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting its causes (SDR gone, trunk-recorder down, "
@@ -1547,6 +1551,13 @@ class StationHealth:
                 "severity": "critical", "title": f"Incident adapter on a second station ({sid})",
                 "text": f"{sid} only listens, its reports are dropped · turn its adapter off", "since": t,
                 "who": {"station": sid}}
+        fo = getattr(self.hub, "failover", None)                 # a channel given to a station, and none that works
+        for unit, u in (fo.uncovered(now) if fo is not None else {}).items():
+            out[f"no_carrier:{unit}"] = {
+                "severity": "critical", "title": f"{u['name']}: no working station",
+                "text": f"{u['station']}: {u['why'] or 'down'}" + (f" · only pages and emergencies from {', '.join(u['others'])}"
+                                                                  if u["others"] else " · no other receives it"),
+                "since": u["since"], "who": {"station": u["station"], "channel": u["name"]}}
         # the hub's station's token refused for another reason now (revoked, unknown): said on "silent"
         rf = None
         if not mm and reg is not None and hasattr(reg, "refusals") and hasattr(reg, "primary_id"):
@@ -2106,6 +2117,8 @@ class StationHealth:
             return {}                                    # the hub's own files: no station in it
         if kind == "adapter_twice":
             return {"station": arg}
+        if kind == "no_carrier":
+            return {"channel": self.hub.failover.name(arg)}
         w: dict = {"station": m["station"]["name"] or m["station"]["id"] or "the station"}
         if kind == "silent":
             last = self.hub.last_state
@@ -2563,6 +2576,10 @@ class StationHealth:
     def copies(self) -> dict:
         """GET /api/cad/health/copies (sizeup/cloud/compare.py report())."""
         return self.hub.comparing.report()
+
+    def carriers(self) -> dict:
+        """GET /api/cad/health/carriers (sizeup/cloud/failover.py report())."""
+        return self.hub.failover.report()
 
     def panel(self) -> dict:
         now = self.clock()
