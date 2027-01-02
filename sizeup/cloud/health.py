@@ -696,6 +696,8 @@ def station_metrics(app, metrics: Metrics) -> dict:
         out["recorder"] = {"state": rs.get("state"), "restarts": rs.get("restarts", 0),
                            "detail": no_ids(rs.get("detail")),
                            "expected": (not shared) or P25_JOB in assigned}
+        if isinstance(rs.get("grants"), dict):
+            out["recorder"]["grants"] = rs["grants"]     # (#1705) since the last call file: {wanted, other}
         cc = getattr(rec, "cc", None)
         if cc is not None:
             try:
@@ -963,6 +965,14 @@ def _cc_model(rec: dict, skew: float, snow: float) -> dict | None:
             "retunes": cc.get("retunes"),
             "last_retune": cc["last_retune"] + skew
             if isinstance(cc.get("last_retune"), (int, float)) else None}
+
+
+def _grants(rec: dict) -> dict | None:
+    """(#1705) The grants trunk-recorder decoded since its last call file: {wanted: it should have recorded, other:
+    encrypted, switched off, out of reach}; None from a station before this."""
+    g = rec.get("grants") if isinstance(rec.get("grants"), dict) else {}
+    ok = all(isinstance(g.get(k), int) and not isinstance(g[k], bool) and g[k] >= 0 for k in ("wanted", "other"))
+    return {"wanted": g["wanted"], "other": g["other"]} if ok else None
 
 
 TRUNK_TAIL = "(trunk-recorder running) · check P25 dongle, antenna, control channel"
@@ -1429,7 +1439,7 @@ class StationHealth:
         window, usual = self._trunk_window(last if last else snow, snow)
         return {"last_call": last + skew if last else None, "quiet_s": round(snow - last, 1) if last else None,
                 "window_s": window, "usual_s": usual, "gaps": len(self.gaps.get(P25_JOB) or []),
-                "up_since": self._trunk_up,
+                "up_since": self._trunk_up, "grants": _grants(rec),
                 "cc": _cc_model(rec, skew, snow)}
 
     def _catchup(self) -> dict | None:
@@ -2085,6 +2095,8 @@ class StationHealth:
             return None
         return {"severity": "critical", "title": "P25 trunk silent",
                 "text": f"no calls on any talkgroup since {_hhmm(start)} {TRUNK_TAIL} ("
+                        + (f"grants meanwhile: {g['wanted']} to record, {g['other']} other; "
+                           if (g := tk.get("grants")) else "")
                         + (f"usual gap {_dur(usual)}; " if usual else "")
                         + f"alert after {_dur(window)})",
                 "since": start, "short": f"no P25 call since {_hhmm(start)}"}

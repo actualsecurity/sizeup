@@ -554,6 +554,9 @@ class UnitRecorder(TrunkRecorder):
         hold = st.get("hold_until") if st and not st.get("stale") and self.state == "absent" else None
         if isinstance(hold, (int, float)) and not isinstance(hold, bool):
             out["hold_until"] = float(hold)   # (#637) another system held back after dropouts: until then, no fault
+        wd = st.get("watchdog") if st and not st.get("stale") and self.state == "ok" else None
+        if isinstance(wd, dict) and isinstance(wd.get("since_file"), dict):
+            out["grants"] = trunkrecd.grants_heard(wd["since_file"])   # (#1705) for the hub's "P25 trunk silent"
         return out
 
     # -- its output -----------------------------------------------------------------------------------------------------

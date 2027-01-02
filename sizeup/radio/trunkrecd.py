@@ -11,8 +11,9 @@ the control channel. On the station it now runs under its own unit, which a size
         python3 -I trunkrecd.py status     the last status it wrote
 
 The handover, with no privilege at all (no sudo, no polkit rule, no root helper): sizeup-station still decides which
-dongle runs Fire/EMS 15 (Settings > Radios, auto-assign, the hub's switch) and writes its choice to STATE, a file of the
-sizeup user's like state/adsb_receiver.json; this service, the same user, reads it every STEP_S and does what it says:
+dongle runs Fire/EMS 15 (Settings > Platform > Stations > Receivers, auto-assign, the hub's switch) and writes its
+choice to STATE, a file of the sizeup user's like state/adsb_receiver.json; this service, the same user, reads it every
+STEP_S and does what it says:
 
     STATE   {"on": true, "sdr": "<serial>", "name": "V4", "pid": <sizeup's pid>, "seq": <n>}   sizeup's wish
             "on": false: nothing runs. "sdr": "": trunk-recorder's config.json as it is (no shared dongles).
@@ -61,7 +62,14 @@ restarted (Watchdog). Faults, each judged from trunk-recorder's start at the ear
               lines), WATCH_FACTOR (10) times its mean gap between calls over the WATCH_BASE_S (3 h) before the last
               call, between watchdog_min_min (15 min) and watchdog_max_min (3 h); with fewer than
               WATCH_BASE_MIN (10) calls in those 3 h (a quiet night, a service just installed) the longest. Each restart
-              with no call since the last one doubles it, so a really quiet 4 am is restarted at most once or twice
+              with no call since the last one doubles it, so a really quiet 4 am is restarted at most once or twice.
+              Its own lines say which silence it is (#1705, Grants: what it did with each grant since the last file):
+                stuck   WATCH_STUCK_N (5) calls it concluded and no file, over WATCH_STUCK_S (2 min): restarted then,
+                        once an hour at most and not twice without a file between (then the limit above, doubled).
+                        The county's only: on a weaker system calls with nothing in them are common
+                quiet   under WATCH_WANTED_N (3) grants it should have recorded and the control channel decoded: nobody
+                        talks. Never sooner than WATCH_QUIET_S (1 h; it could also hang without a line), said once.
+                        When it ends (calls again, the control channel gone): not before watchdog_min_min from there
     decoder   with "controlWarnRate": -1 trunk-recorder logs its control channel's decode rate every 3 s; once such a line
               has said the rate is healthy (so it logs them all), none for CC_SILENT_S (2 min) is a hung decoder
     control   the decode rate under CC_LOW (2/s) for CC_LOST_RESTART_S (10 min): trunk-recorder's own retunes didn't help
@@ -148,6 +156,13 @@ WATCH_MIN_S = 15 * 60.0           # [p25] watchdog_min_min: never sooner (calls 
 WATCH_MAX_S = 3 * 3600.0          # [p25] watchdog_max_min: never later (the 22 h of #547 would have been 3 h)
 WATCH_PER_HOUR = 3                # [p25] watchdog_per_hour: restarts in any hour at most (0: no watchdog)
 WATCH_DOUBLE_MAX_S = 24 * 3600.0  # restarts with no call between them double the limit, up to this
+# What its own lines say of a silence (#1705: 12 restarts in December 2026, 11 of them between 2 and 7 am, each ~65 s
+# without the county, for a system where nobody talked):
+WATCH_STUCK_N = 5                 # this many calls concluded and not one file: stuck. Not fewer: an empty call
+                                  # leaves no file either (about 1 in 100 on the county's system, more on a weak one)
+WATCH_STUCK_S = 120.0             # ... the first of them this long ago (its file is written within seconds)
+WATCH_WANTED_N = 3                # fewer grants than this that should have been recorded: quiet, not broken
+WATCH_QUIET_S = 3600.0            # quiet, the control channel decoded: no restart sooner (at most watchdog_max_min)
 CC_RATE = re.compile(r"Control Channel Message Decode Rate:\s*(?P<rate>[\d.]+)\s*/\s*sec", re.I)
 CALL_DONE = "Concluding Recorded Call"   # trunk-recorder's line at the end of each call it recorded
 CC_LOW = 2.0                     # messages / s under this: the control channel is lost (trunk-recorder retunes)
@@ -643,6 +658,49 @@ class OpenCalls:
             self.ended = None
 
 
+def grants_heard(since: dict) -> dict:
+    """{"wanted", "other"}: the status's watchdog.since_file (Watchdog.report) as the hub's alert says it (#1705)."""
+    g = Grants()
+    g.n = {k: n for k, n in since.items() if k != "concluded" and isinstance(n, int) and not isinstance(n, bool)}
+    done = since.get("concluded")
+    g.done = done if isinstance(done, int) and not isinstance(done, bool) else 0
+    return {"wanted": g.wanted, "other": g.other}
+
+
+class Grants:
+    """What trunk-recorder did with the grants it decoded since its last call file (or its start), from its own lines
+    (#1705): a silence with calls in it is a fault, one without is a quiet system. Counts only: no talkgroup, no
+    radio."""
+
+    def __init__(self):
+        self.n: dict[str, int] = {}                  # CALL_KINDS' kind -> how many
+        self.done = 0                                # calls it concluded (each should have left a file)
+        self.done_at: float | None = None            # (mono) the first of them
+        self.full_at: float | None = None            # (mono) the WATCH_STUCK_Nth
+
+    def add(self, more: "Grants") -> None:
+        for k, n in more.n.items():
+            self.n[k] = self.n.get(k, 0) + n
+        self.done += more.done
+
+    @property
+    def wanted(self) -> int:
+        """Grants that should have become a file: recorded, or no recorder free (all of them hung looks like that).
+        Encrypted, switched off and out of reach ones are no fault a restart mends."""
+        return max(self.n.get("recording", 0), self.done) + self.n.get("no_recorder", 0)
+
+    @property
+    def other(self) -> int:
+        return sum(n for k, n in self.n.items() if k not in ("recording", "no_recorder"))
+
+    def text(self) -> str:
+        out = [f"{max(self.n.get('recording', 0), self.done)} recording(s) begun"]
+        if self.n.get("no_recorder"):
+            out.append(f"{self.n['no_recorder']} with no recorder free")
+        out.append(f"{self.other} other grant(s)")
+        return ", ".join(out)
+
+
 class Watchdog:
     """Is a running trunk-recorder still working (#547)? scan() the capture directory, line() its output, fault() the
     reason to restart it now ("" = none), allowed() whether the hour's restarts allow one, restarted() after one.
@@ -651,7 +709,8 @@ class Watchdog:
     (its output's lines, the restarts, how long trunk-recorder has run) is time.monotonic()'s `mono`, so a step of the
     wall clock (NTP, WSL2 resyncing after the host slept) is never a decoder silent for that long."""
 
-    def __init__(self):
+    def __init__(self, quick: bool = True):
+        self.quick = quick                                   # (#1705) stuck() may restart it
         self.root = ""
         self.dirs: dict[str, tuple[int, list[str]]] = {}    # directory -> (its mtime, its subdirectories) as last listed
         self.calls: deque[float] = deque()                  # calls it concluded (its output), WATCH_BASE_S back
@@ -659,6 +718,12 @@ class Watchdog:
         self.last_call: float | None = None                  # the capture directory's last change: a call file written
         self.scanned: float | None = None
         self._lock = threading.Lock()
+        self.grants = Grants()                               # (#1705) since the last call file, or the start
+        self.before = Grants()                               # ... of the runs before this one, no call file since
+        self.quiet_at: float | None = None                   # (mono) last judged a quiet system, in this silence
+        self.stuck_at: float | None = None                   # (mono) the last restart of a stuck one
+        self.stuck_tried = False                             # ... and no call file since
+        self.quiet_said = False                              # this silence said to be a quiet one (once)
         self.restarts: deque[float] = deque()                # watchdog restarts, the last hour (mono)
         self.quiet = 0                                       # call-file restarts since the last new call file
         self.lost_n = 0                                      # control-channel-lost restarts since it last decoded well
@@ -685,6 +750,15 @@ class Watchdog:
         self.cc_at = self.cc_low_since = self.cc_last_low = self.cc_ok_since = self.cc_rate = None
         self.cc_warn_off = False
         self.capped = False
+        with self._lock:
+            self.before.add(self.grants)                     # (the hub's alert: what was heard since the last file)
+            self.grants = Grants()
+        self.quiet_said, self.quiet_at = False, None
+
+    def _new_file(self) -> None:
+        with self._lock:
+            self.grants, self.before = Grants(), Grants()
+        self.quiet_said, self.quiet_at, self.stuck_tried = False, None, False
 
     def scan(self, now: float, force: bool = False) -> bool:
         """The capture directory's last change (every WATCH_SCAN_S): its newest call JSON, or the newest change of a
@@ -726,6 +800,8 @@ class Watchdog:
                     continue
             seen[d] = (m, subs)
             todo.extend(subs)
+        if seen != self.dirs:
+            self._new_file()                                 # (any change, not its time: a clock set back hides none)
         self.dirs = seen
         if newest == float("-inf") or (self.last_call is not None and newest <= self.last_call):
             return False
@@ -757,8 +833,18 @@ class Watchdog:
             with self._lock:
                 self.calls.append(now)
                 self.said = now
+                self.grants.done += 1
+                if self.grants.done_at is None:
+                    self.grants.done_at = now
+                if self.grants.done == WATCH_STUCK_N:
+                    self.grants.full_at = now
                 while self.calls and self.calls[0] < now - WATCH_BASE_S:
                     self.calls.popleft()
+            return
+        c = call_line(line)
+        if c is not None:                                    # what it did with a grant (#1705)
+            with self._lock:
+                self.grants.n[c[1]] = self.grants.n.get(c[1], 0) + 1
             return
         if "ontrol" not in line:
             return
@@ -801,6 +887,47 @@ class Watchdog:
         it back (a dead site or antenna: restarting can't fix that), up to WATCH_DOUBLE_MAX_S."""
         return min(CC_LOST_RESTART_S * 2 ** self.lost_n, max(WATCH_DOUBLE_MAX_S, CC_LOST_RESTART_S))
 
+    def decoding(self, mono: float) -> bool:
+        """The control channel is being decoded (its rate logged, and not low for CC_HUNG_S): no grant then means
+        nobody talks. Not known (an old config.json logs only low rates): False."""
+        return (self.cc_all and self.cc_at is not None and mono - self.cc_at <= CC_RUN_GAP_S
+                and (self.cc_low_since is None or mono - self.cc_low_since < CC_HUNG_S))
+
+    def silence(self, mono: float, cfg: dict) -> tuple[float, str, bool]:
+        """(how long without a new call file is a fault, why that long, whether it is a quiet system: #1705)."""
+        lim, why = self.limit(cfg)
+        with self._lock:
+            wanted = self.grants.wanted
+        if wanted >= WATCH_WANTED_N or not self.decoding(mono):
+            return lim, why, False
+        floor = min(WATCH_QUIET_S, cfg["max_s"]) * 2 ** self.quiet
+        return max(lim, min(floor, WATCH_DOUBLE_MAX_S)), why, True
+
+    def stuck(self, mono: float) -> str:
+        """Why it is stuck ("" it isn't): it concludes calls and writes no file (#1705). Once: a restart that brought no
+        file didn't help, and one an hour, so the other faults keep theirs of the hour's."""
+        if not self.quick or self.stuck_tried or (self.stuck_at is not None and mono - self.stuck_at < 3600):
+            return ""
+        with self._lock:
+            n, at, full = self.grants.done, self.grants.done_at, self.grants.full_at
+        if at is None or full is None or mono - at < WATCH_STUCK_S or mono - full < CALL_AFTER_S:
+            return ""                                        # (the last one's file may still be on its way)
+        return f"{n} calls recorded and no call file in {_dur(mono - at)}"
+
+    def quiet_line(self, now: float, mono: float, started: float, cfg: dict) -> str:
+        """Once per silence that would have been a restart before #1705: why it is none ("" nothing to say)."""
+        if self.quiet_said or not self.root or cfg["per_hour"] <= 0:
+            return ""
+        gone = now - max(self.last_call or started, started)
+        lim, _, quiet = self.silence(mono, cfg)
+        if not quiet or not self.limit(cfg)[0] <= gone < lim:
+            return ""
+        self.quiet_said = True
+        with self._lock:
+            what = self.grants.text()
+        return (f"no new call file for {_dur(gone)}, {what}, control channel {self.cc_rate or 0:g}/s: quiet, "
+                f"not restarted before {_dur(lim)}")
+
     def fault(self, now: float, mono: float, started: float, started_mono: float, cfg: dict) -> tuple[str, str]:
         """(kind, why) of the reason to restart now; ("", "") for none. now / started: the wall clock (call files);
         mono / started_mono: time.monotonic() (everything else)."""
@@ -819,9 +946,17 @@ class Watchdog:
                                       if self.lost_n else ""))
         if self.root:
             since = max(self.last_call or started, started)
-            lim, why = self.limit(cfg)
+            if why := self.stuck(mono):
+                return "stuck", why
+            lim, why, quiet = self.silence(mono, cfg)
+            if quiet:
+                self.quiet_at = mono
+            elif self.quiet_at is not None and mono - self.quiet_at < min(lim, cfg["min_s"]):
+                return "", ""                                # the quiet only just ended: calls may be on their way
             if now - since >= lim:
-                return "calls", f"no new call file for {_dur(now - since)} (limit {_dur(lim)}: {why})"
+                with self._lock:
+                    what = self.grants.text()
+                return "calls", f"no new call file for {_dur(now - since)}, {what} (limit {_dur(lim)}: {why})"
         return "", ""
 
     def allowed(self, mono: float, cfg: dict) -> bool:
@@ -832,7 +967,9 @@ class Watchdog:
     def restarted(self, now: float, mono: float, kind: str, why: str) -> None:
         self.restarts.append(mono)
         self.last = {"at": now, "why": why}
-        if kind == "calls":
+        if kind == "stuck":
+            self.stuck_at, self.stuck_tried = mono, True
+        if kind in ("calls", "stuck"):
             self.quiet += 1
         elif kind == "control":
             self.lost_n += 1
@@ -843,14 +980,19 @@ class Watchdog:
         never holds back a trunk-recorder that has only now got its dongles again."""
         self.restarts.clear()
         self.quiet = self.lost_n = 0
+        self.stuck_at, self.stuck_tried = None, False
         self.capped = False
 
     def report(self, mono: float, cfg: dict | None) -> dict:
         """For the status: the last call file (wall clock), the limit now, the restarts."""
-        lim = self.limit(cfg)[0] if cfg and self.root else None
+        lim = self.silence(mono, cfg)[0] if cfg and self.root else None
         with self._lock:
             n = sum(1 for t in self.calls if mono - t < WATCH_BASE_S)
-        return {"last_call": self.last_call, "limit_s": lim, "calls_3h": n,
+            heard = Grants()                                 # (#1705) since the last call file, over its restarts
+            heard.add(self.before)
+            heard.add(self.grants)
+            since = {**heard.n, "concluded": heard.done}
+        return {"last_call": self.last_call, "limit_s": lim, "calls_3h": n, "since_file": since,
                 "restarts_1h": sum(1 for t in self.restarts if mono - t < 3600), "last": self.last,
                 "decode_rate_s": round(mono - self.cc_at, 1) if self.cc_at is not None else None}
 
@@ -1428,6 +1570,8 @@ class LoadLine:
 class Supervisor:
     """One step every STEP_S (step(now)); all state in self.status. popen / found / killpg / pid are for the tests."""
 
+    QUICK = True                                    # its watchdog's quick restart of a stuck one (#1705)
+
     def __init__(self, config: str = CONFIG, state: str = STATE, status_path: str = STATUS, claims: Path | None = None,
                  popen=subprocess.Popen, found=devices, killpg=os.killpg, pid: int | None = None,
                  log=lambda m: print(m, flush=True), mono=time.monotonic):
@@ -1449,7 +1593,7 @@ class Supervisor:
         self._drain_thread: threading.Thread | None = None
         self.status: dict = {"state": "off", "detail": "", "since": None}
         self.load: LoadLine | None = LoadLine(lambda m: self.log(m))   # (the other systems' overruns are in OVERRUNS)
-        self.watchdog = Watchdog()                  # #547: running but no longer working: restarted
+        self.watchdog = Watchdog(self.QUICK)        # #547: running but no longer working: restarted
         self.shipper = Shipper(self.log, self.tag)  # #547: its own lines worth seeing, into the journal
         self.calls_open = OpenCalls()               # the calls it records now (a config change waits for them, #647)
         self._wcfg: dict | None = None              # the watchdog's limits ([p25] watchdog_*), as last read
@@ -1495,7 +1639,8 @@ class Supervisor:
         base = {"on": w["on"], "sdr": w["sdr"], "name": w["name"], "seq": w["seq"], "pid": self.pid,
                 "restarts": self.restarts, "workdir": r["workdir"]}
         if not w["on"]:
-            self._set(now, "off", "no dongle on Fire/EMS 15 (sizeup: Settings > Radios)", **base)
+            self._set(now, "off", "no dongle on Fire/EMS 15 (sizeup: Settings > Platform > Stations > Receivers)",
+                      **base)
         elif w["problem"]:
             self._set(now, "down", w["problem"], **base)
         elif r["problem"]:
@@ -1754,8 +1899,17 @@ class Supervisor:
             return False
         wd.scan(self._m)
         kind, why = wd.fault(now, self._m, self.started_at, self.started_mono, cfg)
+        if kind in ("calls", "stuck"):                       # never on a look up to WATCH_SCAN_S old
+            wd.scan(self._m, force=True)
+            kind, why = wd.fault(now, self._m, self.started_at, self.started_mono, cfg)
+            lim, _, quiet = wd.silence(self._m, cfg)
+            gone = now - max(wd.last_call or self.started_at, self.started_at)
+            if kind == "calls" and quiet and gone < lim + CONFIG_WAIT_S and self.calls_open.busy(self._m):
+                return False                         # the quiet hour is up in the first call after it: let it end
         if not why:
             wd.capped = False
+            if said := wd.quiet_line(now, self._m, self.started_at, cfg):
+                self.log(f"{self.tag}: watchdog: {said}")
             return False
         if not wd.allowed(self._m, cfg):
             if not wd.capped:
@@ -2077,6 +2231,8 @@ class SystemSupervisor(Supervisor):
     unplugged while it runs stops it ("absent"); it starts again, with "dongles back after m:ss", once every one is
     back (#592: _unplugged, _coming_back)."""
 
+    QUICK = False
+
     def __init__(self, name: str, config: str = CONFIG, state: str = STATE, status_path: str = STATUS, **kw):
         super().__init__(config, system_state_path(name, state), system_status_path(name, status_path), **kw)
         self.county_state = state                    # the county's own wish: its dongle is never this system's
@@ -2180,7 +2336,7 @@ class SystemSupervisor(Supervisor):
             self._set(now, "off", f"{label}: its reception test's time is up: stopped, its dongle let go", expired=True,
                       **base)
         elif not w["on"]:
-            self._set(now, "off", f"no dongle on {label} (sizeup: Settings > Radios)", **base)
+            self._set(now, "off", f"no dongle on {label} (sizeup: Settings > Platform > Stations > Receivers)", **base)
         elif w["problem"]:
             self._set(now, "down", w["problem"], **base)
         elif r["problem"]:

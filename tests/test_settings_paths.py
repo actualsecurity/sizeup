@@ -23,8 +23,8 @@ NOT_OURS = ("Secrets and variables", "Deploy keys", "Accounts")          # GitHu
 
 
 # The installer restarts the receiver's own service when its file changes, and the P25 radio is off for up to 30 s
-# (install-linux.sh tr_sig, adsb_sig): their old texts wait for a real change to the file, then leave this list.
-WAIT = ("sizeup/radio/trunkrecd.py", "sizeup/radio/adsbd.py")
+# (install-linux.sh tr_sig, adsb_sig): its old texts wait for a real change to the file, then leave this list.
+WAIT = ("sizeup/radio/adsbd.py",)
 
 
 def nav() -> list:
