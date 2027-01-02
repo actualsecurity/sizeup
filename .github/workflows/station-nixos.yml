@@ -51,7 +51,7 @@ jobs:
           key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
       - name: every build and test below can be read (a mistake shows here, not after an hour)
         run: |
-          for what in checks.x86_64-linux.station checks.x86_64-linux.updates packages.x86_64-linux.stick packages.x86_64-linux.stick-for-tests; do
+          for what in checks.x86_64-linux.station checks.x86_64-linux.updates checks.x86_64-linux.wifi packages.x86_64-linux.stick packages.x86_64-linux.stick-for-tests; do
             nix eval --raw "./deploy/station/nixos#$what.drvPath"; echo
           done
       - name: the programs
@@ -95,6 +95,30 @@ jobs:
         run: |
           nix build --no-link --print-build-logs --extra-substituters "file://$HOME/station-programs?trusted=1" \
             ./deploy/station/nixos#checks.x86_64-linux.updates
+
+  # Wi-Fi: a pretend access point in a virtual machine, chosen on the station's screen.
+  wifi:
+    needs: station
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = kvm nixos-test benchmark big-parallel
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: ~/station-programs
+          key: station-programs-${{ runner.arch }}-${{ hashFiles('deploy/station/nixos/programs.nix', 'deploy/station/nixos/flake.lock', 'deploy/station/trunk-recorder.patch') }}
+      - name: Wi-Fi in a virtual machine
+        run: |
+          nix build --no-link --print-build-logs --extra-substituters "file://$HOME/station-programs?trusted=1" \
+            ./deploy/station/nixos#checks.x86_64-linux.wifi
 
   # The USB stick: made, started in a virtual PC, installed, used. "shipped" is the one for stations: kept a week when it
   # passed. "tests" is the same with a way in for the test, and never kept.
