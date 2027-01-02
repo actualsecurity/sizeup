@@ -12,7 +12,6 @@ import re
 
 from sizeup import aircraft as air
 from sizeup import alert_aircraft, context_bundle, sourcekeys
-from sizeup.cad.store import CadError
 from sizeup.intel import airrows, airtrail
 
 from . import paging
@@ -25,12 +24,13 @@ TRAIL_MAX = 300                        # points sent: the older half thinned pas
 LEVEL_FPM = 300                        # the web's "level"
 
 
-def answer(reads, raw_id: str, principal, headers) -> tuple:
+def answer(reads, raw_id: str, principal, headers, missing: type[Exception]) -> tuple:
+    """missing: the CAD's error for no such row (reads.py hands it in: nothing here imports the CAD)."""
     cad = reads._cad
     m = reads.prealerts.resolve(raw_id, lambda: reads.standing(principal), reads._prealerts_all)
     with sourcekeys.request_context(True):           # (a signed-in person, as the console's gate asks; who may: resolve)
         if m is not None:
-            got = _airport(cad, int(m[2])) if m[1] == AIRPORT else _intel(cad, int(m[2]))
+            got = _airport(cad, int(m[2]), missing) if m[1] == AIRPORT else _intel(cad, int(m[2]))
         else:                                        # an emergency's alarm whose pre-alert is no longer listed
             squawk = SQUAWK_ID.fullmatch(raw_id.replace("%3A", ":"))
             got = _alarm(cad, int(squawk[1])) if squawk else None
@@ -47,10 +47,10 @@ def answer(reads, raw_id: str, principal, headers) -> tuple:
 
 # -- the alert's aircraft, as the console has it: {open, line, hex, status, rec, trail, fix, since} -----------------
 
-def _airport(cad, pid: int) -> dict | None:
+def _airport(cad, pid: int, missing: type[Exception]) -> dict | None:
     try:
         a = cad.airport_alerts.get(pid)
-    except CadError:
+    except missing:
         return None
     card = context_bundle._alert_aircraft(cad, a, cad.clock())
     hx = str(card.get("hex") or card.get("trail_hex") or "")

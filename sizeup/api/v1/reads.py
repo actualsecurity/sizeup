@@ -365,7 +365,7 @@ class Reads:
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
     def alert_aircraft(self, raw_id: str, principal, headers) -> tuple:
-        return alertplane.answer(self, raw_id, principal, headers)
+        return alertplane.answer(self, raw_id, principal, headers, CadError)
 
     def incidents(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query)

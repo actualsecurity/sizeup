@@ -6,7 +6,7 @@ import pytest
 
 from sizeup import aircraft as A
 from sizeup.cad.airport_alerts import AircraftPreAlerts
-from sizeup.push import rule, service
+from sizeup.push import rule, service, sources
 from tests.test_aircraft import layer, squawking
 from tests.test_push import Hub, alert_of, sounds
 
@@ -491,3 +491,26 @@ def test_the_heard_time_is_no_change_of_the_consoles_state(hub):
     before = hub.cad.store.state_rev
     hub.cad.alarms.aircraft_heard(alarm(hub)["id"], {"hex": "a5bf1b"})
     assert hub.cad.store.state_rev == before
+
+
+def test_each_change_of_an_aircraft_alarm_is_whole_in_one_commit(hub):
+    """The app's alert may go right after a commit (#1764): raised, ended and on again, no commit shows half a state."""
+    store, cad, states = hub.cad.store, hub.cad, []
+
+    def look():
+        got = tuple((a.title, a.body, a.kind, a.ended, a.drill, a.loss, a.born)
+                    for a in sources.alarms(cad, hub.clock.t, hub.clock.t - 900))
+        if got and (not states or states[-1] != got):
+            states.append(got)
+
+    store.commit_listeners.append(look)
+    sky = Loud(hub)
+    sky.heard()
+    assert len(states) == 1 and not states[0][0][3]                         # raised: as it stays
+    sky.silent()
+    assert len(states) == 2 and states[1][0][3] and states[1][0][5]         # lost: words and its one sound together
+    sky.heard()
+    assert states[2:] == [states[0]]                                        # on again
+    for _ in range(20):
+        sky.feed(squawking(squawk="1200", t=hub.clock.t + 5).planes, 5)
+    assert len(states) == 4 and states[3][0][3] and not states[3][0][5]

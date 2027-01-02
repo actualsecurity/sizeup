@@ -1712,6 +1712,7 @@ class Alarms:
                 last = now
             first = say and state in ("lost", "left") and not (r["ntfy_lost"] or r["ntfy_hush"])   # (its one loss with sound)
             with self.store.tx() as db:
+                self.store.quiet_for_state()                       # (ntfy's own bookkeeping: on no screen)
                 db.execute("UPDATE alarms SET ntfy_word = ?, ntfy_word_at = ?, ntfy_due = ?, ntfy_lost = ? WHERE id = ?",
                            (word, last, due, int(bool(r["ntfy_lost"]) or first), aid))
         if not say:
