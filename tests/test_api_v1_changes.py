@@ -162,12 +162,13 @@ def test_an_entry_is_exactly_a_reference_and_no_payload_leaks(rig):
     rig.incident(address="17 Invented Ct")
     rig.cad.record_traffic({"id": "FG1-9", "start": rig.clock.t, "end": rig.clock.t + 2, "source": "FG1", 
                             "talkgroup": None,
-                            "unit": "", "rig": "E63", "radio_id": "6301", "text": "made-up words on the radio",
+                            "unit": "", "rig": "E63", "radio_id": "RID-6301", "text": "made-up words on the radio",
                             "status": "done"})
     rig.settle()
     status, body, _ = rig.get("after=0")
     text = json.dumps(body)
-    for leak in ("17 Invented Ct", "Westchester", "STRU", "made-up words", "Ruiz", "E63", "lat", "lon", "6301"):
+    for leak in ("17 Invented Ct", "Westchester", "STRU", "made-up words", "Ruiz", "E63", "lat", "lon",
+                 "RID-6301"):                                        # (bare digits turn up in a timestamp by chance)
         assert leak not in text, leak
     for c in body["changes"]:
         assert set(c) == {"seq", "epoch", "kind", "id", "rev", "at"}
