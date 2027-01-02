@@ -206,7 +206,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from sizeup import stt_quality
+from sizeup import stt_quality, tiers
 from sizeup.intel import counters as counters_mod
 from sizeup.intel import policy as policy_mod
 from sizeup.intel import push as push_mod
@@ -720,6 +720,27 @@ class IntelEngine:
             self.log(f"intel: push sources: the known sources: {type(e).__name__}")
             return self._push if self._push is not None else frozenset()
         return frozenset(str(r.get("source") or "") for r in rows if any(p.in_scope(r) for p in packs))
+
+    def channels(self) -> dict[str, dict]:
+        """{source key: rules.reads()} for every known source: which packs read it, and whether it can raise a
+        pre-alert, is only noted, or nothing reads it (Settings). Another P25 system's talkgroup (the ones with an
+        Alerts switch) has "on" too: the same with Alerts switched on. Intel off: nothing ("intel_off"); its pushes off
+        (the kill switch): a pre-alert is a note ("pushes_off"). The county's have no tier, so theirs is what would be
+        read if they are transcribed."""
+        if self.sources is None:
+            return {}
+        pushes = bool(self.policy.cfg.get("push", True))
+
+        def said(row: dict) -> dict:
+            if not self.enabled:
+                return {"packs": [], "crashes": False, "can": "nothing", "why": "intel_off"}
+            d = rules_mod.reads(self.packs, row)
+            return {**d, "can": "note", "why": "pushes_off"} if d["can"] == "prealert" and not pushes else d
+
+        out = {}
+        for r in self.sources():
+            out[str(r["source"])] = {**said(r), **({"on": said(dict(r, tier=tiers.ALERT))} if r.get("tier") else {})}
+        return out
 
     # -- the live queue ---------------------------------------------------------------------------------------------
 
@@ -3334,13 +3355,7 @@ def source_key(channel_key: str, kind: str = "") -> tuple[str, ...]:
     return (sourcekeys.fm(key), sourcekeys.fm(key, "airband"))
 
 
-def can_push(pack) -> bool:
-    """The pack could push an event: its mode is push, and one of its rules is on, at push, in one of its categories
-    at push (a "*" cue alone never raises an event). As compiled, so with Settings' overrides (rules.load_packs)."""
-    if pack.mode != "push":
-        return False
-    return any(r.enabled and r.mode == "push" and r.category in pack.categories
-               and pack.category(r.category).get("mode", "push") == "push" for r in pack.rules)
+can_push = rules_mod.can_push
 
 
 def source_rows(talkgroups=(), channels=(), county: str = "") -> list[dict]:

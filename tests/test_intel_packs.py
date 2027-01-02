@@ -73,7 +73,7 @@ def everything_at(mode: str, names=NEW) -> dict:
 
 def test_the_new_packs_the_categories_and_the_rules_are_all_at_log():
     packs = {p.name: p for p in rules_mod.load_packs()}
-    assert list(packs) == ["police", *NEW, "neighbor_police", "highway", "airport"]
+    assert list(packs) == ["police", *NEW, "neighbor_police", "other_agencies", "highway", "airport"]
     for name in NEW:
         p = packs[name]
         assert p.mode == "log" and p.accept is False and p.norm is not None, name
@@ -622,10 +622,10 @@ def test_a_place_that_reads_as_a_person_or_an_id_is_withheld(pack, source, servi
 def test_the_settings_page_lists_five_packs_and_who_may_change_them(live):
     cad, _n, api = live
     page = cad.intel_admin.page(gate=False)
-    assert [p["name"] for p in page["packs"]] == ["police", *NEW, "neighbor_police", "highway", "airport"]
+    assert [p["name"] for p in page["packs"]] == ["police", *NEW, "neighbor_police", "other_agencies", "highway", "airport"]
     # (the airport pack at log: [atc] prealerts "legacy", the default, #1070)
-    assert [p["mode"] for p in page["packs"]] == ["push", "log", "log", "log", "log", "push", "log"]
-    area = page["packs"][-3]                              # the police pack's rules at push, the pack at log (one switch)
+    assert [p["mode"] for p in page["packs"]] == ["push", "log", "log", "log", "log", "log", "push", "log"]
+    area = page["packs"][-4]                              # the police pack's rules at push, the pack at log (one switch)
     assert area["label"] == "Area PD" and area["scope"]["exclude"] == page["packs"][0]["scope"]["sources"]
     assert all(r["id"].startswith("area.pd.") and r["mode"] == "push" for r in area["rules"])
     raise_area = {"action": "pack", "pack": "neighbor_police", "mode": "push"}

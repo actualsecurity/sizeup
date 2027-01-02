@@ -25,6 +25,8 @@ RE_TEXT_MAX characters.
 Scope never names a bare talkgroup or callsign number: sources are source keys (sizeup/sourcekeys.py) or globs of them.
 "exclude" (source keys or globs) takes sources back out: neighbor_police reads every MRRS police talkgroup except the
 police pack's own (Port Chester / Rye / Rye Brook PD), with the police pack's rules ("rules_from": rules_from()).
+"rest_of" ({pack: [services]}) leaves a row to those packs: one that any of them reads (for the services given; []: any)
+is not this pack's. other_agencies so reads every switched-on channel the others don't, whatever its service (#1765).
 
 Speech-to-text tolerance (a pack with "normalize": "<table>", data/intel/tables/<table>.json): the table's fixes
 (Normalizer: sound-alikes such as "order of gas" -> "odor of gas", split and merged words, number words as digits) make
@@ -115,6 +117,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from sizeup import tiers
 from sizeup.intel.model import MODES
 
 DATA = Path(__file__).resolve().parents[2] / "data" / "intel"
@@ -358,10 +361,12 @@ class Pack:
                                       # never, engine.push_sources; Settings intel_packs.<pack>.stt_high over the file's)
     late_s: float = 300.0             # a row read longer than this after its clip ENDED is late (engine.py: context,
                                       # never a push's origin); Settings intel_packs.<pack>.late_s over the file's
+    rest: list = field(default_factory=list)    # [(pack, services)]: a row one of these reads is theirs ("rest_of")
 
     def in_scope(self, row: dict) -> bool:
         """The row is one this pack reads: its service, its source key (a glob), its tier and system, as listed (an
-        empty list: any), and its source key none of "exclude" (globs). Never a bare talkgroup number."""
+        empty list: any), its source key none of "exclude" (globs), and no pack of "rest_of" reads it. Never a bare
+        talkgroup number."""
         sc = self.scope or {}
         key = str(row.get("source") or row.get("source_key") or "")
         if sc.get("services") and str(row.get("service") or "") not in sc["services"]:
@@ -373,6 +378,9 @@ class Pack:
         if sc.get("tiers") and str(row.get("tier") or "") not in sc["tiers"]:
             return False
         if sc.get("systems") and str(row.get("system") or "") not in sc["systems"]:
+            return False
+        service = str(row.get("service") or "")
+        if any((not svc or service in svc) and p.in_scope(row) for p, svc in self.rest):
             return False
         return bool(key)
 
@@ -731,7 +739,56 @@ def load_packs(paths_or_dicts=None, overrides: dict | None = None) -> list[Pack]
     for x in (read_files() if paths_or_dicts is None else paths_or_dicts):
         srcs.append(x if isinstance(x, dict) else json.loads(Path(x).read_text()))
     by_name = {str(d.get("name") or ""): d for d in srcs}
-    return [compile_pack(rules_from(d, by_name), ov.get("intel_packs") or {}, ov.get("intel_rules") or {}) for d in srcs]
+    packs = [compile_pack(rules_from(d, by_name), ov.get("intel_packs") or {}, ov.get("intel_rules") or {}) for d in srcs]
+    link_rest(packs)
+    return packs
+
+
+def link_rest(packs: list[Pack]) -> None:
+    """Each pack's "rest_of" as the packs themselves (Pack.in_scope). A pack not among those given is left out (a test's
+    or a replay's own few); one that names itself, or another pack with a "rest_of", is a ValueError (they would ask
+    each other for ever)."""
+    by_name = {p.name: p for p in packs}
+    for p in packs:
+        rest = p.scope.get("rest_of") or {}
+        if not isinstance(rest, dict) or not all(isinstance(v, list) for v in rest.values()):
+            raise ValueError(f"{p.name}.scope.rest_of: {{pack: [services]}}")
+        if any(n == p.name or (n in by_name and by_name[n].scope.get("rest_of")) for n in rest):
+            raise ValueError(f"{p.name}.scope.rest_of: another pack's name, one with no rest_of itself")
+        p.rest = [(by_name[n], tuple(str(x) for x in v)) for n, v in rest.items() if n in by_name]
+
+
+def reads(packs: list[Pack], row: dict) -> dict:
+    """What intel does with a channel's transcripts, for Settings (row: as engine.source_rows() gives it):
+
+        packs    [{"name", "label", "mode"}] the packs that read it in full (on; the highway pack is "crashes")
+        crashes  the highway pack reads it too, for crashes on our highways only
+        can      "prealert": one of those packs may push; "note": read and noted on the Intel page; "nothing"
+        why      "" for "prealert"; "log": every pack that reads it only notes; "off": the packs that would read it are
+                 off; "no_text": nothing to read (another system's talkgroup that is not transcribed); "unread": no
+                 pack's scope has it"""
+    tier = str(row.get("tier") or "")
+    if tier and tier not in tiers.TRANSCRIBED:
+        return {"packs": [], "crashes": False, "can": "nothing", "why": "no_text"}
+    mine = [p for p in packs if p.in_scope(row)]
+    full = [p for p in mine if not p.hw]
+    on = [p for p in full if p.mode != "off"]
+    if on:
+        push = any(can_push(p) for p in on)
+        can, why = ("prealert", "") if push else ("note", "log")
+    else:
+        can, why = "nothing", "off" if full else "unread"
+    return {"packs": [{"name": p.name, "label": p.label, "mode": p.mode} for p in on],
+            "crashes": any(p.hw and p.mode != "off" for p in mine), "can": can, "why": why}
+
+
+def can_push(pack: Pack) -> bool:
+    """The pack could push an event: its mode is push, and one of its rules is on, at push, in one of its categories
+    at push (a "*" cue alone never raises an event). As compiled, so with Settings' overrides (load_packs)."""
+    if pack.mode != "push":
+        return False
+    return any(r.enabled and r.mode == "push" and r.category in pack.categories
+               and pack.category(r.category).get("mode", "push") == "push" for r in pack.rules)
 
 
 def ruleset_hash(packs: list[Pack]) -> str:

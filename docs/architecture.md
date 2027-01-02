@@ -274,6 +274,7 @@ pushed. It never creates an incident.
    has an address in the source's towns (`unplaced`); its own safety categories are weapons, barricade, EDP and
    dispute. The police pack reads Port Chester / Rye / Rye Brook PD only;
    `neighbor_police.json` reads the other MRRS police talkgroups with the same rules (`"rules_from"`), at log.
+   `other_agencies.json` so reads every other talkgroup with Alerts on that no police or EMS pack does.
 3. The window's words go through the locator (`place.py`), held to the source's home towns. Beyond what a page says, it
    reads spoken intersections ("X and Y", "corner of"), blocks ("the 100 block of X", never an exact address), relative
    cues ("rear of", "across from": a wider radius), and highway exits and mile markers (the place search). An address

@@ -168,13 +168,21 @@ class IntelAdmin:
                 # who pushes HPN ATC's pre-alerts now (#1070): the setting, else the config's [atc] prealerts
                 "airport": {"mode": eng.airport_mode() if hasattr(eng, "airport_mode") else "legacy",
                             "config": getattr(eng, "airport_default", "legacy")},
-                "packs": packs, "modes": list(MODES), "ruleset_hash": eng.ruleset_hash(), "counts_24h": counts,
+                "packs": packs, "channels": self._channels(), "modes": list(MODES), "ruleset_hash": eng.ruleset_hash(), "counts_24h": counts,
                 "counters": counters,
                 "verdicts": list(VERDICTS), "queue": {"dropped": eng.dropped, "errors": eng.errors},
                 "listen": eng.listen.status() if eng.listen is not None else {"configured": False, "why": "not here"},
                 "infer": eng.infer.status() if eng.infer is not None else {"on": False, "ready": False, "why": "not here"},
                 "model": _model_status(eng),
                 "push_topic": self._push_topic(), "may_edit": True}
+
+    def _channels(self) -> dict:
+        """engine.channels(): what reads each channel and what it can raise (#1765, #1767); {} when not known now."""
+        try:
+            return self.engine.channels()
+        except Exception as e:  # noqa: BLE001 - the known sources never keep the page from showing
+            self.engine.log(f"intel: channels: {type(e).__name__}")
+            return {}
 
     def _agency_guesses(self, pack) -> list[dict]:
         """Each agency Settings > Radios labels (another system's radios) -> the town the town prior would use, per
