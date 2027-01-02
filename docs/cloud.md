@@ -1021,9 +1021,12 @@ the second worst. Nothing on the hub calls it yet.
   `hub.sqlite`; `due()` gives the last again, first, under the same id. The sound of what is kept is in memory and lost. A
   kept choice that can't be read counts as never set, and is logged.
 - **Records:** one per station, id, and alarm or body, in one state: waits, given (until `done()`), applied, joined or let go,
-  with the words that followed it and aren't applied yet.
+  with the words that followed it and aren't applied yet. One given 5 s ago without a `done()` is given again by `due()`
+  under the same id, until somebody says how it went; another station's then waits no longer.
+- **Order of `due()`:** the units with a page, a button or a mayday waiting first; inside a unit as they were heard.
 - **Writes:** what one call changes is written at its end, all of it or nothing. Refused (`FencedWrite`): nothing is acked and
-  the call was never made, in memory either. A database that is busy holds up no alert: written with the next call.
+  the call was never made, in memory either. A database that is busy or a full disk holds up no alert:
+  each call tries its own rows, `step()` writes the rest, 200 a second.
 - **After `unset()`** the primary's own pages and emergencies are applied also from when another carried the unit.
 
 **What the wiring touches in `hub.py`:**

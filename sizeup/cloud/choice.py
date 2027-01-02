@@ -44,12 +44,14 @@ when the applied copy gave none or is clearly the shorter.
 
 One record per (station, id, alarm or body): an _Event, in one state, with the words that followed it and aren't applied yet:
     WAITS       kept here, in case the carrier's doesn't come
-    GIVEN       handed out to be applied, until done(). Given again under the same id while nobody says how it went
+    GIVEN       handed out to be applied, until done(). Nobody says how it went for DONE_S: due() gives it again, same id, as a
+                new hub would, each time until somebody does
     APPLIED     under `to`: what is on the log and alarmed (an _Applied), with the copies joined to it
     JOINED      a copy of what is applied under `to`. Its words may turn out to be another's mayday: then it waits again
     LET_GO      not applied. Its words may turn out to be a mayday: then it waits
 A call (decide, done, due's next) touches the records it changes (_touch); at its end they are written together (_whole).
-Refused (FencedWrite: nothing is acked), they are put back: the call was never made.
+Refused (FencedWrite: nothing is acked), they are put back: the call was never made. Not possible now (a full disk): they
+wait in _late, and step() writes them in pieces.
 
 Kept in hub.sqlite (behind its fence: a hub that can't write moves nothing and acks nothing):
     the choices, timelines and holes     else a takeover judges a backlog by the wrong station: doubles, and losses
@@ -65,6 +67,7 @@ from __future__ import annotations
 import bisect
 import copy
 import functools
+import itertools
 import json
 import re
 import sqlite3
@@ -111,7 +114,9 @@ URGENT_S = 7 * 86400.0          # ... pages and emergencies (cad/service.py PAGE
 MARK_S = 300.0                  # a radio id is sent this often at most
 BEFORE_S = 15.0                 # a gap begins this much earlier: what the carrier had heard and not sent yet
 TRIES, RETRY_S, RETRY_MAX_S = 5, 5.0, 30.0     # a kept event that couldn't be applied; a page or an emergency: until URGENT_S
-DONE_S = 60.0                   # an event given to be applied is waited for this long, when done() doesn't come
+DONE_S = 5.0                    # an event given to be applied is waited for this long, when done() doesn't come
+LATE_N, FULL_S = 200, 5.0       # rows that couldn't be written: so many a second later on, and tried again after this
+SAY_S = 60.0                    # the same trouble is logged this often at most
 SILENT_N, SILENT_LAG_S = 5, 10.0        # a system's carrier is dead after so many in a row, the last this long ago at least
 QUIET_S = 7200.0                # ... and what may still show that is kept this long
 PAST_S = 8.0                    # a page's event runs on this long past what was applied: there may be a second one in it
@@ -317,13 +322,13 @@ def _whole(call: Callable) -> Callable:
     @functools.wraps(call)
     def made(self, *args, **kw):
         with self._lock:
-            rows, self._was = dict(self._rows), {}
+            self._rows, self._was = {}, {}
             try:
                 got = call(self, *args, **kw)
-                self._flush()
+                self._save(self._rows)
                 return got
             except FencedWrite:
-                self._undo(rows)
+                self._undo()
                 raise
     return made
 
@@ -345,7 +350,10 @@ class Choice:
         self._units: dict[str, dict] = {}
         self._ids: dict[tuple, _Event] = {}                        # (station, alarm or body, its id) -> its record
         self._recs: dict[str, _Applied] = {}
-        self._rows: dict[tuple[str, str], _Event | _Applied] = {}  # what changed and isn't written yet, by row
+        self._rows: dict[tuple[str, str], _Event | _Applied] = {}  # what this call changed, by row
+        self._late: dict[tuple[str, str], _Event | _Applied] = {}  # what couldn't be written yet
+        self._late_at = 0.0                                        # ... is tried again then
+        self._told: dict[str, float] = {}
         self._was: dict[int, tuple] = {}                           # what this call touched: (it, as it was, was it there)
         self._round = 1                                            # of due()
         self._events = 0
@@ -370,6 +378,7 @@ class Choice:
         self._at: dict[str, list[tuple[float, str]]] = {}          # key -> [(start, applied id)], sorted
         self._longest: dict[str, float] = {}
         self._kept: dict[str, list[_Event]] = {}                   # unit -> what waits here, by start
+        self._urgent: dict[str, int] = {}                          # unit -> how many of them are pages, buttons, maydays
         self._given: dict[tuple, _Event] = {}
         self._texts: dict[tuple, _Event] = {}                      # settled, with words still to apply
         self._let_go: dict[tuple, _Event] = {}
@@ -380,10 +389,6 @@ class Choice:
             self._place(r)
         for ev in list(self._ids.values()):
             self._index(ev)
-
-    @property
-    def _kept_ids(self) -> set[tuple[str, str]]:
-        return {(ev.station, ev.cid) for evs in self._kept.values() for ev in evs}
 
     # -- hub.sqlite --------------------------------------------------------------------------------------------------
 
@@ -447,7 +452,7 @@ class Choice:
         if isinstance(x, _Event) and x.state in SETTLED and x.to in self._recs:
             self._touch(self._recs[x.to])
 
-    def _undo(self, rows: dict) -> None:
+    def _undo(self) -> None:
         """A call that may not write was never made."""
         for x, was, _there in self._was.values():               # (first all out, then in again what was there)
             box, k = (self._ids, x.key) if isinstance(x, _Event) else (self._recs, x.id)
@@ -459,7 +464,6 @@ class Choice:
             if there:
                 box, k = (self._ids, x.key) if isinstance(x, _Event) else (self._recs, x.id)
                 box[k] = x
-        self._rows = rows
         self._reindex()
 
     def _write(self, *todo: tuple[str, tuple]) -> None:
@@ -477,11 +481,11 @@ class Choice:
                     db.execute("ROLLBACK")
                 raise
 
-    def _flush(self) -> None:
-        """Writes what changed. What can't be written now must not stop the event it is for: with the next (a lost lease
+    def _save(self, rows: dict) -> bool:
+        """Writes these records' rows. What can't be written now must not stop the event it is for: it is late (a lost lease
         does: FencedWrite)."""
         todo, new = [], []
-        for name, x in self._rows.items():
+        for name, x in rows.items():
             text = None if (d := x.doc()) is None else json.dumps(d, separators=(",", ":"))
             row = 0 if text is None else hash(text)
             if row != x.row:
@@ -494,12 +498,28 @@ class Choice:
                 self._write(*todo)
             for x, row in new:
                 x.row = row
-            self._rows.clear()
         except sqlite3.OperationalError as e:
-            self.log(f"choice: not written down yet: {type(e).__name__}")
-        except (sqlite3.Error, ValueError) as e:                # (one of them never will be: it mustn't hold up the next)
-            self._rows.clear()
-            self.log(f"choice: not written down: {type(e).__name__}")
+            self._late.update((x.name, x) for x, _row in new)
+            self._say("late", f"not written down yet: {type(e).__name__}: {len(self._late)} rows wait")
+            return False
+        except (sqlite3.Error, ValueError) as e:                # (one of them never will be: it mustn't hold up the others)
+            if len(rows) > 1:
+                return all([self._save({name: x}) for name, x in rows.items()])
+            self._say("bad", f"a row not written down: {type(e).__name__}")
+        for name in rows:
+            self._late.pop(name, None)
+        return True
+
+    def _catch_up(self, now: float) -> None:
+        """What couldn't be written, a piece of it."""
+        if self._late and not 0 <= self._late_at - now <= FULL_S \
+                and not self._save(dict(itertools.islice(self._late.items(), LATE_N))):
+            self._late_at = now + FULL_S
+
+    def _say(self, what: str, text: str) -> None:
+        if not 0 <= (now := self.clock()) - self._told.get(what, -SAY_S) < SAY_S:
+            self._told[what] = now
+            self.log(f"choice: {text}")
 
     def _change(self, unit: str, change: Callable[[dict], None]) -> None:
         """A unit's choice, timeline or holes: written first, then so."""
@@ -577,6 +597,10 @@ class Choice:
             self._load()
             self._views = views
             self._alone = next(iter(views)) if len(views) == 1 else ""
+            try:
+                self._catch_up(now)
+            except FencedWrite:
+                pass
             if not self._units:
                 return []
             moves = []
@@ -585,13 +609,13 @@ class Choice:
                     if (m := self._step_unit(unit, now)):
                         moves.append(m)
                 except Exception as e:  # noqa: BLE001 - one unit (or a hub that lost the lease): the others go on
-                    self.log(f"choice: {unit}: not decided: {type(e).__name__}")
+                    self._say(unit, f"{unit}: not decided: {type(e).__name__}")
             try:
                 self._tend(now)
             except FencedWrite:
                 pass
             except Exception as e:  # noqa: BLE001 - the next hour
-                self.log(f"choice: old rows not removed: {type(e).__name__}")
+                self._say("old", f"old rows not removed: {type(e).__name__}")
             return moves
 
     def _step_unit(self, unit: str, now: float) -> dict | None:
@@ -747,7 +771,7 @@ class Choice:
 
     @_whole
     def _tend(self, now: float) -> None:
-        """What is old goes, every hour (and what couldn't be written is written)."""
+        """What is old goes, every hour."""
         if now - self._pruned < 3600:
             return
         self._pruned = now
@@ -811,6 +835,7 @@ class Choice:
             if (was := self._ids.get(ev.key)) is not None and was.state in (WAITS, GIVEN) and was.kind == kind:
                 # (sent again while the first waits or is out: it is that one)
                 ev.words, ev.held, ev.gives, ev.to, ev.apart = list(was.words), was.held, was.gives, was.to, was.apart
+                ev.out = was.out
                 ev.urgent = was.urgent or ev.urgent
             d = self._judge(ev, now)
             if d is None:
@@ -829,10 +854,13 @@ class Choice:
             return                                              # (sent again after it was applied, or by nothing to call it)
         self._touch(ev)
         ev.gives = [d.kind, d.data.get("id") or "", d.maybe, d._again.id if d._again is not None else ""]
-        ev.to, ev.out, ev.round = ev.gives[1], now, self._round
+        ev.to, ev.out, ev.round = ev.gives[1], ev.out or now, self._round     # (out: since it was given first)
         self._set(ev, GIVEN)
-        if len(self._given) > 500 and (x := next((x for x in self._given.values() if not x.held), None)) is not None:
-            self._remove(x)
+
+    def _taken(self, ev: _Event, rid: str, slot: str) -> _Event | None:
+        """Another's that is given as this applied one's body, or alarm."""
+        return next((x for x in self._given.values() if x.to == rid and x.key != ev.key
+                     and (x.gives[0] == "alarm") is (slot == "alarm")), None) if rid else None
 
     def _went(self, station: str, cid) -> _Applied | None:
         """What a station's own id was applied under, or joined: its body, else its alarm."""
@@ -981,10 +1009,10 @@ class Choice:
             else:
                 return self._join(ev, rec, now)
         slot = "alarm" if kind == "alarm" else "body"
-        if rec is not None and slot not in rec.slots and any(
-                x.to == rec.id and x.key != ev.key and (x.gives[0] == "alarm") is (slot == "alarm") and now - x.out < DONE_S
-                for x in self._given.values()):
-            return None                                         # (one is being applied there: done() first)
+        if rec is not None and slot not in rec.slots and (x := self._taken(ev, rec.id, slot)) is not None:
+            if now - x.out < DONE_S:
+                return None                                     # (one is being applied there: done() first)
+            rec, maybe, again, kind = None, rec.id, None, ev.kind       # (the app may have it: this one by itself)
         if kind == "alarm" and not maybe:                       # (one of its radios pressed in an alarm out already)
             maybe = next((r.id for r in self._near(ev.copy, "alarm") if r is not rec and r.button is not None
                           and r.button.ids & ev.copy.ids and _over(r.button, ev.copy) > 0), "")
@@ -1036,7 +1064,8 @@ class Choice:
         data, late = ev.data, filled and now - ev.end > LATE_S
         if rec is not None and rec.id != ev.cid:
             data = {**data, "id": rec.id}
-        elif rec is None and ev.slot == "body" and (had := self._recs.get(ev.cid)) is not None and "body" in had.slots:
+        elif rec is None and (self._taken(ev, ev.cid, ev.slot) or ev.slot == "body" and "body" in getattr(
+                self._recs.get(ev.cid), "slots", ())):
             data = {**data, "id": f"{ev.cid}-2"}                # (another's body is under its alarm's id: the app would drop it)
         key = data.get("alarm_key")
         if (to := self._went(ev.station, key)) is not None and to.id != key:
@@ -1257,7 +1286,9 @@ class Choice:
             ev.words = [w for w in ev.words if w[:2] != [kind, data]]
             ev.words.insert(0 if first else len(ev.words), [kind, data, at, 0, 0])
         if not ev.urgent and ev.kind == "traffic" and ev.state not in SETTLED and self._cries(kind, data):
+            self._index(ev, out=True)
             ev.urgent, ev.deadline = True, ev.came              # an emergency now: the carrier has had its time
+            self._index(ev)
         if ev.state in SETTLED:
             self._texts[ev.key] = ev
         return Decision(KEEP, ev.station, kind, data, None, unit=ev.unit, why="goes where its transmission goes")
@@ -1327,6 +1358,8 @@ class Choice:
             self._n += -1 if out else 1
             if not rows:
                 del self._kept[ev.unit]
+            if ev.urgent and (n := self._urgent.pop(ev.unit, 0) + (-1 if out else 1)):
+                self._urgent[ev.unit] = n
         elif ev.state in SETTLED:
             boxes = [self._recs[ev.to].of] + [self._texts] * bool(ev.words)
         elif ev.state == LET_GO:
@@ -1372,11 +1405,16 @@ class Choice:
 
     @_whole
     def _next(self, now: float) -> Decision | None:
+        for ev in [x for x in self._given.values() if not x.held and now - x.out >= DONE_S]:
+            self._touch(ev)                                     # (done() doesn't come: kept here now, as by a new hub)
+            self._index(ev, out=True)
+            ev.held = True
+            self._index(ev)
         for ev in list(self._texts.values()):
             for w in list(ev.words):
                 if ev.state in SETTLED and (d := self._word(ev, w, now)) is not None:
                     return d
-        for unit in list(self._kept):
+        for unit in [*self._urgent, *(x for x in self._kept if x not in self._urgent)]:     # (what wakes people first)
             for ev in sorted(self._kept[unit], key=lambda e: e.state != GIVEN):
                 if ev.round == self._round:
                     continue
@@ -1437,7 +1475,7 @@ class Choice:
             self._remove(ev)
         elif not ok and there and ev.state == GIVEN:
             self._touch(ev)
-            ev.tries += 1
+            ev.tries, ev.out = ev.tries + 1, 0.0
             if not ev.held and not ev.words:                    # (the station sends it again, as ever)
                 self._remove(ev)
             elif ev.held and (now - ev.came >= URGENT_S if ev.urgent else ev.tries >= TRIES):
