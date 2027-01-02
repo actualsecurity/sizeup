@@ -1001,10 +1001,10 @@ the second worst. Nothing on the hub calls it yet.
 - **Moves:** at once when the carrier is unheard or its job doesn't work and another is *known* to work; for reception
   only on `Copies.best()` (a system: best on talkgroups with 2/3 of the transmissions compared); back, and for reception,
   after 10, 30, then 60 min of working without a break. Each is kept with from, to, when and why.
-  A trunked system's carrier that says it works and sends nothing while another sends five transmissions in a row, or three
-  over a minute (radio ids, talkgroups it is known to send), is down too, from its last sign of life, until it sends something again.
+  A trunked system's carrier that says it works and sends nothing while another sends five transmissions in a row (radio ids, talkgroups it is known to send), is down too, from its last sign of life, until it sends something again.
 - **Events** go by who carried the unit when they were on the air, on the hub's clock. The carrier's are applied, unless
-  another's copy was: then they join it. Another's are kept 5 min (3000 events, 24 MB). At a move, what it heard since the
+  another's copy was: then they join it. Another's are kept 5 min, a trunked
+  system's up to 2 h while its carrier sends nothing (3000 events, 24 MB in all). At a move, what it heard since the
   carrier last provably worked is applied in order, as `filled`. An old carrier's backlog fills what nobody else heard.
 - **A page or an emergency only another station heard** is applied 2 s after the carrier's copy should have been there (a
   page: 5 s after its end, the station's own hold), at once when the carrier is down. A late copy joins and never alerts.
@@ -1016,7 +1016,7 @@ the second worst. Nothing on the hub calls it yet.
   is its radio's: a station may send `emergency_id`, the radio that pressed; without it any of the event's ids may have.
 - **Words of a copy that joined** go under the applied one's id: a page's when that one has none or was clearly shorter (with
   its sound), and any with an alarm word it lacks (a `retext` with `fill`, which the alarms read and the row keeps out).
-  Another radio's mayday in it, or without ids clearly other words, is a transmission of its own, with `maybe`.
+  Another radio's mayday in it, or clearly other words when the ids don't tell, is a transmission of its own, with `maybe`.
 - **After a takeover:** the choices, timelines, what was applied and what is kept and what is being applied are in
   `hub.sqlite`; `due()` gives the last again, first, under the same id. The sound of what is kept is in memory and lost. A
   kept choice that can't be read counts as never set, and is logged.
@@ -1035,7 +1035,7 @@ the second worst. Nothing on the hub calls it yet.
 | `Hub.relay` (`_live`, `may_stream`, `live_want`, `station_live`) | live sound from each unit's carrier; ids mapped through `Decision.to` at the hand-over to the clip |
 | `HubApp.state` radio rows, `cad.station_report` | each channel's row from its carrier, and which station that is |
 | Health (`health.py` coverage alerts, `trunk_now`) | a job down on one station while another carries it: a warning, not "channel down"; the moves, and no cover left, on the page |
-| Jobs by a clip's station: `clip_origin`, `Hub.remote`, `stt_held`, `station_wait`'s boot, `_flag_waiting`, re-runs, `origin_station` | asked of the station the clip came from, under that station's own id for it (`Decision.cid`) |
+| Jobs by a clip's station: `clip_origin`, `Hub.remote`, `stt_held`, `station_wait`'s boot, `_flag_waiting`, re-runs, `origin_station` | asked of the station the clip came from, under that station's own id for it (`Decision.cid`; `.data["id"]` may be `<id>-2`, when another's transmission is under its alarm's id) |
 | `channels_check`, `channel_desired`, `chan_push` | the channel choices to every taken station, each judged by its own answer |
 | `Hub.talkgroups` (`cad.source_rows`, `state`) | the rows of the system's carrier; a switch goes to both |
 | `_stt_inputs`, `station_of`, the pool, `stt_queue` | inputs, caps and the queue per station; a clip that is kept or joined is not transcribed here |

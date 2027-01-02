@@ -5,6 +5,8 @@ tests/choice_sim.py's."""
 from __future__ import annotations
 
 import json
+import random
+import signal
 import sqlite3
 
 import pytest
@@ -813,14 +815,19 @@ def test_a_carrier_that_is_not_dead(rig, how):
     assert rig.c.carrier(P25) == A
 
 
-def test_a_quiet_system_shows_it_with_three_over_a_minute(rig):
+def test_a_quiet_systems_gap_is_filled_and_says_it_is_old(rig):
+    """Five over 100 minutes: all of them, in order, none as new."""
     known(rig)
-    for i in range(3):
+    rig.views = {A: up(), B: up()}
+    for i in range(5):
         assert rig.c.carrier(P25) == A
-        rig.tick(32)
-        rig.p25(B, rig.now - 4, radio_id=str(1002 + i))
-    rig.tick(12)
+        rig.tick(1500, every=10)
+        rig.p25(B, rig.now - 4, cid=f"q{i}", radio_id=str(1002 + i), text="", status="pending")
+        rig.send(B, "retext", {"id": f"q{i}", "text": "ten four", "status": "done", "fill": True})
+    got = [d for d in rig.tick(12) if d.kind == "traffic"]
     assert rig.c.carrier(P25) == B
+    assert [(d.data["id"], d.late, d.data.get("late", False)) for d in got] == [(f"q{i}", i < 4, i < 4) for i in range(5)]
+    assert rig.tick(5) == []
 
 
 def test_the_same_page_and_more_of_it_is_one(rig):
@@ -955,6 +962,61 @@ def test_a_second_mayday_behind_the_first_in_one_event(rig):
     assert [d.data["id"] for d in rig.tick(3)] == ["b1", "b1"]
 
 
+@pytest.mark.parametrize("who", ["8", "7, 8"])
+@pytest.mark.parametrize("sound", [b"better", None])
+def test_a_copy_with_anothers_mayday_and_a_better_sound(rig, who, sound):
+    """done() of its JOIN used to go round for ever."""
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(A, t, cid="a1", radio_id="7", text="ten four")
+    got = [rig.fm(B, t, cid="b1", radio_id=who, text="mayday engine five", audio=sound)]
+    if got[0].act == JOIN:
+        limited(rig.c.done, got[0])
+    got += rig.tick(3)
+    assert [(d.kind, d.data["id"]) for d in got if d.act == APPLY] == [("traffic", "b1")]
+
+
+@pytest.mark.parametrize("who", ["8", "7, 8"])
+@pytest.mark.parametrize("own", ["ten four", "mayday ladder two roof"])
+@pytest.mark.parametrize("more", [True, False])
+def test_the_others_mayday_before_the_carriers_copy(rig, who, own, more):
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(B, t, cid="b1", radio_id=who, text="", status="pending")
+    rig.send(B, "retext", {"id": "b1", **CRY, "text": "mayday engine five cellar"})
+    if more:
+        rig.send(B, "retext", {"id": "b1", **CRY, "text": "mayday engine five in the cellar"})
+    assert rig.fm(A, t, cid="a1", radio_id="7", text=own).act == APPLY
+    got = rig.tick(3)
+    assert [(d.kind, d.data["id"]) for d in got] == [("traffic", "b1")] + [("retext", "b1")] * (1 + more)
+
+
+@pytest.mark.parametrize("a, b, secs, words, two", [
+    ("7, 8", "8", 3, "engine five cellar", True), ("7, 8", "8", 3, "ladder two roof", False),
+    ("7", "7", 3, "engine five cellar", False), ("7", "7", 9, "ladder two roof", True),
+    ("7", "7", 9, "ladder two roof engine five cellar", True)])
+def test_a_radio_id_alone_doesnt_say_who_called(rig, a, b, secs, words, two):
+    t = rig.now
+    rig.now = t + 10
+    rig.fm(A, t, cid="a1", radio_id=a, text="mayday ladder two roof")
+    rig.fm(B, t, secs, cid="b1", radio_id=b, text="", status="pending")
+    rig.send(B, "retext", {"id": "b1", **CRY, "text": f"mayday {words}"})
+    assert [d.data["id"] for d in rig.tick(3)] == (["b1", "b1"] if two else [])
+
+
+def test_words_nobody_noted_as_done_come_again(rig):
+    t = rig.now
+    rig.now = t + 25
+    rig.page(B, t, cid="b1")
+    rig.send(B, "page_text", {"id": "b1", "status": "done", "raw": "words"})
+    rig.now = t + 28
+    rig.c.done(next(iter(rig.c.due(rig.now))))                  # the page
+    for _ in range(3):                                          # (due() without done())
+        assert [d.data["id"] for d in rig.c.due(rig.now)][-1:] == ["b1"]
+    assert [(d.kind, d.data["id"]) for d in rig.tick(3)] == [("page_text", "b1")]
+    assert rig.tick(5) == []
+
+
 @pytest.mark.parametrize("a, b, text", [("7", "7", "something else altogether now"), ("", "", "mayday ladder too roof gone"),
                                         ("7, 8", "8", "mayday"), ("", "", "mayday mayday")])
 def test_one_persons_mayday_read_twice_is_one(rig, a, b, text):
@@ -1054,6 +1116,137 @@ def test_what_follows_a_kept_page_survives_a_hub_that_dies(rig):
     rig.make()                                                  # the page is out, its words aren't
     assert ("page_text", "b1") in [(d.kind, d.data["id"]) for d in rig.tick(3)]
     assert rig.tick(20) == [] and not rig.db.db.execute(f"SELECT 1 FROM {mod.TABLE} WHERE kind = 'kept'").fetchall()
+
+
+# -- short sequences, in any order -----------------------------------------------------------------------------------------------
+
+class TooLong(Exception):
+    pass
+
+
+def limited(call, *args, secs=2.0, **kw):
+    """A call that may take so much CPU time (a busy machine doesn't count)."""
+    def stop(*_a):
+        raise TooLong
+    was = signal.signal(signal.SIGVTALRM, stop)
+    signal.setitimer(signal.ITIMER_VIRTUAL, secs)
+    try:
+        return call(*args, **kw)
+    finally:
+        signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+        signal.signal(signal.SIGVTALRM, was)
+
+
+def sequence(seed: int) -> list[str]:
+    """2 to 8 events of two stations about one moment, done() late, never or failing, hubs that die. -> what is wrong."""
+    rng, log = random.Random(seed), []
+    r = Rig(units=(FG,))
+    t = r.now
+    queue = {A: [], B: []}
+    heard, pressed, left = set(), set(), rng.randint(2, 8)
+    calls = {w for w in "78" if rng.random() < 0.6}             # the radios that call a mayday
+    push = {w for w in "78" if rng.random() < 0.4}
+    for s in rng.sample((A, B), 2):
+        for n in range(rng.randint(1, 2)):
+            if left <= 0:
+                break
+            who = rng.choice(("7", "8", "78", "78"))
+            shown = "" if rng.random() < 0.25 else ", ".join(who)
+            start, secs = t + 5 * n + rng.uniform(0, 0.3), rng.choice((3.0, 3.2, 8.0))
+            cry = "mayday " + " ".join(f"{w}one {w}two {w}three" for w in who if w in calls) if calls & set(who) else ""
+            how = rng.choice(("first", "retext", "none", "both"))
+            d = {"id": f"{s[-1]}{n}", "source": "Test 1", "start": start, "end": start + secs, "radio_id": shown, "talkgroup": None,
+                 "q": {"q20": rng.choice((8.0, 24.0)), "q50": 24.0}, "text": "", "status": "pending"}
+            if how in ("first", "both"):
+                d.update(text=cry or "ten four", status="done")
+            hit = push & set(who)
+            if hit:
+                d["emergency"] = True
+                if shown:
+                    pressed |= set(who)                         # (which of them isn't said: each may have)
+                if rng.random() < 0.7:
+                    queue[s].append(("alarm", d, None))
+                    left -= 1
+            queue[s].append(("traffic", d, rng.choice((None, b"x" * 100))))
+            left -= 1
+            if how in ("retext", "both"):
+                queue[s].append(("retext", {"id": d["id"], "text": cry or "ten four", "status": "done", "fill": True}, None))
+                left -= 1
+            if cry and how != "none":
+                heard |= calls & set(who)
+    log += [f"{s} {k} {d['id']} [{d.get('radio_id')}] {d.get('emergency', '')} {d['text']}" for s in (A, B) for k, d, _w in queue[s]]
+    words: dict[str, str] = {}                                  # the app: an id's mayday words, the radios of its alarm
+    alarms: dict[str, set] = {}
+    there: set[str] = set()
+    open_, r.now = [], t + 12
+
+    def app(d) -> None:
+        rid = d.data["id"]
+        log.append(f"{r.now - t:.0f} {d.act} {d.kind} {d.station} {rid} {d.data.get('text', '')} {d.maybe}")
+        if d.act != APPLY:
+            return
+        # (as the hub: an alarm's text isn't read, nor a second transmission under one id)
+        if "mayday" in d.data.get("text", "") and d.kind != "alarm" and not (d.kind == "traffic" and rid in there):
+            words[rid] = d.data["text"]
+        if d.kind == "traffic":
+            there.add(rid)
+        if d.kind == "alarm" or d.kind == "traffic" and d.data.get("emergency"):
+            alarms.setdefault(rid, {w for w in d.data["radio_id"] if w in "78"})
+
+    def settle(d, station=None, item=None) -> None:
+        how = rng.random()
+        if how < 0.15 and d.act == APPLY:                       # it failed: the station sends it again
+            limited(r.c.done, d, False, r.now)
+            if station:
+                queue[station].insert(0, item)
+            return
+        app(d)
+        if how < 0.3:
+            open_.append(d)
+        else:
+            limited(r.c.done, d, True, r.now)
+
+    def due(well=False) -> None:
+        for d in limited(lambda: [x for x in r.c.due(r.now) if (settle(x) if not well else (app(x), r.c.done(x, True, r.now))) or True]):
+            pass
+    while queue[A] or queue[B]:
+        s = rng.choice([x for x in (A, B) if queue[x]])
+        item = queue[s].pop(0)
+        settle(limited(r.c.decide, s, item[0], dict(item[1]), item[1].get("start"), r.now, item[2]), s, item)
+        what = rng.random()
+        if what < 0.4:
+            due()
+        elif what < 0.5:
+            r.now += rng.choice((1, 3, 20))
+        elif what < 0.55:
+            r.views = rng.choice(({A: up(), B: up()}, {A: UNHEARD, B: up()}, {A: up(), B: BROKEN}))
+            limited(r.c.step, r.views, r.now)
+        elif what < 0.6 and not open_:
+            limited(r.make)
+        if open_ and rng.random() < 0.5:
+            limited(r.c.done, open_.pop(rng.randrange(len(open_))), True, r.now)
+    for d in open_:
+        limited(r.c.done, d, True, r.now)
+    for _ in range(50):
+        r.now += 1
+        limited(r.c.step, r.views, r.now)
+        due(well=True)
+    bad = [f"mayday of {w} lost" for w in heard if not any(f"{w}one {w}two" in x for x in words.values())]
+    bad += [f"button of {w} lost" for w in pressed if not any(w in x or not x for x in alarms.values())]
+    # (an alarm without a radio id is out for whoever pressed then)
+    if r.c._texts or any(e.urgent for rows in r.c._kept.values() for e in rows):
+        bad.append("something still waits")
+    return [f"seed {seed}: {bad}", *log] if bad else []
+
+
+@pytest.mark.parametrize("part", range(4))
+def test_any_short_sequence_ends_and_loses_no_mayday_and_no_button(part):
+    for seed in range(1000 * part, 1000 * part + 1000):
+        try:
+            bad = sequence(seed)
+        except TooLong:
+            pytest.fail(f"seed {seed}: a call that doesn't end")
+        assert not bad, "\n".join(bad)
 
 
 # -- everything at once ------------------------------------------------------------------------------------------------------------
