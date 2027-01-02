@@ -1,0 +1,22 @@
+type: object
+required: [version, at, stale, stale_s, drop_s, every_s, airport, credits, aircraft]
+properties:
+  version: {type: string, description: "Changes with anything in the answer; the ETag."}
+  at: {type: number, description: "When the hub last had the sources' answers, hub clock."}
+  stale:
+    type: boolean
+    description: >
+      The sources are not answering, or what they say is old or empty. What is listed is the last known, and a short or
+      empty list must never be shown as "no planes".
+  stale_s: {type: number, description: "A position older than this is old."}
+  drop_s: {type: number, description: "... and gone after this."}
+  every_s: {type: number, description: "Ask again this often while the layer is on, never faster."}
+  airport:
+    type: object
+    required: [icao, lat, lon]
+    properties:
+      icao: {type: string}
+      lat: {type: number}
+      lon: {type: number}
+  credits: {type: array, items: {$ref: ./Credit.yaml}}
+  aircraft: {type: array, maxItems: 250, items: {$ref: ./MapPlane.yaml}}

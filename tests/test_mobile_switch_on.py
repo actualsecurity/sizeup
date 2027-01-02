@@ -203,7 +203,7 @@ def test_the_hubs_own_file_switches_on_the_map_and_holds_the_base_map(monkeypatc
     env(monkeypatch, enabled="true", features="auth,reads,stream,push")
     got = _mobile_with_env(section, "hub", True)
     assert got["mobile_enabled"] and not got.get("mobile_note")
-    assert got["mobile_features"] == ("auth", "reads", "stream", "push", "map_outlines", "map_objects")
+    assert got["mobile_features"] == ("auth", "reads", "stream", "push", "map_outlines", "map_objects", "map_aircraft")
 
 
 def test_the_health_panel_says_what_was_left_out_and_nothing_is_pushed(tmp_path):

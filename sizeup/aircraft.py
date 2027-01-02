@@ -2615,6 +2615,11 @@ class AircraftLayer:
                 self._fresh.wait_for(lambda: (self.st["fetched"] is not None and self.clock() - self.st["fetched"] <= 2 * PRIMARY_S)
                                      or bool(self.st["error"]), timeout=WAIT_FIRST_S)
 
+    def looked(self) -> None:
+        """Someone looks (the app's map, sizeup/api/v1/live.py): the feeds are read as for a web map, for DEMAND_S.
+        Nothing is woken and nothing is waited for."""
+        self.asked = self.clock()
+
     # -- the emergency watch (alarm + push: sizeup/cad/alarms.py on_aircraft / aircraft_cleared) -------------------------
 
     def _event(self, t: Track, code: str, meaning: str) -> dict:

@@ -1,0 +1,26 @@
+version: 4f1c0a9be2d37c51
+at: 1790000000.4
+stale: false
+stale_s: 15
+drop_s: 60
+every_s: 5
+airport: {icao: KHPN, lat: 41.066953, lon: -73.707566}
+credits:
+  - {text: "adsb.fi open data", url: "https://data.example.org", licence: "personal, non-commercial use only", licence_url: "https://data.example.org/licence"}
+aircraft:
+  - id: "a00001"
+    callsign: EXM123
+    type: E75L
+    phase: arriving
+    lat: 41.03
+    lon: -73.68
+    altitude_ft: 1900
+    speed_kt: 140
+    track_deg: 335
+    vertical_fpm: -700
+    trend: descending
+    squawk: "1200"
+    distance_nm: 2.5
+    position: adsb
+    fix_at: 1789999999.1
+    trail: [[-73.67, 41.01], [-73.68, 41.03]]
