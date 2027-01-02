@@ -18,7 +18,7 @@ from tests.test_intel import Clock, ctx_row, engine, row
 from tests.test_cad import make_cad
 
 STATIC = Path(__file__).resolve().parent.parent / "sizeup" / "web" / "static"
-ELSEWHERE = {"source": "p25:example:1", "system": "example", "service": "fire"}      # in no pack's scope
+ELSEWHERE = {"source": "p25:example:1", "system": "example", "service": "fire", "tier": "text"}    # in no pack's scope (Alerts off)
 
 
 def pd(e, now=None):
@@ -290,7 +290,7 @@ def test_live_one_log_line_an_hour_and_nothing_written_before_it(tmp_path):
     eng.log = logs.append
     eng._restore()                                                            # what start() does, without the thread
     cad.comms.record(ctx_row("c1-t0", "respond to 100 Example Ave, smoke coming from the house", clock.t))
-    cad.comms.record(dict(ctx_row("c1-t1", "anything", clock.t), system="example", source_key="p25:example:1"))
+    cad.comms.record(dict(ctx_row("c1-t1", "anything", clock.t), system="example", source_key="p25:example:1", tier="text"))
     assert eng.drain() == 2
     clock.t += 60
     eng._maybe_tick()

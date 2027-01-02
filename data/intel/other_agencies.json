@@ -1,0 +1,16 @@
+{
+  "_about": "The channels an admin switched Alerts on for that no police or EMS pack reads (a railroad's fire brigade and OEM, the regional and state interop talkgroups, any talkgroup of another system with any service): the police pack's rules (\"rules_from\": sizeup/intel/rules.py rules_from()), which are written for a dispatcher's words on every kind of job. Rule ids \"other.<id>\", labels \"Other agencies: <label>\". LOG ONLY: noted on the Intel page, never the map, the card or a push (#1765: a pre-alert is only for a job that concerns us). Scope: another system's talkgroup at tier alert that none of the packs in \"rest_of\" reads, so a switched-on channel is never read by nobody, whatever its service (tests/test_intel_coverage.py). No towns (they aren't ours), no model (\"infer\": false).",
+  "name": "other_agencies",
+  "version": 1,
+  "order": 4.5,
+  "domain": "police",
+  "label": "Other agencies",
+  "rules_from": "police",
+  "rule_prefix": "other.",
+  "scope": {"services": [], "sources": ["p25:*"], "exclude": ["p25:westchester:*"], "tiers": ["alert"], "systems": [],
+            "rest_of": {"police": [], "neighbor_police": [], "county_police": [], "ems": ["ems"]}},
+  "accept": false,
+  "mode": "log",
+  "infer": false,
+  "towns": {}
+}

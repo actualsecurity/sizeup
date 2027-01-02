@@ -4566,7 +4566,7 @@ person ([Listen](#listen-links-and-inference-intel) below).
 | Store | `events.py` | `intel_events` (90 days), `intel_hits` (every hit, 30 days), `intel_feedback` (a year) in `cad.sqlite`: no transcript text, transmissions by id. `intel_infer` (90 days, made on first use by the leader) holds the model's calls |
 | Settings, API, card | `admin.py`, `static/intel.js` | Settings > Platform > Alerts > Intel; the 60 Control column's card |
 
-**The log-only packs.** Four more packs read what the hub already transcribes (`neighbor_police` differs: its row). The pack, every category and every
+**The log-only packs.** Five more packs read what the hub already transcribes (`neighbor_police` and `other_agencies` differ: their rows). The pack, every category and every
 rule of each is written at `log`: an event in `intel_events`, its hits in `intel_hits` and a line in the log, and
 never the map's events, the console's card or a push. The engine takes the lowest of the three modes, so no single
 switch turns one on: a platform admin raises the pack, the category and the rule in Settings > Platform > Alerts > Intel. Settings
@@ -4577,8 +4577,15 @@ saved before they existed name only `police` and its rules, and change nothing h
 |---|---|---|
 | `county_police` | the county system's police talkgroups | smoke or fire, the fire department asked for, a fire alarm, gas / wires / CO, a critical patient, EMS asked for with what it is for, a crash with EMS or injuries (rollover, pedestrian struck, entrapment, a vehicle into a building, a pursuit ending in a crash), a person or vehicle in water, an elevator / lock-in / someone trapped, shots or a weapon, a barricade |
 | `ems` | the county system's Fire/EMS talkgroups (EMS is dispatched and worked there) and another system's EMS talkgroups | cardiac arrest / unresponsive / overdose, a serious crash, several patients, the fire department asked for (lift assist, forcible entry, a landing zone), a burn or smoke patient, an exposure / CO with symptoms / electrical contact, water, an elevator or a fall from height, a scene that is not safe |
-| `fire` | every fire source: the county system's Fire/EMS talkgroups and the analog fire channels | a mayday or a firefighter down, evacuate / going defensive, a collapse, people trapped, a working fire, a 2nd alarm or more units, a water supply problem, mutual aid that names Port Chester or Rye Brook |
+| `fire` | every fire source: the county system's Fire/EMS talkgroups, MRRS talkgroups of service fire and the analog fire channels | a mayday or a firefighter down, evacuate / going defensive, a collapse, people trapped, a working fire, a 2nd alarm or more units, a water supply problem, mutual aid that names Port Chester or Rye Brook |
 | `neighbor_police` ("Area PD") | every MRRS police talkgroup but the `police` pack's own (Harrison PD, MTA PD, the interop talkgroups: `"exclude"`) | the `police` pack's categories and rules, read from `police.json` at load (`"rules_from": "police"`, rule ids `area.<id>`, labels `Area PD: <label>` in Settings, the plain label beside the pack's in a push and on the card), so the two never drift; only the pack is written at `log`, so raising the pack alone in Settings turns it on |
+| `other_agencies` ("Other agencies") | another system's talkgroup with Alerts on (tier `alert`) that no police or EMS pack reads, whatever its service (`"rest_of"`: a railroad's fire brigade and OEM, the regional and state interop talkgroups) | the `police` pack's categories and rules, as `neighbor_police` (rule ids `other.<id>`) |
+
+**Alerts on means read (#1765).** A talkgroup of another system with Alerts on is always read by a pack with rules for
+every kind of job; the highway pack alone (crashes only) doesn't count. What it says is noted (log); a pre-alert from
+these channels is a later step. `GET /api/cad/intel` has `channels`: per source key the packs that read it, `can`
+(`prealert`, `note`, `nothing`) and `why` (`log`, `off`, `no_text`, `unread`, `pushes_off`, `intel_off`), and for a talkgroup
+with an Alerts switch the same under `on`, as it would be with the switch on (`rules.reads()`).
 
 Each strong phrase family is a rule of its own, at or over the threshold alone. That includes `cpd.ems_request`
 (0.6): on the county police talkgroups "EMS en route" or "ambulance is being sent" is an event by itself, the most
