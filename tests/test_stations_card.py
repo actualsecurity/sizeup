@@ -30,6 +30,43 @@ class Access:
         return Identity(email=e) if e else None
 
 
+def _row(channel, name, best, why, unit="dB", **stations):
+    def got(h, m, b, diff):
+        return {"heard": h, "missed": m, "missed_pct": round(100 * m / (h + m)), "unsure": 2, "compared": h - 3,
+                "better_pct": b, "worse_pct": 100 - b, "same_pct": 0, "score": 20.0, "diff": diff, "later_s": 0.1,
+                "start_s": 0.0, "r": 0.9}
+    return {"channel": channel, "name": name, "unit": unit, "best": best, "why": why, "only": None, "stations": [
+        {"station": s.replace("_", "-"), "primary": s == "st_hq", "running": True, "clock": "", "day": got(*v), "week": got(*v)}
+        for s, v in stations.items()]}
+
+
+HEARD = {"on": True, "at": 1_800_000_000.0, "stations": ["st-hq", "st-north"], "rows": [       # (all invented)
+    _row("fm:Paging 1", "Paging 1", None, "about the same: 0.4 dB apart, 31 transmissions", st_hq=(31, 0, 42, -0.5),
+         st_north=(31, 0, 48, 0.5)),
+    _row("fm:Fireground 1", "Fireground 1", "st-north", "6.5 dB ahead, 212 transmissions, st-hq missed 41",
+         st_hq=(171, 41, 12, -6.5), st_north=(209, 3, 81, 6.5)),
+    _row("p25:countynet:4101", "Fire Dispatch 1", "st-hq", "1.5 errors/s ahead, 402 transmissions", unit="errors/s",
+         st_hq=(402, 2, 71, 1.5), st_north=(380, 24, 14, -1.5)),
+    _row("airband:Tower", "Tower", None, "only st-hq has it", st_hq=(88, 0, 0, None)),
+]}
+
+
+def _carry(unit, name, choice="", station="st-hq", since=None, why="", moves=(), **states):
+    return {"unit": unit, "name": name, "choice": choice, "failover": True, "station": station, "since": since, "why": why,
+            "kept": 0, "states": {k.replace("_", "-"): list(v) for k, v in states.items()}, "moves": list(moves)}
+
+
+CARRIERS = {"on": True, "at": 1_800_000_000.0, "stations": ["st-hq", "st-north"], "rows": [
+    _carry("fm:Fireground 1", "Fireground 1", "st-north", "st-north", 1_799_990_000.0, "set by an admin",
+           [{"at": 1_799_990_000.0, "from": "st-hq", "to": "st-north", "why": "set by an admin"}],
+           st_hq=(True, ""), st_north=(True, "")),
+    _carry("fm:Paging 1", "Paging 1", "auto", "st-north", 1_799_996_000.0, "SDR gone",
+           [{"at": 1_799_996_000.0, "from": "st-hq", "to": "st-north", "why": "SDR gone"}],
+           st_hq=(False, "SDR gone"), st_north=(True, "")),
+    _carry("p25:countynet", "County P25"),
+]}
+
+
 @pytest.fixture
 def site(tmp_path):
     cad = make_cad(tmp_path)
@@ -40,10 +77,11 @@ def site(tmp_path):
     from sizeup.cloud.sttworkers import WorkerRegistry
     cad.stt_workers = WorkerRegistry(reg.mdb, log=lambda m: None)    # (each station's whisper in the STT pool, #639)
     cad.cloud = lambda: {"role": "hub", "state": "ok", "word": "", "detail": "connected"}
+    health = type("Health", (), {"copies": lambda self: HEARD, "carriers": lambda self: self.taken, "taken": {"on": False, "stations": [], "rows": []}})()     # (the station health, its one route)
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   cad=CadApi(cad), access=Access(), role="hub")
+                   cad=CadApi(cad), access=Access(), role="hub", station_health=health)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
-    yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "reg": reg, "cad": cad})()
+    yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "reg": reg, "cad": cad, "health": health})()
     ws.shutdown()
 
 
@@ -270,9 +308,17 @@ def test_an_admin_lets_a_second_station_listen_and_stops_it(site):
         assert site.reg.listening()["st-north"]["by"]
         assert "nothing it hears is applied" in cell.get_attribute("title") and "traffic 12 · page 1" in cell.get_attribute("title")
         assert not card.get_by_text("multi-station isn't on yet").count()
+        table = card.locator("table.st-heard")                     # what each heard, the busiest first
+        table.wait_for()
+        rows = [r.locator("td").all_inner_texts() for r in table.locator("tbody tr").all()]
+        assert rows == [["Fire Dispatch 1", "402 · 0% · 71%", "380 · 6% · 14%", "-1.5 errors/s", "Headquarters"],
+                        ["Fireground 1", "171 · 19% · 12%", "209 · 1% · 81%", "+6.5 dB", "North"],
+                        ["Tower", "88 · 0% · 0%", "—", "—", "—"], ["Paging 1", "31 · 0% · 42%", "31 · 0% · 48%", "+0.5 dB", "—"]]
+        assert "st-hq missed 41" in table.locator("tr", has_text="Fireground 1").locator("td").last.get_attribute("title")
         shot(pg, "stations-listening")
         pick("st-north", "Stop listening")
         card.locator("tr", has_text="North").locator("td", has_text="refused").wait_for()
+        assert not table.count()
         assert site.reg.listening() == {} and pg.errors == []
     finally:
         browser.close()
@@ -356,7 +402,7 @@ def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
         card = pg.locator("#s-station-stations .card")
         card.wait_for()
         dlg = pg.get_by_role("alertdialog")
-        for sid, says in (("st-hq", "It is the hub's station: nothing reaches the hub until it has a new token"),
+        for sid, says in (("st-hq", "Paging stops, from every station, until you delete it or give it a new token."),
                           ("st-north", "")):
             card.get_by_role("button", name=f"Actions: {sid}").click()
             assert [i.inner_text().split("\n")[0] for i in pg.get_by_role("menuitem").all()] == \
@@ -375,6 +421,34 @@ def test_revoking_or_deleting_the_hubs_station_says_what_it_does(site):
         dlg.get_by_role("button", name="Delete").click()
         card.get_by_text("st-hq deleted").wait_for()
         assert reg.row("st-hq") is None and reg.primary_id() == "st-north"
+        assert pg.errors == []
+    finally:
+        browser.close()
+        pw.stop()
+
+
+def test_an_admin_gives_a_channel_to_a_station(site):
+    asked: list = []
+    site.health.taken = CARRIERS
+    site.reg.on_carry = lambda unit, station, failover: asked.append((unit, station, failover)) or ("the hub's station", station)
+    site.reg.add("st-hq", "Headquarters")
+    site.reg.add("st-north", "North")
+    pw, browser, pg = browser_page(site, CASEY)
+    try:
+        pg.goto(site.base + "/cad#settings/station/stations")
+        t = pg.locator("#s-station-stations table.st-carry")
+        t.wait_for()
+        rows = t.locator("tbody tr")
+        assert rows.count() == 3
+        cells = rows.nth(1).locator("td")
+        assert cells.nth(0).inner_text() == "Paging 1" and cells.nth(1).locator("select").input_value() == "auto"
+        assert cells.nth(2).inner_text() == "North" and cells.nth(4).inner_text() == "SDR gone"
+        assert "Headquarters → North: SDR gone" in cells.nth(4).get_attribute("title")
+        assert rows.nth(2).locator("td").nth(1).locator("select").input_value() == ""
+        shot(pg, "stations-taken-from")
+        with pg.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/cad/stations")) as got:
+            rows.nth(2).locator("select").select_option("st-north")
+        assert got.value.status == 200 and asked == [("p25:countynet", "st-north", True)]
         assert pg.errors == []
     finally:
         browser.close()

@@ -233,6 +233,8 @@ class StationRegistry:
         self.heard: Callable[[str, float], tuple[float | None, float]] | None = None    # the hub's: last heard, skew
         self.on_delete: Callable[[str], None] | None = None        # the hub's: drop what it keeps per station id
         self._before_lock = threading.RLock()     # a change of META_BEFORE
+        self.on_carry: Callable[..., tuple[str, str]] | None = None     # ... a channel given to a station (failover.py set)
+        self.on_listen: Callable[[], None] | None = None           # ... and told when who listens has changed
         self._reconf_since: float | None = None   # reconfigured(): posting as the current id from its config since
         self._lock = threading.Lock()
         self._letting = threading.Lock()          # station_listen's read-modify-writes
@@ -601,7 +603,9 @@ class StationRegistry:
                 self.mdb.put(META_LISTEN, json.dumps(d, separators=(",", ":")))
             else:
                 self.forget_meta(META_LISTEN)
-            return True
+        if self.on_listen is not None:
+            self.on_listen()
+        return True
 
     def listen(self, sid, by: str = "") -> None:
         sid = self._id(sid)
@@ -839,7 +843,7 @@ class StationRegistry:
 
     def act(self, body: dict, by: str = "", note: Callable[[str, object, object], None] | None = None) -> dict:
         """POST /api/cad/stations {action: add {id, name?} | rename {id, name} | rotate {id} | revoke {id} |
-        delete {id} | listen {id} | stop {id}}. The answer of add / rotate carries the token and its status token: the only time they exist outside the station. note(key, old, new): the Settings audit (never a token)."""
+        delete {id} | listen {id} | stop {id} | carry {unit, station, failover?}}. The answer of add / rotate carries the token and its status token: the only time they exist outside the station. note(key, old, new): the Settings audit (never a token)."""
         a = str(body.get("action") or "")
         note = note or (lambda k, o, n: None)
         if a == "add":
@@ -877,6 +881,16 @@ class StationRegistry:
             (self.listen if a == "listen" else self.stop)(sid, by)
             note(f"stations/{sid}", *(("refused", "listening") if a == "listen" else ("listening", "refused")))
             return {"ok": True, "id": sid}
+        if a == "carry" and self.on_carry is not None:
+            if not isinstance(body.get("unit"), str) or not isinstance(body.get("station"), str) \
+                    or not isinstance(body.get("failover", True), bool):
+                raise StationError("carry: {unit, station: an id, \"auto\" or \"\", failover?: true or false}")
+            try:
+                old, new = self.on_carry(body["unit"], body["station"], body.get("failover", True))
+            except ValueError as e:
+                raise StationError(str(e)) from None
+            note(f"carry/{body['unit'][:80]}", old, new)
+            return {"ok": True, "unit": body["unit"]}
         raise StationError("action: add, rename, rotate, revoke, delete, listen or stop")
 
 

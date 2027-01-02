@@ -17,6 +17,9 @@ The hub takes from it
               budget drops them (or it is the primary)
     jobs, builds, logs, metrics    as any station's; its job queue is its own, and nothing is put there
 
+Once an admin gives a channel to a station (failover.py), a listening station's events are decided (choice.py) and applied or
+not, and one that can carry such a channel gets work and update turns (Hub.taken). The rest of this stays as it is.
+
 Its old outbox. A refused station keeps its events, without an age limit (sizeup/cloud/outbox.py drops audio only), and
 sends them all once it is let in. What began before that is acked, counted and dropped. Its own time decides, corrected by
 its clock's skew; without a usable time (none, one still to come, or its clock not known: no state post to this process
@@ -31,7 +34,6 @@ import re
 import threading
 import time
 import zlib
-from collections import deque
 
 from sizeup import perf
 from sizeup.app import PENDING_CAP
@@ -46,69 +48,12 @@ COMPARED = ("traffic", "page", "page_text", "retext")
 SOURCE = "source_"                       # an incident source's events (hub.py SOURCE_KINDS), a later kind too
 AHEAD_S = 60.0                           # an event this far in the future: its time isn't usable
 ADAPTER_HOLD_S = 300.0                   # its adapter runs: one of its events this recent (health every 60 s, seen every 120)
-SAY_S = 3600.0
 P25_ID = re.compile(r"\d+-(\d{10})_")     # a P25 clip's id: "<talkgroup>-<epoch s>_<frequency>..."
 MAX_STOP = 64                            # streams an answer to a live post stops (contracts: station-live-answer)
-LANE_N, LANE_BYTES = 500, 16 * 1024 * 1024    # events waiting for Hub.copies at most, and their size
 
 
 def _nothing() -> None:
     pass
-
-
-class Lane:
-    """What is compared, on a thread of its own: Hub.copies never holds up an ingest. Full: the new one is left out."""
-
-    def __init__(self, log):
-        self.log = log
-        self._cv = threading.Condition()
-        self._q: deque = deque()
-        self._bytes = 0
-        self._thread: threading.Thread | None = None
-        self._said: dict[str, float] = {}
-        self.dropped = self.failed = 0
-
-    def put(self, note, kw: dict) -> None:
-        n = len(kw["audio"] or b"") + len(json.dumps(kw.get("data"), default=str))
-        with self._cv:
-            full = len(self._q) >= LANE_N or self._bytes + n > LANE_BYTES
-            if full:
-                self.dropped += 1
-            else:
-                self._q.append((note, kw, n))
-                self._bytes += n
-                if self._thread is None:
-                    self._thread = threading.Thread(target=self._run, name="hub-compare", daemon=True)
-                    self._thread.start()
-                self._cv.notify()
-        if full:
-            self._say("copies: behind, an event left out")
-
-    def _run(self) -> None:
-        while True:
-            with self._cv:
-                while not self._q:
-                    self._cv.wait()
-                note, kw, n = self._q[0]
-            try:
-                note(**kw)
-            except Exception as e:  # noqa: BLE001 - a comparison: never in the way of anything
-                self.failed += 1
-                self._say(f"copies: an event not compared: {type(e).__name__}")
-            with self._cv:                       # (taken off once done: idle() is then true)
-                self._q.popleft()
-                self._bytes -= n
-                self._cv.notify_all()
-
-    def idle(self, wait_s: float) -> bool:
-        with self._cv:
-            return self._cv.wait_for(lambda: not self._q, timeout=wait_s)
-
-    def _say(self, text: str) -> None:
-        now = time.time()
-        if now - self._said.get(text, 0.0) >= SAY_S:
-            self._said[text] = now
-            self.log(f"hub: {text}")
 
 
 def began(ev: dict, skew: float | None, now: float) -> float | None:
@@ -130,7 +75,6 @@ def began(ev: dict, skew: float | None, now: float) -> float | None:
 class Listen:
     def __init__(self, hub):
         self.hub = hub
-        self.lane = Lane(hub.log)
         self._lock = threading.Lock()
         self._seen: dict[str, dict] = {}         # id -> {at: its acceptance, events: {type: n}, old: n, adapter: {since, at}}
 
@@ -259,6 +203,7 @@ class Listen:
         code, out, ctype = self.hub._state(raw, p, me)   # (what is the primary's alone goes by the primary there)
         if code != 200:
             return code, out, ctype
+        self.hub.comparing.check()
         d = json.loads(out)
         d.update(role=ROLE, caps=[c for c in d["caps"] if c in CAPS], pool=dict(POOL_OFF), **self._want())
         return code, wire.dumps(d, default=None), ctype
@@ -271,6 +216,10 @@ class Listen:
             return got
         epoch, events, rejected = got
         now = time.time()
+        on = hub.failover.on()                   # (a channel is given to a station: what it hears may be applied)
+        if on and events and hub.failover.waits(me, now):
+            return h._json(503, {"error": "the station's clock isn't known yet: send it again after a state post"})
+        applied = 0
         skew = me.skew if me.skew_known else None
         compared: list[dict] = []
         types: dict[str, int] = {}
@@ -283,9 +232,23 @@ class Listen:
                 return hub._other_station(p)     # (nothing acked: it holds them)
             if not took_over:
                 hub._epoch(me, epoch)
+                kept = hub.failover.due(now) if on else 0
+                held = False
                 for seq, _i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                     if seq <= me.seq:
+                        if on and (me.epoch, seq) in me._rejections:
+                            rejected.append(dict(me._rejections[(me.epoch, seq)], i=_i))
                         continue                 # (delivered before)
+                    if on and not str(ev.get("type")).startswith(SOURCE) and (
+                            (t := began(ev, skew, now)) is None or t >= since):
+                        one = hub._one(me, p, seq, _i, ev, skew, now, rejected)       # (compared there too)
+                        if one is None:
+                            held = True
+                            break                # (not acked: the station sends it again)
+                        applied += one
+                        me.seq = seq
+                        types[str(ev.get("type"))[:40]] = types.get(str(ev.get("type"))[:40], 0) + 1
+                        continue
                     me.seq = seq
                     kind = str(ev.get("type"))[:40]
                     types[kind] = types.get(kind, 0) + 1
@@ -296,15 +259,22 @@ class Listen:
                         adapter = max(adapter or 0.0, t)
                     elif kind in COMPARED and isinstance(ev.get("data"), dict):
                         compared.append(ev)
+                if applied or kept or held:
+                    hub.app.sync()               # (before the cursor: what is acked is written)
                 try:
                     if hub.app.mdb.get(h.CURSOR_OF) == me.id:
                         hub._save_cursor(hub._primary)     # (the older builds' keys still say this one's: the primary's now)
                     hub._save_cursor(me)
                 except Exception:                # (not the leader: nothing acked, all of it comes again)
-                    me.epoch, me.seq = was
+                    if not on:
+                        me.epoch, me.seq = was
                     raise
         if took_over:
             return self._as_primary("events", raw, headers, p)
+        if applied or kept or held:
+            hub._primary.live.on_change()
+        if held and me.seq == (was[1] if was[0] == me.epoch else 0):
+            return hub._not_noted()
         with self._lock:
             c = self._counts(me.id, since)
             first = old and not c["old"]
@@ -325,5 +295,5 @@ class Listen:
                 except (TypeError, ValueError):
                     audio = None
                 hub.compare(me, ev["type"], ev["data"], audio)
-        return h._json(200, {"ok": True, "acked": me.seq, "applied": 0, **({"rejected": rejected} if rejected else {}),
+        return h._json(200, {"ok": True, "acked": me.seq, "applied": applied, **({"rejected": rejected} if rejected else {}),
                              **self._want()})

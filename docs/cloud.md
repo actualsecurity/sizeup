@@ -64,6 +64,7 @@ No `[cloud]` section = today's all-in-one, unchanged.
 - [Auth and security](#auth-and-security)
 - [How station authentication works](#how-station-authentication-works)
   - [The tokens and where each lives](#the-tokens-and-where-each-lives)
+  - [Each channel from one station (#1071, step 3)](#each-channel-from-one-station-1071-step-3)
   - [What happens on each request](#what-happens-on-each-request)
   - [Managing stations](#managing-stations)
   - [Moving the existing station to its own token](#moving-the-existing-station-to-its-own-token)
@@ -983,6 +984,15 @@ audio. After a Revoke of the primary its events are refused (409) and it holds t
 incident adapter runs, its reports are dropped and Health raises a critical alert. Kept in `hub.sqlite` meta
 `station_listen` (`{id: {at, by}}`, none by default); a revoke or a delete ends it, and so does becoming the primary.
 
+**Which hears better.** While one listens, the hub pairs both stations' copies of each transmission and counts, per
+channel, what each heard, missed and received better (`sizeup/cloud/copies.py`, made and ended by
+`sizeup/cloud/compare.py`; nothing with one station). It only measures: nothing acts on it. A miss counts only when the
+station is known to have run the channel then (its status under 15 s old, the channel's Record on, its outbox under 30 s
+behind, its clock good) and the transmission was real (text, page tones or a radio id); anything else is "unsure". A
+channel without speech-to-text or radio ids therefore shows no misses ("no text" in Best's hover). The table is on
+Settings > Platform > Stations (`GET /api/cad/health/copies`, admins); counts are kept 7 days in `hub.sqlite`
+`station_copies`, without ids, words or radio ids.
+
 `Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
 coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never
 "working" or "idle".
@@ -1008,6 +1018,77 @@ An event without a usable time is applied. Its events get a 503 until its first 
 most. The rule (`hub.sqlite` meta `station_primary_before`) ends once its outbox is empty, when its clock is set (by more
 than 60 s, or before its first post after a reboot), or an hour after its first state post as the hub's station. It
 never applies to the same station added again.
+
+### Each channel from one station (#1071, step 3)
+
+`sizeup/cloud/choice.py` decides which station a channel is taken from when several receive it, moves it when that one is
+down or hears it worse, and says what becomes of the others' events. A page lost is the worst outcome, one alerted twice
+the second worst. `sizeup/cloud/failover.py` carries that out on the hub; with no channel given to a station nothing of it
+runs or is written.
+
+- **Unit:** `fm:<label>`, `airband:<label>`, `p25:<system>` (a whole system, its talkgroups, ids and activity). Each is the
+  primary's until an admin sets it: to a station (a pin; `failover`, on unless taken off, lets it move while that one is
+  down), or to `auto` with an order. A unit nobody set costs and changes nothing.
+- **Moves:** at once when the carrier is unheard or its job doesn't work and another is *known* to work; for reception
+  only on `Copies.best()` (a system: best on talkgroups with 2/3 of the transmissions compared); back, and for reception,
+  after 10, 30, then 60 min of working without a break. Each is kept with from, to, when and why.
+  A trunked system's carrier that says it works and sends nothing while another sends five transmissions in a row (radio ids, talkgroups it is known to send), is down too, from its last sign of life, until it sends something again.
+- **Events** go by who carried the unit when they were on the air, on the hub's clock. The carrier's are applied, unless
+  another's copy was: then they join it. Another's are kept 5 min, a trunked
+  system's up to 2 h while its carrier sends nothing (3000 events, 36 MB of sound in all). At a move, what it heard since the
+  carrier last provably worked is applied in order, as `filled`. An old carrier's backlog fills what nobody else heard.
+- **A page or an emergency only another station heard** is applied 2 s after the carrier's copy should have been there (a
+  page: 5 s after its end, the station's own hold), at once when the carrier is down. A late copy joins and never alerts.
+  One that can't be applied is tried again, every 30 s in the end, for 7 days. An emergency is a button, or a
+  transmission with one of the alarms' words (`cad/proof.py`'s `hears`), from the moment its text says so.
+- **In doubt** whether two are one, a page or an emergency is applied and names what it may repeat (`maybe`); traffic is a
+  repeat. So a page's event with tones that are in nothing applied, named or not, or going on 8 s past it without its tones
+  and start, alerts. A button
+  is its radio's: a station may send `emergency_id`, the radio that pressed; without it any of the event's ids may have.
+- **Words of a copy that joined** go under the applied one's id: a page's when that one has none or was clearly shorter (with
+  its sound), and any with an alarm word it lacks (a `retext` with `fill`, which the alarms read and the row keeps out).
+  Another radio's mayday in it, or clearly other words when the ids don't tell, is a transmission of its own, with `maybe`.
+- **After a takeover:** the choices, timelines, what was applied and what is kept and what is being applied are in
+  `hub.sqlite`; `due()` gives the last again, first, under the same id. The sound of what is kept is in memory and lost. A
+  kept choice that can't be read counts as never set, and is logged.
+- **Records:** one per station, id, and alarm or body, in one state: waits, given (until `done()`), applied, joined or let go,
+  with the words that followed it and aren't applied yet. One given 5 s ago without a `done()` is given again by `due()`
+  under the same id, until somebody says how it went; another station's then waits no longer.
+- **Order of `due()`:** the units with a page, a button or a mayday waiting first; inside a unit as they were heard.
+- **Writes:** what one call changes is written at its end, all of it or nothing. Refused (`FencedWrite`): nothing is acked and
+  the call was never made, in memory either. A database that is busy or a full disk holds up no alert:
+  each call tries its own rows, `step()` writes the rest, 200 a second.
+- **After `unset()`** the primary's own pages and emergencies are applied also from when another carried the unit.
+
+**On the hub** (`failover.py`; pages, alarms and traffic):
+
+| Where | What |
+|---|---|
+| Settings > Platform > Stations, **Taken from** | a station or `auto` per unit, who carries it, since when and why; the last moves on hover (`GET /api/cad/health/carriers`, `POST /api/cad/stations {action: carry, unit, station, failover?}`). Empty: the hub's station, as if never set |
+| `Hub._events`, `Listen._events` | each event is decided, then applied or not; the cursor as ever. A station whose clock isn't known yet gets a `503`, 15 s at most |
+| The `failover` thread | every second `step()` and `due()`, with a sync of its own; only while a unit is set, on the leader. A backlog is applied 0.5 s at a time (0.1 s before a batch), so a page that comes meanwhile waits for none of it |
+| Errors | not decided: the primary's as they came, from others the pages and alarms. No event is acked before its `done()`: when that (or `decide()`) fails, the batch stops there, the event comes again and isn't applied twice. Three times at most, then it is acked, and none is held for that for a minute: paging never stops for it. `due()` failing 10 times in a row: what waits of pages and emergencies as it came. A refused write acks nothing |
+| Times | another station's are put on the primary's clock when applied; whether a page waited out an outage goes by its own station's (`cut_off`) |
+| `HubApp.page_words` | another copy's words for a page that is here; they wait (10 min at most, in memory) while the hub's own speech-to-text has it |
+| `Hub.taken()`, `turn()` | the listening stations that can carry a set unit are in: both get the channel choices, and only one is updated at a time; each job says `carries` |
+| Health | `no_carrier:<unit>` (critical): its carrier hasn't worked for 60 s and no other took over |
+| The incident source "paging" | ok while the hub's station is offline, when every paging channel comes from another that is there |
+
+**Still the primary's alone:**
+
+| Where | What |
+|---|---|
+| `RemoteLive`: `cad.live`, `cad.live_talkers`, `paging_state` | talkers and the tones going out, per unit from its carrier |
+| `Hub.relay` (`_live`, `may_stream`, `live_want`, `station_live`) | live sound from each unit's carrier; ids mapped through `Decision.to` at the hand-over to the clip |
+| `HubApp.state` radio rows, `cad.station_report` | each channel's row from its carrier, and which station that is |
+| Health (coverage alerts, `trunk_now`) | a job down on one station while another carries it: a warning that says who |
+| Re-runs, `stt_held` of another station, `_flag_waiting` | asked of the station the clip came from (`Failover.origin`; the hub's fallback to a station's whisper does already) |
+| `Hub.talkgroups` (`cad.source_rows`, `state`) | the rows of the system's carrier; a switch goes to both |
+| `_stt_inputs`, `station_of`, the pool, `stt_queue` | inputs, caps and the queue per station |
+| `maybe` | logged, not shown |
+| The primary's token revoked | the others' events are held, as without this |
+
+Tests: `tests/test_failover.py`, `tests/test_choice.py`; `python -m tests.choice_sim 300` runs two stations with everything that goes wrong.
 
 ### What happens on each request
 

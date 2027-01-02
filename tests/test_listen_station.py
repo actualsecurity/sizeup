@@ -7,7 +7,6 @@ import base64
 import copy
 import json
 import sqlite3
-import threading
 import time
 
 import pytest
@@ -15,7 +14,7 @@ import pytest
 from sizeup import notify
 from sizeup.cloud import health, liveaudio
 from sizeup.cloud.hub import CURSOR_OF, StationOffline
-from sizeup.cloud.listen import AHEAD_S, POOL_OFF, Lane, began
+from sizeup.cloud.listen import AHEAD_S, POOL_OFF, began
 from sizeup.cloud.stations import META_LISTEN, StationError
 from sizeup.cloud.sttinput import CAP as STT_CAP
 from tests import contracts as c
@@ -58,7 +57,6 @@ class Copies:
         self.got.append((station, primary, kind, data.get("id"), audio, skew))
 
     def ids(self, h) -> list:
-        assert h.app.hub.listen.lane.idle(10)
         return [(g[0], g[3]) for g in self.got]
 
 
@@ -290,36 +288,15 @@ def test_the_primarys_copies_go_along_while_one_listens(hub):
     assert [g[1] for g in cp.got] == [True, False] and all(g[4] == WAV for g in cp.got)
 
 
-def test_a_comparison_that_hangs_and_fails_is_in_nobodys_way(hub):
-    go = threading.Event()
-
+def test_a_comparison_that_fails_is_in_nobodys_way(hub):
     class Bad:
-        def note(self, **kw):
-            go.wait(60)
+        def note(self, *a):
             raise RuntimeError("no")
     hub.app.hub.copies = Bad()
     let_in(hub, ago=60)
-    try:
-        for n in (1, 2):                                     # (call() gives up after 10 s)
-            assert post(hub, [tx(n, time.time())], token=T) == (200, {"ok": True, "acked": n, "applied": 1})
-    finally:
-        go.set()
-    lane = hub.app.hub.listen.lane
-    assert lane.idle(10) and lane.failed == 2 and hub.app.hub.errors == 0
-
-
-def test_what_waits_to_be_compared_is_bounded():
-    go, said = threading.Event(), []
-    lane = Lane(said.append)
-    for _ in range(600):
-        lane.put(lambda **kw: go.wait(60), {"audio": None})
-    assert lane.dropped == 100 and said == ["hub: copies: behind, an event left out"]
-    go.set()
-    assert lane.idle(10)
-    lane.put(lambda **kw: None, {"audio": b"x" * (17 * 1024 * 1024)})
-    assert lane.dropped == 101
-    lane.put(lambda **kw: None, {"audio": None, "data": {"text": "x" * (17 * 1024 * 1024)}})      # (its data counts too)
-    assert lane.dropped == 102
+    for n in (1, 2):
+        assert post(hub, [tx(n, time.time())], token=T) == (200, {"ok": True, "acked": n, "applied": 1})
+    assert post(hub, [tx(1, time.time())])[1]["acked"] == 1 and hub.app.hub.errors == 0
 
 
 # -- its old outbox ----------------------------------------------------------------------------------------------------

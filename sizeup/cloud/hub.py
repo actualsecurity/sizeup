@@ -122,7 +122,10 @@ from sizeup.audiostore import STT_SRC
 from sizeup.cloud.buildspass import BuildsPass
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
+from sizeup.cloud.choice import PART_S
+from sizeup.cloud.compare import Compare
 from sizeup.cloud.cutoff import CutOff
+from sizeup.cloud.failover import Failover, NotNoted
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.listen import COMPARED, Listen, began
@@ -430,6 +433,10 @@ class Hub:
         self._taking = threading.Lock()          # another station becoming the primary, one at a time
         self.listen = Listen(self)               # the stations let in to listen (#1071 H3b, sizeup/cloud/listen.py)
         self.copies = None                       # ... what compares their copies with the primary's: note(...)
+        self.comparing = Compare(self, log)      # ... made while one listens (sizeup/cloud/compare.py)
+        self.stations.on_listen = self.comparing.check
+        self.failover = Failover(self, log)      # each channel from the station an admin chose (sizeup/cloud/failover.py)
+        self.stations.on_carry = self.failover.set
         self._restore_talkgroups()
         self._wrong_results: set[tuple[str, str]] = set()     # (job, key) said once (_wrong_result)
         # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
@@ -516,8 +523,9 @@ class Hub:
             return [m for m in (self._primary, *self._others.values()) if m.id and not m.deleted]
 
     def taken(self) -> list[StationState]:
-        """The stations whose posts the hub takes and that it gives work to: the primary, until multi-station."""
-        return [self._primary]
+        """The stations whose posts the hub takes and that it gives work to: the primary, and once a channel is given to a
+        station (sizeup/cloud/failover.py) the listening ones that can carry one."""
+        return [self._primary] if not self.failover.on() else [self._primary, *self.failover.carriers(self.listening())]
 
     def listening(self) -> list[StationState]:
         """The stations let in to listen: posts taken, nothing applied, no work given."""
@@ -525,15 +533,16 @@ class Hub:
 
     def compare(self, me: StationState, kind: str, data: dict, audio: bytes | None) -> None:
         """A copy of a transmission or page, for self.copies: a listening station's, and the primary's while one listens.
-        On a thread of its own (listen.py Lane): never in the way of the ingest."""
+        note() only queues (copies.py has the thread): never in the way of the ingest."""
         c = self.copies
         if c is None or kind not in COMPARED:
             return
         try:
             mine = self.is_primary(me)
             if not mine or self.stations.listening():
-                self.listen.lane.put(c.note, {"station": me.id, "primary": mine, "kind": kind, "data": dict(data),
-                                              "audio": audio, "skew": me.skew, "now": time.time()})
+                c.note(me.id, mine, kind, data, audio, me.skew, time.time())
+            else:
+                self.comparing.check()           # (stopped from another process)
         except Exception as e:  # noqa: BLE001 - the event is applied: never counted as failed for this
             self.log(f"hub: copies: an event not handed on: {type(e).__name__}")
 
@@ -1185,6 +1194,7 @@ class Hub:
         was, said = self._clock_said(me, d)
         if mine and me.id:
             self.stations.primary_clock(me.id, was, said)
+        me.clock = d.get("clock")                # (compare.py reads it)
         try:
             me.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post
@@ -1520,12 +1530,15 @@ class Hub:
             me.unheard_since = me.unheard_since or now
             if now - me.unheard_since < CLOCK_WAIT_S:
                 return _json(503, {"error": "the station's clock isn't known yet: send it again after a state post"})
+        if events and self.failover.waits(me, now):
+            return _json(503, {"error": "the station's clock isn't known yet: send it again after a state post"})
         skew, old = me.skew if me.skew_known else None, 0
         with self._ingest:
             self._epoch(me, epoch)
-            n = 0
+            n, kept = 0, self.failover.due(now) if self.failover.on() else 0
             if before is not None:
                 before = self.stations.primary_sent(me.id, self._own_ids(events, before, skew, now))
+            first, held = me.seq, False
             for seq, i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                 if seq <= me.seq:
                     # delivered before (the station retried): already applied. One it couldn't apply is listed again
@@ -1538,57 +1551,82 @@ class Hub:
                     me.seq = seq
                     old += 1
                     continue
-                kind = str(ev.get("type"))
-                refused = fence_mod.refused()
-                try:
-                    if not isinstance(ev.get("data") or {}, dict):
-                        raise BadEvent("data: a JSON object")
-                    audio = base64.b64decode(ev["audio"]) if ev.get("audio") else None
-                    data = ev.get("data") or {}
-                    if p is not None and p.id and isinstance(data, dict) and kind in ("traffic", "page_text"):
-                        # whose clip it is, on the clip (a pool job never goes back to the station it came from)
-                        data = {**data, "origin_station": p.id}
-                    if kind == "source_event":
-                        # a copy the station's quarantine sends again (its qid): applied only over an older snapshot
-                        # (on_event); said by the hub alone, never taken from the station's data
-                        data = {**data, "resent": isinstance(ev.get("qid"), int) and not isinstance(ev["qid"], bool)}
-                    self.app.apply(kind, data, audio)
-                    n += 1
-                    self.compare(me, kind, data, audio)
-                except Exception as e:  # one bad event must not block the ones behind it
-                    if isinstance(e, fence_mod.FencedWrite) or fence_mod.refused() != refused:
-                        raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked") from e
-                    me.errors += 1
-                    # an incident source's event: its text may quote the county's data, so the type only (#297)
-                    said = "" if kind in SOURCE_KINDS else f": {e}"
-                    me.last_error = f"{kind} #{seq}: {type(e).__name__}{said}"[:200]
-                    self.log(f"hub: could not apply {kind} #{seq}: {type(e).__name__}")
-                    if kind == "source_event" and not isinstance(e, SourceError) and self._retry(me, seq):
-                        break                  # not acked: the station sends it again (a malformed one is skipped)
-                    # malformed: never applies, whenever it is sent (the station doesn't keep sending it); else it may
-                    # once the hub is fixed
-                    bad = {"seq": seq, "type": kind[:40],
-                           "reason": "malformed" if isinstance(e, (BadEvent, SourceError)) else "apply_failed",
-                           "error": f"{type(e).__name__}{said}"[:200]}
-                    rejected.append(dict(bad, i=i))
-                    me._rejections[(me.epoch, seq)] = bad
-                    while len(me._rejections) > REJECTIONS_KEPT:
-                        me._rejections.popitem(last=False)
-                if fence_mod.refused() != refused or not self.app._may_write_audio():
-                    # a write of this event was refused (the lease went, #501), even if something on the way caught
-                    # it, or the lease is gone now: neither it nor anything after it is acked (seq stays), the
-                    # station sends them again, to the leader
-                    raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked")
+                one = self._one(me, p, seq, i, ev, skew, now, rejected)
+                if one is None:
+                    held = str(ev.get("type")) not in SOURCE_KINDS
+                    break                      # not acked: the station sends it again
+                n += one
                 me.seq = seq
+            if n or kept or held:
+                self.app.sync()                # (before the cursor: what is acked is written)
             self._save_cursor(me)
             if old:
                 me.old += old
                 self.log(f"hub: station {me.id}: {old} event(s) from before it was the hub's station dropped "
                          f"({me.old} so far)")
-            if n:
-                self.app.sync()
+            if n or kept or held:
                 me.live.on_change()         # push the display now, not on its next second
+            if held and me.seq == first:
+                return self._not_noted()
             return _json(200, {"ok": True, "acked": me.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
+
+    @staticmethod
+    def _not_noted() -> tuple[int, bytes, str]:
+        """Its first event must come again: in a second or two, not at once."""
+        return _json(503, {"error": "not noted yet: send it again"})
+
+    def _one(self, me: StationState, p: Principal | None, seq: int, i: int, ev: dict, skew: float | None, now: float,
+             rejected: list) -> int | None:
+        """(_ingest held) One event of a batch: applied (1) or not (0), one it couldn't apply listed in `rejected`. None: to be
+        sent again (a source_event; one that failover.py couldn't note). FencedWrite: neither it nor anything after it is acked."""
+        n = 0
+        kind = str(ev.get("type"))
+        refused = fence_mod.refused()
+        try:
+            if not isinstance(ev.get("data") or {}, dict):
+                raise BadEvent("data: a JSON object")
+            audio = base64.b64decode(ev["audio"]) if ev.get("audio") else None
+            data = ev.get("data") or {}
+            if p is not None and p.id and isinstance(data, dict) and kind in ("traffic", "page_text"):
+                # whose clip it is, on the clip (a pool job never goes back to the station it came from)
+                data = {**data, "origin_station": p.id}
+            if kind == "source_event":
+                # a copy the station's quarantine sends again (its qid): applied only over an older snapshot
+                # (on_event); said by the hub alone, never taken from the station's data
+                data = {**data, "resent": isinstance(ev.get("qid"), int) and not isinstance(ev["qid"], bool)}
+            if self.failover.on() and kind not in SOURCE_KINDS:
+                n = self.failover.take(me, kind, data, audio, began(ev, skew, now), now)
+            else:
+                self.app.apply(kind, data, audio)
+                n = 1
+            self.compare(me, kind, data, audio)
+        except NotNoted:
+            return None                # not acked: the station sends it again
+        except Exception as e:  # one bad event must not block the ones behind it
+            if isinstance(e, fence_mod.FencedWrite) or fence_mod.refused() != refused:
+                raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked") from e
+            me.errors += 1
+            # an incident source's event: its text may quote the county's data, so the type only (#297)
+            said = "" if kind in SOURCE_KINDS else f": {e}"
+            me.last_error = f"{kind} #{seq}: {type(e).__name__}{said}"[:200]
+            self.log(f"hub: could not apply {kind} #{seq}: {type(e).__name__}")
+            if kind == "source_event" and not isinstance(e, SourceError) and self._retry(me, seq):
+                return None            # not acked: the station sends it again (a malformed one is skipped)
+            # malformed: never applies, whenever it is sent (the station doesn't keep sending it); else it may
+            # once the hub is fixed
+            bad = {"seq": seq, "type": kind[:40],
+                   "reason": "malformed" if isinstance(e, (BadEvent, SourceError)) else "apply_failed",
+                   "error": f"{type(e).__name__}{said}"[:200]}
+            rejected.append(dict(bad, i=i))
+            me._rejections[(me.epoch, seq)] = bad
+            while len(me._rejections) > REJECTIONS_KEPT:
+                me._rejections.popitem(last=False)
+        if fence_mod.refused() != refused or not self.app._may_write_audio():
+            # a write of this event was refused (the lease went, #501), even if something on the way caught
+            # it, or the lease is gone now: neither it nor anything after it is acked (seq stays), the
+            # station sends them again, to the leader
+            raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked")
+        return n
 
     @staticmethod
     def _own_ids(events: list, before: dict, skew: float | None, now: float) -> list[str]:
@@ -1857,7 +1895,7 @@ class HubApp(SecondReading, App):
         self.cad.dongle_swaps_source = lambda: (self.hub.sdr() or {}).get("replace") or []
         self.swaps = AutoReplace(self.hub, self.cad, notifier, log, public_url=cfg.cloud_public_url or "")
         # The incident sources (#297): paging is a tier only while the station is connected; Settings > Station > Health shows them.
-        self.cad.sources.paging_ok = self.hub.connected
+        self.cad.sources.paging_ok = lambda: self.hub.connected() or self.hub.failover.paging_ok()
         self.cad.sources.trigger = self._sources_poll_now      # a pre-alert here: the station's adapters poll now
         self.health.sources = self.cad.sources.panel
         self.health.tapout = lambda **kw: self.prealert.health_alert(**kw) if self.prealert is not None else None
@@ -1928,7 +1966,7 @@ class HubApp(SecondReading, App):
         self.cad.station_report = lambda: self.hub.status           # how each channel can be heard (#1394)
         self.cad.station_skew = lambda: self.hub.skew
         # a page from while the station was cut off (#1594)
-        self.cad.heard_cut_off = lambda heard, now: self.hub.cutoff.late(heard, now)
+        self.cad.heard_cut_off = lambda heard, now: self.hub.failover.cut_off(heard, now)
         self.cad.audio_keep_days = cfg.audio_keep_hours / 24          # Settings > Platform > Storage > Audio retention (#414)
         self.cad.audio_event_days = cfg.audio_keep_event_days
         self.cad.preview_blob_keep_s = cfg.audio_keep_hours * 3600     # unused dispatch previews: as long as the clips
@@ -2033,12 +2071,16 @@ class HubApp(SecondReading, App):
 
     # -- the station's events ----------------------------------------------------------------------
 
-    def apply(self, kind: str, d: dict, audio: bytes | None) -> None:
+    def renamed(self, kind: str, d: dict) -> dict:
+        """#275: a station whose config isn't renamed yet (its update is deferred once) sends the old name: its
+        transmissions are the renamed channel's here (airband, the pre-alerts, AWS); the id stays the station's."""
         if kind in ("traffic", "alarm") and d.get("source") in RENAMED and d["source"] not in self._kind \
                 and RENAMED[d["source"]] in self._kind:
-            # #275: a station whose config isn't renamed yet (its update is deferred once) sends the old name: its
-            # transmissions are the renamed channel's here (airband, the pre-alerts, AWS); the id stays the station's
-            d = {**d, "source": RENAMED[d["source"]]}
+            return {**d, "source": RENAMED[d["source"]]}
+        return d
+
+    def apply(self, kind: str, d: dict, audio: bytes | None) -> None:
+        d = self.renamed(kind, d)
         if kind in ("page", "traffic"):
             self.traffic_at = time.monotonic()       # the memory watchdog's quiet moment (sizeup/cloud/memwatch.py)
             (self._apply_page if kind == "page" else self._apply_traffic)(d, audio)
@@ -2196,6 +2238,47 @@ class HubApp(SecondReading, App):
             self._stt_ran(pid, "station-whisper", page.model, page.raw, page.status, page.confidence, item=page)
         if str(d.get("stt") or "") == "both" and page.status in LANDED:
             self._aws_from_clip(page, self.audio.get(pid), page.label, both=True)
+
+    def better_clip(self, cid: str, audio: bytes) -> None:
+        """Another station's better recording of a page or transmission that is here already, in place of its own."""
+        rows = self.audio._read("SELECT kind, note, at, channel, talkgroup FROM audio WHERE id = ?", (cid,))
+        kind, note, at, channel, tg = rows[0] if rows else ("clip", "", time.time(), "", None)
+        self.audio.put(cid, audio, kind, note, at=at, channel=channel or "", talkgroup=tg)
+
+    def page_words(self, d: dict, got, last: bool = False) -> bool:
+        """A page's words by choice.py's word (got: its Decision): its own station's, or another's copy's, which may come when
+        the page has some already: added to them (got.more: of another part of it), or in their place when that copy is
+        clearly longer. While the hub's own speech-to-text has the page they wait for that (False); last: no longer."""
+        pid = self._id(d)
+        with self._lock:
+            page = next((p for p in self.pages if p.id == pid), None)
+        words = str(d.get("raw") or "").strip()
+        if page is not None and page.status == "pending" and getattr(page, "stt", "") in ("aws", "pool") and not last:
+            return False
+        if page is None or page.status == "pending" and getattr(page, "stt", "") not in ("aws", "pool") \
+                or getattr(page, "flagged", False):
+            self._apply_page_text(d)
+            return True
+        had = (page.raw or "").strip()
+        longer = float(d.get("end") or 0.0) - float(d.get("start") or 0.0) - (page.end - page.start)
+        if not words or words == had or had and not got.more and longer <= PART_S:
+            return True                               # (read here: choice.py knows the stations' words only)
+        if got.audio and not got.more:
+            self.better_clip(pid, got.audio)
+        status, model, conf = str(d.get("status") or "done"), str(d.get("model") or ""), d.get("confidence")
+        vocab_v = str(d.get("vocab_v") or "")[:80]
+        if not had:                                   # (nobody was heard talking in the copy that is here)
+            page.raw, page.confidence, page.status, page.model = words, conf, status, model  # type: ignore[attr-defined]
+            page.stt, page.vocab_v = "", vocab_v  # type: ignore[attr-defined]
+            self._transcribed(page)
+        else:
+            if got.more:
+                first = isinstance(d.get("start"), (int, float)) and d["start"] < page.start - 1.0
+                words = f"{words} {had}" if first else f"{had} {words}"
+            self._retext(pid, words, status, conf, model, why="another station's copy", vocab_v=vocab_v)
+        if page.status in LANDED:
+            self._stt_ran(pid, "station-whisper", model, str(d.get("raw") or ""), status, conf, item=page)
+        return True
 
     def _shown_traffic(self, item) -> Traffic | None:
         """(#931 x #954) The transmission already on the timeline under this one's id: the row in memory (its row shown
@@ -2626,11 +2709,11 @@ class HubApp(SecondReading, App):
                     pass
             try:
                 try:                               # whisper at live priority, not behind live traffic (#195)
-                    n = int(self.hub.remote("transcribe_now", [job.id], timeout=CALL_WAIT_S) or 0)
+                    n = int(self._ask_origin("transcribe_now", job.id) or 0)
                 except RuntimeError as e:
                     if "not allowed" not in str(e):
                         raise
-                    n = int(self.hub.remote("retranscribe", [job.id], timeout=CALL_WAIT_S) or 0)   # an older station
+                    n = int(self._ask_origin("retranscribe", job.id) or 0)   # an older station
             except (StationOffline, RuntimeError, TypeError, ValueError) as e:
                 n, err = 0, str(e)
             if n:
@@ -2649,6 +2732,11 @@ class HubApp(SecondReading, App):
                 self._retext(job.id, "", "error", None, note, why="transcription failed:")
                 self.sync()
         threading.Thread(target=ask, name="aws-fallback", daemon=True).start()
+
+    def _ask_origin(self, fn: str, cid: str):
+        """One of the station's calls about a clip, asked of the station that has its recording, under its id there."""
+        sid, own = self.hub.failover.origin(cid)
+        return self.hub.remote(fn, [own], timeout=CALL_WAIT_S, **({"station": sid} if sid else {}))
 
     def _stt_state(self, item, cid: str, status: str, model: str) -> None:
         """The page or transmission (in memory) and its log row (App._stt_row) say the same: which engine has it now,
@@ -3021,7 +3109,7 @@ class HubApp(SecondReading, App):
         def ask() -> None:
             err = ""
             try:
-                n = int(self.hub.remote("transcribe_now", [cid], timeout=CALL_WAIT_S) or 0)
+                n = int(self._ask_origin("transcribe_now", cid) or 0)
             except (StationOffline, RuntimeError, TypeError, ValueError) as e:
                 n, err = 0, str(e)
             if n:
@@ -3771,6 +3859,8 @@ class HubApp(SecondReading, App):
             elif status == "done" and text and stt_quality.assess(text, App._clip_seconds(item) if item is not None
                                                                    else None, language, model):
                 status = stt_quality.UNCLEAR                    # (a loop, noise: the run says so, with its engine)
+            if (copies := self.hub.copies) is not None:       # (did it have words: sizeup/cloud/copies.py, only queued)
+                copies.texted(cid, status, bool(text and text.strip()))
             if not key and item is not None:
                 key = traffic_key(item) if isinstance(item, Traffic) else str(getattr(item, "label", "") or "")
             if clip_end is None and item is not None:
@@ -5049,7 +5139,7 @@ class HubApp(SecondReading, App):
             return -1                             # (offline: asked when it is back)
         if "stt_held" not in self.hub.station_caps():
             return 0                              # (an older station: the age backstop)
-        ids = [r[0] for r in self.mdb.waiting()]
+        ids = [r[0] for r in self.mdb.waiting() if self.hub.failover.origin(r[0])[0] is None]    # (not another station's)
         n = 0
         for k in range(0, len(ids), 500):
             chunk = ids[k:k + 500]
@@ -5490,6 +5580,7 @@ class HubApp(SecondReading, App):
         threading.Thread(target=self._aws_watch, name="aws-sweep", daemon=True).start()
         self.sttpool.start()                      # the GPU workers' queue (#639): empty, nothing written
         infer_mod.install(self.infer_lane.start())  # the LLM lane: sizeup.cloud.infer.submit() asks it from now on
+        self.hub.failover.on()                    # (a channel given to a station: its thread)
         self.catchup.start()                      # its first look minutes from now: no writes at start
         # radio pre-alerts (sizeup/intel): the "intel" thread, as App.start() starts it. Without it every transcript
         # handed to the engine waited in its queue unread: no rule was ever tried on the hub
@@ -5523,6 +5614,7 @@ class HubApp(SecondReading, App):
         from sizeup.timing import Phases
         t = Phases("stop")                             # the drain's share of a deploy (#264): where it goes
         self._stopping.set()
+        self.hub.failover.stop()
         self.cad.intel.stop()                          # (a flag: the thread ends at its next wait)
         infer_mod.uninstall(self.infer_lane)
         self.infer_lane.stop()                         # (what it had: None at once; the intel engine goes on without)
@@ -5536,7 +5628,8 @@ class HubApp(SecondReading, App):
         # given): the address history's thread, left running, kept the whole hub alive after its stop (#984: a test
         # worker kept every hub it had made, GBs, and CI's runner ran out of memory)
         steps += [("sources", self.cad.sources.stop), ("layers", self.stop_layers),
-                  ("radio log", self.cad.radiolog.stop), ("address history", self.cad.addrs.stop)]
+                  ("radio log", self.cad.radiolog.stop), ("address history", self.cad.addrs.stop),
+                  ("copies", self.hub.comparing.stop)]       # (last: only a measurement)
         late = _bounded(steps, STOP_LAYERS_S, self.hub.log)
         # the writers to cad.sqlite that App.stop() stops too, with a budget of their own (they don't eat the layers'):
         # the radio log's worker and backfills joined (up to WRITERS_STOP_S), the address history's thread joined and its

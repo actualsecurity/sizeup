@@ -1,12 +1,14 @@
 // Settings > Station > Stations (sizeup/cloud/stations.py): each station's own token, admins, the hub only.
 // GET /api/cad/stations: the stations (id, name, last used, revoked) and which is the hub's ("primary"); never a token or
-// a hash. POST /api/cad/stations {action: add | rename | rotate | revoke | delete | listen | stop}. The primary's former ids
+// a hash. POST /api/cad/stations {action: add | rename | rotate | revoke | delete | listen | stop | carry}. The primary's former ids
 // ("aliases") are still taken from it. add and rotate answer the new token and its status token, shown here ONCE (kept
 // in this page's memory until Done, never stored) with a copy button. Its own card and poll, so typing is never wiped
 // by another panel's render.
 // Each row also shows the station as the STT workers' rows show a worker (#1069, the hub's Hub.station_live under
 // "live"): state, build vs the hub's (behind), uptime, CPU · mem · disk, dongles, outbox, live lane, error lines in
 // the last hour, and the token it came on. One fact per cell; the details on hover.
+// While a second station listens, a table of what each heard (GET /api/cad/health/copies), and which one each channel is
+// taken from, an admin's choice (GET /api/cad/health/carriers; POST {action: carry, unit, station}).
 // The id to enrol is the hub's (until multi-station: the primary, "the slot"), never the station's
 // display name: each row shows the [station] id the station's config says (a chip, red when it isn't the slot's), the
 // Add form starts from the slot's id and warns before a token for another id is made, and a station whose requests are
@@ -15,6 +17,8 @@
 const StationsCard = (() => {
   const POLL_MS = 15000;
   const LIVE_S = 30;                       // used this recently: "now"
+  let carry = null;                        // GET /api/cad/health/carriers: which station each channel is taken from
+  let heard = null;                        // GET /api/cad/health/copies, while a second station listens
   let card = null, status = null, form = null, reveal = null, timer = null, busy = false, last = null, said = "";
   let idIn = null, nameIn = null, addBtn = null, hint = null, warnP = null, fresh = null, editing = "", prefilled = "";
   const ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
@@ -144,6 +148,95 @@ const StationsCard = (() => {
       ? cell("—", "dim", "No logs from it in the last hour (shipping off?)")
       : cell(String(lv.errors_1h), "t" + (lv.errors_1h ? " hl-warn" : ""), "Error lines in its logs, last hour (Settings > Platform > Health > Logs)"));
     return out;
+  }
+
+  // While a second station listens: what each heard of each channel in 24 h (sizeup/cloud/compare.py), busiest first.
+  function heardTable(d) {
+    const box = el("div", "");
+    box.append(el("h3", "hl-sub", "Heard by each · 24 h"));
+    const nameOf = (id) => {
+      const s = (d.stations || []).find((x) => x.id === id) || {};
+      return s.name || (s.live || {}).name || id;
+    };
+    const n = (r) => r.stations.reduce((t, s) => t + s.day.heard + s.day.missed, 0);
+    const rows = heard.rows.filter(n).sort((a, b) => n(b) - n(a));
+    if (!rows.length) { box.append(el("p", "dim small", "Nothing yet")); return box; }
+    const t = el("table", "evtable st-heard");
+    const hr = el("tr");
+    hr.append(el("th", "", "Channel"));
+    for (const id of heard.stations) {
+      const th = el("th", "", nameOf(id));
+      th.append(el("div", "dim small", "heard · missed · better"));
+      th.title = "Transmissions heard · missed while another station heard them · of those both heard, received better here";
+      hr.append(th);
+    }
+    hr.append(el("th", "", "Difference"), el("th", "", "Best"));
+    t.append(el("thead"), el("tbody"));
+    t.tHead.append(hr);
+    const of = (v) => (num(v) ? `${v}%` : "—");
+    const line = (w, v) => `${w}: ${v.heard} heard · ${v.missed} missed · ${v.unsure} unsure · ${v.compared} compared`;
+    for (const r of rows) {
+      const tr = el("tr");
+      tr.append(cell(r.name || r.channel, "", r.channel));
+      for (const id of heard.stations) {
+        const s = r.stations.find((x) => x.station === id);
+        if (!s) { tr.append(cell("—", "dim", "Nothing from it on this channel")); continue; }
+        tr.append(cell(`${s.day.heard} · ${of(s.day.missed_pct)} · ${of(s.day.better_pct)}`,
+          "t" + (s.day.missed_pct >= 10 ? " hl-warn" : ""), [line("24 h", s.day), line("7 days", s.week),
+            s.running === false ? "Not run there now" : "", s.clock ? `Clock: ${s.clock}` : ""].filter(Boolean).join("\n")));
+      }
+      const others = r.stations.filter((s) => !s.primary && num(s.day.diff));
+      tr.append(cell(others.map((s) => `${s.day.diff > 0 ? "+" : ""}${s.day.diff} ${r.unit}`).join(" / ") || "—",
+        others.length ? "t" : "dim", others.map((s) => `${nameOf(s.station)} against the best other: + is better`).join("\n")));
+      tr.append(cell(r.best ? nameOf(r.best) : "—", r.best ? "" : "dim", r.why));
+      t.tBodies[0].append(tr);
+    }
+    const wrap = el("div", "tscroll");
+    wrap.append(t);
+    box.append(wrap);
+    return box;
+  }
+
+  // which station each channel is taken from (GET /api/cad/health/carriers): an admin's choice per row
+  function carryTable(d) {
+    const box = el("div", "");
+    box.append(el("h3", "hl-sub", "Taken from"));
+    const nameOf = (id) => {
+      const s = (d.stations || []).find((x) => x.id === id) || {};
+      return s.name || (s.live || {}).name || id;
+    };
+    const t = el("table", "evtable st-carry");
+    const hr = el("tr");
+    for (const h of ["Channel", "Station", "Now", "Since", "Why"]) hr.append(el("th", "", h));
+    t.append(el("thead"), el("tbody"));
+    t.tHead.append(hr);
+    for (const r of carry.rows) {
+      const tr = el("tr");
+      const pick = el("select");
+      pick.setAttribute("aria-label", `Station: ${r.name}`);
+      pick.title = "Auto: the better one, and another while that is down. A station: that one, another only while it is down";
+      const opts = [["", `${nameOf(carry.stations[0])} (default)`], ["auto", "Auto"], ...carry.stations.map((id) => [id, nameOf(id)])];
+      if (r.choice && !opts.some(([v]) => v === r.choice)) opts.push([r.choice, r.choice]);
+      for (const [v, label] of opts) {
+        const o = el("option", "", label);
+        o.value = v;
+        pick.append(o);
+      }
+      pick.value = r.choice;
+      pick.addEventListener("change", () => act({ action: "carry", unit: r.unit, station: pick.value }, ""));
+      const td = el("td", "");
+      td.append(pick);
+      const st = Object.entries(r.states).map(([id, [ok, why]]) => `${nameOf(id)}: ${ok ? "works" : why || "not known"}`);
+      const bad = r.states[r.station] && r.states[r.station][0] === false;
+      const moved = r.moves.map((m) => `${when(m.at)} ${nameOf(m.from)} → ${nameOf(m.to)}: ${m.why}`).join("\n");
+      tr.append(cell(r.name, "", r.unit), td, cell(nameOf(r.station), bad ? "hl-bad" : "", st.join("\n")),
+        cell(r.since ? when(r.since) : "—", r.since ? "t" : "dim", moved), cell(r.why || "—", r.why ? "" : "dim", moved));
+      t.tBodies[0].append(tr);
+    }
+    const wrap = el("div", "tscroll");
+    wrap.append(t);
+    box.append(wrap);
+    return box;
   }
 
   async function post(body) {
@@ -330,7 +423,7 @@ const StationsCard = (() => {
           } },
           { label: "Revoke", danger: true, run: async () => {
             const more = lastLive ? " It is the only station with a token: radio, paging and CAD stop reaching the hub until a station has one."
-              : isHubs ? " It is the hub's station: nothing reaches the hub until it has a new token, or it is deleted and another takes over." : "";
+              : isHubs ? " Paging stops, from every station, until you delete it or give it a new token." : "";
             if (await UI.confirm(`Revoke ${s.id}? Refused from its next request.${more}`, { ok: "Revoke" })) act({ action: "revoke", id: s.id }, `${s.id} revoked`);
           } });
         return items;
@@ -374,9 +467,13 @@ const StationsCard = (() => {
     const wrap = el("div", "tscroll");          // (13 columns: scrolls sideways on a narrow screen, never cut off)
     wrap.append(t);
     const kids = [head, wrap];
-    if (d.primary && (d.stations || []).filter((s) => !s.revoked && !(s.live || {}).listening).length > 1)
+    if (d.primary && !(carry && carry.on) && (d.stations || []).filter((s) => !s.revoked && !(s.live || {}).listening).length > 1)
       kids.push(el("p", "dim small", `The hub takes ${d.primary} only: multi-station isn't on yet`));
     if (said) kids.push(el("p", "dim small", said));
+    if (heard && heard.on && (d.stations || []).some((s) => (s.live || {}).listening)) kids.push(heardTable(d));
+    // (not while a choice is open: the poll would close it)
+    const open = document.activeElement && document.activeElement.closest && document.activeElement.closest(".st-carry");
+    if (carry && carry.rows.length) kids.push(open && status.contains(open) ? open.parentNode.parentNode : carryTable(d));
     kids.push(el("p", "dim small", `hub.sqlite · ${when(d.at)}`));
     status.replaceChildren(...kids);
     // the hub's station isn't on the list yet: its id is the one to add (it must be exactly that); until
@@ -398,7 +495,17 @@ const StationsCard = (() => {
     try {
       const r = await fetch("/api/cad/stations", { headers: { Accept: "application/json" }, cache: "no-store" });
       if (r.status === 403 || r.status === 404 || r.status === 409) { again = false; card.hidden = true; }
-      else if (r.ok) { last = await r.json(); card.hidden = false; if (!editing) render(); }
+      else if (r.ok) {
+        last = await r.json();
+        const on = (last.stations || []).some((s) => (s.live || {}).listening);
+        const h = on ? await fetch("/api/cad/health/copies", { headers: { Accept: "application/json" }, cache: "no-store" })
+          .catch(() => null) : null;
+        heard = h && h.ok ? await h.json() : on ? heard : null;
+        const c = await fetch("/api/cad/health/carriers", { headers: { Accept: "application/json" }, cache: "no-store" }).catch(() => null);
+        carry = c && c.ok ? await c.json() : null;
+        card.hidden = false;
+        if (!editing) render();
+      }
     } catch (_) { /* the next poll tries again */ }
     busy = false;
     if (again && isOpen()) timer = setTimeout(poll, POLL_MS);

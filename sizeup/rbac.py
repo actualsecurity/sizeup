@@ -148,6 +148,8 @@ def talkgroup_need(body: dict | None) -> str:
 READ_TIER = {
     "/api/cad/notify": "platform",             # the push topics' names are secret
     "/api/cad/health": "platform",             # station health: infrastructure
+    "/api/cad/health/copies": "platform",      # the stations compared
+    "/api/cad/health/carriers": "platform",    # ... and which one each channel is taken from
     "/api/reception": "platform",              # reception tests drive the receivers
     "/api/reception/sample": "platform",
     "/api/cad/perf": "platform",               # the hub's CPU and memory

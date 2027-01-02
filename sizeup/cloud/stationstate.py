@@ -11,7 +11,8 @@ epoch seconds. What isn't known is null: a reader must never take null for "work
     jobs        {channel key: {assigned, working, why}}: fm:<label>, airband:<label>, p25:<system>:<tg>, and
                 p25:<system> for a control channel. working is the decision of the coverage alerts (health.py job_lost,
                 system_lost), and False while its alert is still on; a quiet channel works. Null as a whole before a
-                status has come
+                status has come. Once a channel was given to a station (failover.py) each has `carries` too: the hub takes
+                it from this one now
     dongles     {name: {ok, why}}; one that is Off is null (nothing says whether it would run). Null before a status
     update      {active, state, phase, to, from, hold, failed, began, ended, result}, from the station's updater; kept in
                 hub.sqlite, so a takeover in the middle of a switch still knows of it
@@ -79,6 +80,7 @@ class StationState:
         self.old = 0                             # events from before it was the primary, dropped (Hub._events)
         self.clock_said: tuple | None = None     # (skew, boot_id, wall_steps) of its last state post
         self.unheard_since: float | None = None  # its events first waited for a state post (Hub._events)
+        self.clock = None                        # its clock report, as its last post said (clockreport.py)
         self.skew_known = False                  # ... said by a post to this process (else 0.0 is a guess)
         self.boot_id = ""                        # its machine's boot, as its last state post said (#795, #927)
         self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)
@@ -181,6 +183,9 @@ class StationState:
             out.update(jobs=None, dongles=None)
             self.hub.log(f"hub: station {self.id}: its turn not read: {type(e).__name__}")
             return out
+        if (fo := getattr(self.hub, "failover", None)) is not None and fo.on():
+            for key, j in out["jobs"].items():
+                j["carries"] = fo.carrier(key) == self.id
         old = now - (self.status_at or 0.0)
         if old >= self.hub.offline_s:
             why = f"no report for {round(old)} s" if self.status_at else "no report"
