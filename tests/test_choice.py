@@ -8,6 +8,7 @@ import json
 import random
 import signal
 import sqlite3
+from collections import Counter
 
 import pytest
 
@@ -555,7 +556,7 @@ def test_what_is_kept_is_bounded(rig, monkeypatch):
     for i in range(50):
         rig.fm(B, rig.now + 5 * i, cid=f"b{i}", audio=b"x" * 1000)
     assert rig.c._n == 20 and rig.c._bytes <= 10_000 and rig.c.dropped == 31
-    assert ("st-b", "p") in rig.c._kept_ids                     # never the page
+    assert [e.cid for e in rig.c._kept[PAGE]] == ["p"]                   # never the page
     rig.tick(400, every=20)
     assert rig.c._n == rig.c._bytes == 0
 
@@ -1176,16 +1177,139 @@ def test_a_write_refused_in_the_middle_changes_nothing(rig, how, n):
 
 
 def test_what_could_not_be_written_is_written_later(rig, monkeypatch):
-    def locked(*_a):
-        raise sqlite3.OperationalError("database is locked")
-    t = rig.now
-    rig.now = t + 22
-    with monkeypatch.context() as m:
-        m.setattr(rig.c, "_write", locked)
-        assert rig.page(B, t, cid="b1").act == KEEP
-    rig.c.step(rig.views, rig.now)
+    """A disk that is full for a while: a call turns only its own rows into text, the rest follows in pieces, all of it soon."""
+    full, asked, sizes, write, dumps = [True], [], [], rig.c._write, json.dumps
+
+    def disk(*todo):
+        if full[0]:
+            raise sqlite3.OperationalError("database or disk is full")
+        sizes.append(len(todo))
+        write(*todo)
+    monkeypatch.setattr(rig.c, "_write", disk)
+    monkeypatch.setattr(mod.json, "dumps", lambda *a, **kw: asked.append(1) or dumps(*a, **kw))
+    lines, t, most = len(rig.lines), rig.now, 0
+    for i in range(700):
+        rig.now = t + 0.1 * i
+        asked.clear()
+        assert rig.fm(A, rig.now - 4, cid=f"a{i}").act == APPLY
+        most = max(most, len(asked))
+        if i % 10 == 0:
+            asked.clear()
+            rig.c.step(rig.views, rig.now)
+            assert len(asked) <= mod.LATE_N
+    assert rig.page(B, rig.now - 22, cid="b1").act == KEEP
+    assert most <= 3 and len(rig.lines) - lines <= 3
+    full[0] = False
+    assert rig.fm(A, rig.now - 1, cid="last").act == APPLY and max(sizes) <= 3      # (its own, at once)
+    for _ in range(mod.FULL_S.__ceil__() + 4):
+        rig.now += 1
+        rig.c.step(rig.views, rig.now)
+    assert max(sizes) == mod.LATE_N and not rig.c._late
+    monkeypatch.undo()
     rig.make()
     assert [d.data["id"] for d in rig.tick(6)] == ["b1"]
+    assert len(rig.c._recs) == 702
+
+
+def test_a_page_comes_out_before_a_backlog():
+    """Its carrier is down as well, and the wiring takes only so much at a time."""
+    units = [f"fm:Test {i}" for i in range(1, 7)]
+    jobs = {u.replace(":", "_"): OK for u in units}
+    r = Rig(units=(*units, PAGE))
+    r.views = {A: up(**jobs), B: up(**jobs)}
+    r.tick(700, every=50)
+    t = r.now
+    for i in range(3000):
+        r.fm(B, t - 200 + i / 20, 0.5, cid=f"b{i}", source=units[i % 6][3:])
+    r.page(B, t - 22, cid="p")
+    assert r.fm(B, t - 1, cid="m", source="Test 6", text="", status="pending").act == KEEP
+    assert r.send(B, "retext", {"id": "m", **CRY}).act == KEEP      # (a mayday only now: Test 6 goes before the others too)
+    assert r.c._urgent == {PAGE: 1, "fm:Test 6": 1}
+    r.views = {A: UNHEARD, B: up(**jobs)}
+    r.now = t + 1
+    r.c.step(r.views, r.now)
+    got, due = [], r.c.due(r.now)
+    for _ in range(3):
+        got.append(d := next(due))
+        r.c.done(d)
+    assert [(d.kind, d.data["id"]) for d in got] == [("page", "p"), ("traffic", "m"), ("retext", "m")] and not r.c._urgent
+
+
+def test_one_row_that_cant_be_written_costs_the_others_nothing(rig):
+    write = rig.c._write
+
+    def bad(*todo):
+        if any("bad" in str(args) for _sql, args in todo):
+            raise ValueError
+        write(*todo)
+    t = rig.now
+    rig.now = t + 4
+    for cid in ("a1", "bad", "a3"):
+        rig.c._write = lambda *_a: (_ for _ in ()).throw(sqlite3.OperationalError("full"))
+        rig.fm(A, t - (9 if cid == "bad" else 0) - (20 if cid == "a3" else 0), cid=cid)
+        rig.c._write = bad
+    rig.c.step(rig.views, rig.now + 9)
+    assert not rig.c._late and sorted(r[0] for r in rig.db.db.execute(f"SELECT id FROM {mod.TABLE}")) == ["a1", "a3"]
+
+
+def test_an_alarm_nobody_said_was_applied_holds_up_no_other(rig):
+    """One station's is out and done() never comes: the others' wait a few seconds, not for ever."""
+    t = rig.now
+    rig.now = t + 6
+    rig.fm(A, t, cid="a1", radio_id="7, 8")
+    d = {"source": "Test 1", "start": t, "end": t + 3, "emergency": True}
+    assert rig.c.decide(B, "alarm", {**d, "id": "b1", "radio_id": "7"}, t, rig.now).act == APPLY     # (under a1)
+    rig.views = {A: up(), B: up(), C: up()}
+    assert rig.c.decide(C, "alarm", {**d, "id": "c1", "radio_id": "8"}, t, rig.now).act == KEEP
+    got = []
+    for _ in range(8):                                          # (nobody says how any of them went)
+        rig.now += 1
+        got += [(x.station, rig.now - t - 6) for x in rig.c.due(rig.now)]
+    assert min(at for s, at in got if s == C) <= 6
+
+
+@pytest.mark.parametrize("dies", [False, True])
+def test_words_after_an_event_nobody_said_was_applied(rig, dies):
+    t = rig.now
+    rig.now = t + 4
+    d = {"id": "a1", "source": "Test 1", "start": t, "end": t + 3, "text": "", "status": "pending"}
+    assert rig.c.decide(A, "traffic", d, t, rig.now).act == APPLY       # done() never comes
+    assert rig.send(A, "retext", {"id": "a1", **CRY}).act == KEEP
+    if dies:
+        rig.make()
+    assert [(x.kind, x.data["id"]) for x in rig.tick(7)] == [("traffic", "a1"), ("retext", "a1")]
+    assert rig.tick(10) == []
+
+
+@pytest.mark.parametrize("dies", [False, True])
+def test_words_that_wait_for_the_carriers_own_survive_a_hub_that_dies(rig, dies):
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(A, t, cid="a1", text="", status="pending", transcript_pending="station")
+    assert rig.fm(B, t, cid="b1", text="", status="pending").act == JOIN
+    assert rig.send(B, "retext", {"id": "b1", "text": "ten four", "status": "done", "fill": True}).act == KEEP
+    if dies:
+        rig.make()
+    assert [(d.kind, d.data["id"], d.data["text"]) for d in rig.tick(60)] == [("retext", "a1", "ten four")]
+
+
+def test_given_again_is_the_same_again(rig):
+    """A button alarmed on already isn't alarmed on again, and what may be a repeat still says so."""
+    t = rig.now
+    rig.now = t + 30
+    alarm(rig, B, t, "7", "b1", secs=20.0)
+    d = {"id": "a1", "source": "Test 1", "start": t, "end": t + 12, "radio_id": "7", "emergency": True, "text": "ten four"}
+    got = rig.c.decide(A, "traffic", d, t, rig.now)
+    assert (got.act, got.data["emergency"], got.maybe) == (APPLY, False, "b1")
+    rig.make()                                                  # before done()
+    (again,) = rig.tick(2)
+    assert (again.data["id"], again.data["emergency"], again.maybe) == (got.data["id"], got.data["emergency"], got.maybe)
+
+
+@pytest.mark.parametrize("seed", [91732, 101259, 127327])
+def test_sequences_that_lost_one(seed):
+    """Two stations' alarms under one id, and a mayday whose done() was refused and that came again."""
+    assert sequence(seed, True) == []
 
 
 # -- short sequences, in any order -----------------------------------------------------------------------------------------------
@@ -1207,16 +1331,16 @@ def limited(call, *args, secs=2.0, **kw):
         signal.signal(signal.SIGVTALRM, was)
 
 
-def sequence(seed: int, rough: bool = False) -> list[str]:
+def sequence(seed: int, rough: bool = False, never: float = 0.0) -> list[str]:
     """2 to 8 events of two stations about one moment, done() late, never or failing, hubs that die. rough: also two
     moments, pins and unset() in the middle, writes that fail or are refused, a hub that dies with things open.
-    -> what is wrong."""
+    never: the share of done() left out, in a hub that lives on. -> what is wrong."""
     rng, log = random.Random(seed), []
     r = Rig(units=(FG,))
     t = r.now
     queue, past = {A: [], B: []}, {A: [], B: []}
     heard, pressed, left = {}, {}, rng.randint(2, 8)            # a radio -> the copies that say so
-    dropped, gone = set(), set()                                # copies let go; those nobody can ask for any more
+    dropped, unsaid, gone = set(), set(), set()                 # copies let go; those nobody can ask for any more
     apart = rng.choice((5, 30)) if rough else 5
     bad_writes = rng.choice((0.0, 0.1, 0.3)) if rough else 0.0
     calls = {w for w in "78" if rng.random() < 0.6}             # the radios that call a mayday
@@ -1276,7 +1400,7 @@ def sequence(seed: int, rough: bool = False) -> list[str]:
             if (n := min((n for _d, x, n in open_ if x == s), default=None)) is not None:
                 back(s, n)
         open_.clear()
-        gone.update(dropped)
+        gone.update(dropped, unsaid)                            # (acked without done(), and nothing of it written)
         log.append(f"{r.now - t:.0f} a new hub")
         limited(r.make)
         limited(r.c.step, r.views, r.now)
@@ -1296,7 +1420,7 @@ def sequence(seed: int, rough: bool = False) -> list[str]:
             return
         # (as the hub: an alarm's text isn't read, nor a second transmission under one id)
         if "mayday" in d.data.get("text", "") and d.kind != "alarm" and not (d.kind == "traffic" and rid in there):
-            words[rid] = (words.get(rid, "") if rough else "") + d.data["text"]     # (one alarmed on stays alarmed)
+            words[rid] = (words.get(rid, "") if rough or never else "") + d.data["text"]     # (one alarmed on stays alarmed)
         if d.kind == "traffic":
             there.add(rid)
         if d.kind == "alarm" or d.kind == "traffic" and d.data.get("emergency"):
@@ -1311,10 +1435,14 @@ def sequence(seed: int, rough: bool = False) -> list[str]:
                 back(station, n)
             return
         app(d)
+        if never and rng.random() < never:
+            unsaid.add(d.cid)
+            return
         if how < 0.3:
             open_.append((d, station, n))
         else:
             done(d, True, station, n)
+        assert r.c._urgent == Counter(e.unit for rows in r.c._kept.values() for e in rows if e.urgent)
 
     def due(well=False) -> None:
         try:
@@ -1343,7 +1471,7 @@ def sequence(seed: int, rough: bool = False) -> list[str]:
         elif what < 0.55:
             r.views = rng.choice(({A: up(), B: up()}, {A: UNHEARD, B: up()}, {A: up(), B: BROKEN}))
             limited(r.c.step, r.views, r.now)
-        elif what < 0.6 and (rough or not open_) and not getattr(r.c, "_rows", None):     # (what couldn't be written yet dies with it)
+        elif what < 0.6 and (rough or not open_) and not r.c._late:     # (what couldn't be written yet dies with it)
             dies()
         elif rough and what < 0.7:
             log.append(f"{r.now - t:.0f} chosen anew")
@@ -1372,12 +1500,12 @@ def sequence(seed: int, rough: bool = False) -> list[str]:
     return [f"seed {seed}: {bad}", *log] if bad else []
 
 
-@pytest.mark.parametrize("rough", [False, True])
+@pytest.mark.parametrize("rough, never", [(False, 0.0), (True, 0.0), (False, 0.2), (True, 0.2)])
 @pytest.mark.parametrize("part", range(4))
-def test_any_short_sequence_ends_and_loses_no_mayday_and_no_button(part, rough):
+def test_any_short_sequence_ends_and_loses_no_mayday_and_no_button(part, rough, never):
     for seed in range(1000 * part, 1000 * part + 1000):
         try:
-            bad = sequence(seed, rough)
+            bad = sequence(seed, rough, never)
         except TooLong:
             pytest.fail(f"seed {seed}: a call that doesn't end")
         assert not bad, "\n".join(bad)
