@@ -29,11 +29,10 @@ def up(sid: str, **kw) -> dict:
     return json.loads(json.dumps(st).replace("Fireground 1", "FG1").replace("Paging 1", "South 2"))
 
 
-def until(done, s=30.0, each=lambda: None, said=None):
+def until(done, s=30.0):
     end = time.time() + s
     while not (got := done()):
-        assert time.time() < end, ("waited in vain", said() if said else "")
-        each()
+        assert time.time() < end, "waited in vain"
         time.sleep(0.05)
     return got
 
@@ -227,10 +226,30 @@ def told(h, pushed) -> dict:
         audio.close()
 
 
+class Paced(mod.Copies):
+    """Copies, its rounds run by the test on a clock of its own, so a slow machine changes nothing. Both stations' clocks
+    are this machine's: how long a post took says nothing of them, and an event came 2 s after it ended."""
+    at = 0.0
+
+    def __init__(self, mdb, log, **kw):
+        super().__init__(mdb, log, clock=lambda: self.at, thread=False, **kw)
+        self.events = 0
+        self.step(self.at)
+
+    def note(self, station, primary, kind, data, audio, skew, now):
+        super().note(station, primary, kind, data, audio, 0.0, data.get("end", self.at) + 2.0)
+        self.events += 1                                 # (queued: counted only then)
+
+    def go(self, to: float) -> None:
+        while self.at < to:
+            self.at = min(to, self.at + 5.0)
+            self.step(self.at)
+
+
 def test_two_stations_over_http(tmp_path, monkeypatch):
-    for k, v in {"WAIT_S": 5.0, "MISS_S": 2.0, "RUN_EVERY_S": 0.2, "RUN_MARGIN_S": 0.3, "START_S": 0.0}.items():
-        monkeypatch.setattr(mod, k, v)
-    monkeypatch.setattr(compare, "SNAP_S", 0.1)
+    t0 = time.time() - 30.0
+    monkeypatch.setattr(Paced, "at", t0 - 600.0)
+    monkeypatch.setattr(compare, "Copies", Paced)
     monkeypatch.setattr(compare, "REPORT_S", 0.0)
     pushed: list = []
     for cls in (notify.Notifier, notify.KindNotifier):
@@ -238,7 +257,7 @@ def test_two_stations_over_http(tmp_path, monkeypatch):
         monkeypatch.setattr(cls, "enabled", property(lambda self: True))
     (tmp_path / "two").mkdir()
     h = run(tmp_path / "two")
-    let_in(h)
+    let_in(h, ago=3600)
     a, b = (link_of(tmp_path / "two", h, sid, tok) for sid, tok in (("t", T), ("st-b", B)))
     c, sent = h.app.hub.copies, []
 
@@ -265,16 +284,17 @@ def test_two_stations_over_http(tmp_path, monkeypatch):
     try:
         until(lambda: a.link.connected() and b.link.connected() and all(h.app.hub.station(s).skew_known for s in ("t", "st-b")))
         for app in (a, b):                               # (a channel is asked about once it was heard)
-            say(app, 0, time.time() - 1.5)
-        until(lambda: all(c._runs.get((s, FG)) for s in ("t", "st-b")), each=c._wake.set)
-        t0 = time.time() + 1.0
+            say(app, 0, t0 - 400)
+        until(lambda: c.events == 2)
+        run_it = h.app.hub.comparing.running             # both run it, by their own statuses ...
+        until(lambda: c.step() or all(run_it(s, FG) for s in ("t", "st-b")))
+        monkeypatch.setattr(compare, "SNAP_S", 1e9)      # ... and that is their word for the rest
+        c.go(t0 - 5)
         for i, who in enumerate(((a, b), (a,), (a, b), (b,), (a,)), start=1):
-            start = t0 + 3.0 * (i - 1)
-            until(lambda: time.time() > start + 1.55, each=c._wake.set)
             for app in who:
-                say(app, i, start)
+                say(app, i, t0 + 3.0 * (i - 1))
         for app in (a, b):
-            say(app, 9, time.time() - 1.6, kind="page")
+            say(app, 9, t0 + 15, kind="page")
         now = time.time()
         for app in (b, a):                               # ... and an emergency button, the listening one's first
             d = {"id": f"FG1-{int(now * 1000) + (app is b)}", "source": "FG1", "start": now - 2, "end": now - 1, "text": "",
@@ -283,12 +303,14 @@ def test_two_stations_over_http(tmp_path, monkeypatch):
             app.link.outbox.add("alarm", d, None)
             app.link._wake.set()
         sent.append(("alarm", d, None))
-        d = until(lambda: len(x := day()) == 2 and x["t"]["missed"] + x["st-b"]["missed"] >= 3 and x, each=c._wake.set,
-                  said=lambda: (json.dumps(day()), dict(c._hour), c._said))
+        until(lambda: c.events == 2 + 7 + 2 and a.link.outbox.pending()[0] == b.link.outbox.pending()[0] == 0)
+        c.go(t0 + 20)
+        assert day()["st-b"]["missed"] == 0              # (not before its time)
+        c.go(t0 + 20 + mod.WAIT_S + mod.MISS_S + 10)
+        d, p = day(), day("fm:South 2")
         assert {s: (v["heard"], v["missed"], v["missed_pct"]) for s, v in d.items()} == {"t": (5, 1, 17), "st-b": (4, 2, 33)}
+        assert d["t"]["unsure"] == d["st-b"]["unsure"] == 0
         assert d["t"]["better_pct"] == 100 and d["st-b"]["diff"] == pytest.approx(-12, abs=1.5)
-        p = until(lambda: len(x := day("fm:South 2")) == 2 and x, each=c._wake.set,
-                  said=lambda: (call(h.url + URL, token=None)[1]["rows"], dict(c._hour), c._blind, c._open, h.app.hub.last_error))
         assert h.app.hub.errors == 0, h.app.hub.last_error
         assert [p[s]["heard"] for s in ("t", "st-b")] == [1, 1]
         two = told(h, pushed)
