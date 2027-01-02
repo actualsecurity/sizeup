@@ -25,6 +25,19 @@ tested once, and every station of the same kind runs exactly that. **On trial:**
 An update of sizeup alone restarts only sizeup: trunk-recorder keeps its control channel and whisper its model. A service
 restarts when the program it runs, or its own file, changed.
 
+## After a freeze or an outage
+
+- **In the PC's BIOS, set "power on after an outage"** (on a NUC: F2 at start, Power, "After Power Failure": "Power On").
+  Without it a station stays off when the power returns.
+- A kernel that locks up restarts the PC; the hardware watchdog restarts one that stops altogether. One crashed driver or
+  hung program (a broken dongle) doesn't: the other radios go on.
+- At every start `sizeup-alive` says in one line how the last run ended: shut down properly, or not (power lost or frozen,
+  kernel panic, watchdog, as far as something shows which), when it was last alive and how long it was gone (`alive.py`).
+- A wired card with its cable in and no address or gateway is set up afresh after 3 minutes, later the network service is
+  restarted, with growing waits (`netheal.py`); while IPv6 still works only twice. Never the PC, and never for an internet outage.
+
+Both lines, the card's link going down and up, and the kernel's errors are in the station's log on the hub.
+
 ## Updates
 
 GitHub builds and tests every commit of main once, signs it and puts it in our storage

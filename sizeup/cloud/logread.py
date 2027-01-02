@@ -1,8 +1,8 @@
 """The station's journal reader (sizeup-logread.service): the only part of the station that reads the system journal.
 
 It runs as a user of its own (sizeup-logs, its own group, in systemd-journal) with the system python3 (stdlib only, like aisd.py),
-without network, and hands sizeup-station ONLY the entries of the station's own units (`journalctl -u 'sizeup-*'`): the
-web UI and the incident-source adapter, which run as the sizeup user, never get to read sshd, sudo or anything else
+without network, and hands sizeup-station ONLY the entries of the station's own units (`journalctl -u 'sizeup-*'`) and the
+kernel's errors: the web UI and the incident-source adapter, which run as the sizeup user, never get to read sshd, sudo or anything else
 in the journal.
 
     every READ_S   journalctl -o json --after-cursor <its cursor> -u 'sizeup-*' (the first time: the last FIRST_S), at most
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -36,16 +37,21 @@ MAX_READ = 20000
 MAX_DIR_BYTES = 20 * 1024 * 1024
 STALE_S = 6 * 3600.0
 UNITS = "sizeup-*"
+KERNEL = ("-p", "err", "_TRANSPORT=kernel")   # the kernel's errors too (not -k: that is this start of the PC only)
+KERNEL_MAX = 60                               # ... at most this many in KERNEL_S: a broken part must not fill the log
+KERNEL_S = 600.0
+# what names a device or a network in a kernel line: hardware and IPv6 addresses, IPv4 addresses, a USB serial number
+KERNEL_IDS = re.compile(r"\b[0-9a-f]{1,4}:(?:[0-9a-f]{0,4}:){2,}[0-9a-f]*|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<=SerialNumber: )\S+", re.I)
 FIELDS = ("__CURSOR", "__REALTIME_TIMESTAMP", "PRIORITY", "_SYSTEMD_UNIT", "UNIT", "SYSLOG_IDENTIFIER", "MESSAGE",
           "CODE_FILE", "CODE_FUNC", "PYTHON_LOGGER", "LOGGER")
 
 
-def journal(cursor: str, since: float, limit: int) -> list[dict]:
+def journal(cursor: str, since: float, limit: int, select: tuple = ("-u", UNITS)) -> list[dict]:
     """Entries after cursor (or since), oldest first, at most limit. RuntimeError: no journal to read."""
     exe = shutil.which("journalctl")
     if not exe:
         raise RuntimeError("no journalctl here")
-    args = [exe, "-o", "json", "--no-pager", "-q", "-u", UNITS]
+    args = [exe, "-o", "json", "--no-pager", "-q", *select]
     args += [f"--after-cursor={cursor}"] if cursor else ["--since", f"@{int(since)}"]
     out: list[dict] = []
     p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
@@ -74,6 +80,10 @@ def journal(cursor: str, since: float, limit: int) -> list[dict]:
     return out
 
 
+def kernel_journal(cursor: str, since: float, limit: int) -> list[dict]:
+    return journal(cursor, since, limit, KERNEL)
+
+
 def _write(d: Path, name: str, text: str) -> None:
     """text as d/name, atomically: a temp file of a random name made with O_EXCL | O_NOFOLLOW (the sizeup user, who can
     write in d, can't plant a link for it to follow), then renamed over name (a rename replaces a link, never follows)."""
@@ -99,8 +109,10 @@ def _read(p: Path) -> str:
 
 
 class Reader:
-    def __init__(self, d: str | Path = DIR, read=journal, clock=time.time):
+    def __init__(self, d: str | Path = DIR, read=journal, clock=time.time, kernel=None):
         self.dir, self.read, self.clock = Path(d), read, clock
+        self.kernel = kernel or (kernel_journal if read is journal else None)
+        self.kernel_from, self.kernel_n = 0.0, 0       # the window of KERNEL_MAX
         self.st = {"state": "starting", "reason": "", "written": 0, "held": 0, "dropped_files": 0, "at": None}
 
     def _files(self) -> list[Path]:
@@ -114,6 +126,33 @@ class Reader:
             _write(self.dir, "status.json", json.dumps(self.st))
         except OSError:
             pass
+
+    def _kernel(self, now: float) -> tuple[list[dict], str]:
+        """New kernel errors, KERNEL_MAX in KERNEL_S at most, and the cursor past all of them."""
+        if self.kernel is None:
+            return [], ""
+        try:
+            cursor = _read(self.dir / "cursor-kernel").strip()
+        except OSError:
+            cursor = ""
+        try:
+            rows = self.kernel(cursor, now - FIRST_S, MAX_READ)
+        except RuntimeError:                           # (the units' lines still go)
+            return [], ""
+        if not rows:
+            return [], ""
+        last = next((r.get("__CURSOR") for r in reversed(rows) if r.get("__CURSOR")), "")
+        if not 0 <= now - self.kernel_from < KERNEL_S:      # (also when the clock went back)
+            self.kernel_from, self.kernel_n = now, 0
+        out = [dict(r, MESSAGE=KERNEL_IDS.sub("[id]", r["MESSAGE"])) if isinstance(r.get("MESSAGE"), str) else r
+               for r in rows[: max(0, KERNEL_MAX - self.kernel_n)]]
+        if len(rows) > len(out) and self.kernel_n <= KERNEL_MAX:      # said once a window
+            out.append({"__REALTIME_TIMESTAMP": str(int(now * 1e6)), "PRIORITY": "4",
+                        "_SYSTEMD_UNIT": "sizeup-logread.service",
+                        "MESSAGE": f"over {KERNEL_MAX} kernel errors in {KERNEL_S / 60:.0f} min: "
+                                   "the rest stay on the station"})
+        self.kernel_n += len(rows)
+        return out, last
 
     def once(self) -> str:
         now = self.clock()
@@ -143,13 +182,17 @@ class Reader:
             self._status()
             return "no journal"
         self.st["state"], self.st["reason"] = "ok", ""
+        last = next((r.get("__CURSOR") for r in reversed(rows) if r.get("__CURSOR")), "")
+        kernel, last_kernel = self._kernel(now)
+        rows += kernel
         if rows:
-            last = next((r.get("__CURSOR") for r in reversed(rows) if r.get("__CURSOR")), "")
             seq = int(now * 1000)
             _write(self.dir, f"{seq:015d}.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
             if last:
                 _write(self.dir, "cursor", last)
             self.st["written"] += len(rows)
+        if last_kernel:                                # (also when all of them stay here: not read again)
+            _write(self.dir, "cursor-kernel", last_kernel)
         self._status()
         return "ok"
 

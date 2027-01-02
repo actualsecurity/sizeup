@@ -1,7 +1,7 @@
 """The station's journal to the hub, then CloudWatch (/sizeup/station): its logs in one place, kept cheap.
 
 The journal is read by sizeup-logread (sizeup/cloud/logread.py: a user of its own in systemd-journal, no network), which
-hands over ONLY the station's own units' entries (`journalctl -u 'sizeup-*'`) as files in /var/lib/sizeup-logs. The
+hands over ONLY the station's own units' entries (`journalctl -u 'sizeup-*'`) and the kernel's errors as files in /var/lib/sizeup-logs. The
 sizeup user (this process: the web UI, the incident-source adapter) never reads the journal itself. This shipper, in
 sizeup-station where every credential is known, filters and scrubs them and sends what is left over the hub link it
 already has (the station token and the Access service token, POST /api/station/logs): no AWS key on the station. The

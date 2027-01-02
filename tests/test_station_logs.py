@@ -878,3 +878,70 @@ def test_the_hub_takes_a_batch_over_the_station_link(tmp_path, monkeypatch):
         assert code == 401
     finally:
         app.close() if hasattr(app, "close") else None
+
+
+def test_the_kernels_errors_too_and_only_so_many(tmp_path):
+    """#1724: kernel errors reach the hub; a broken part's flood mostly stays on the station."""
+    from sizeup.cloud import logread
+
+    now = [T0]
+    new = [{"__CURSOR": f"k{i}", "SYSLOG_IDENTIFIER": "kernel", "PRIORITY": "3", "MESSAGE": f"usb error {i}"}
+           for i in range(500)]
+    asked = []
+
+    def kernel(cursor, since, limit):
+        asked.append(cursor)
+        return list(new)
+
+    def handed():
+        out = []
+        for p in sorted(tmp_path.glob("*.jsonl")):
+            out += [json.loads(x) for x in p.read_text().splitlines()]
+            p.unlink()
+        return out
+
+    r = logread.Reader(tmp_path, read=lambda c, s, n: [], clock=lambda: now[0], kernel=kernel)
+    r.once()
+    rows = handed()
+    assert len(rows) == logread.KERNEL_MAX + 1 and "the rest stay on the station" in rows[-1]["MESSAGE"]
+    now[0] += 10
+    r.once()
+    assert handed() == [] and asked == ["", "k499"]              # past what stayed behind
+    now[0] += logread.KERNEL_S
+    new[:] = new[:1]
+    r.once()
+    assert [x["MESSAGE"] for x in handed()] == ["usb error 0"]
+    assert logread.KERNEL == ("-p", "err", "_TRANSPORT=kernel")
+
+
+def test_a_flood_of_kernel_errors_is_read_only_once(tmp_path):
+    from sizeup.cloud import logread
+
+    asked = []
+
+    def kernel(cursor, since, limit):
+        asked.append(cursor)
+        return [{"__CURSOR": f"k{len(asked)}-{i}", "PRIORITY": "3", "MESSAGE": "x"} for i in range(logread.KERNEL_MAX + 5)]
+
+    r = logread.Reader(tmp_path, read=lambda c, s, n: [], clock=lambda: 1_800_000_000.0, kernel=kernel)
+    for _ in range(3):
+        r.once()
+    assert asked == ["", f"k1-{logread.KERNEL_MAX + 4}", f"k2-{logread.KERNEL_MAX + 4}"]
+
+
+def test_kernel_errors_name_no_device_and_a_clock_set_back_drops_none(tmp_path):
+    from sizeup.cloud import logread
+    said = ["r8169 0000:02:00.0 eth0: no reply from 02:00:5e:10:00:ff", "martian source 192.0.2.7 from 2001:db8::1:2, on dev",
+            "usb 1-2: SerialNumber: ABC00123"]
+    now, n = [1_800_000_000.0], [0]
+
+    def kernel(cursor, since, limit):
+        n[0] += 1
+        return [{"__CURSOR": f"k{n[0]}-{i}", "PRIORITY": "3", "MESSAGE": m} for i, m in enumerate(said * (30 if n[0] == 1 else 1))]
+    r = logread.Reader(tmp_path, read=lambda c, s, n: [], clock=lambda: now[0], kernel=kernel)
+    first, _ = r._kernel(now[0])
+    assert [x["MESSAGE"] for x in first[:3]] == ["r8169 0000:02:00.0 eth0: no reply from [id]",
+                                                 "martian source [id] from [id], on dev", "usb 1-2: SerialNumber: [id]"]
+    assert len(first) == logread.KERNEL_MAX + 1                 # the flood's end is said
+    now[0] -= 86400
+    assert len(r._kernel(now[0])[0]) == 3
