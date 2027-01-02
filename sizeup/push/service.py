@@ -1214,8 +1214,9 @@ class PushService:
                 steps = [None if s is None or not -1.0 <= s <= STEPS_MAX_S else round(max(0.0, s), 3)
                          for s in (*(None if s is None else -s for s in steps[:2]), *steps[2:])]
                 if any(s is not None for s in steps[2:]):
+                    steps.append(got["held"] and round(max(0.0, got["held"] - raised), 3))
                     self.store.run_briefly("INSERT INTO push_steps (id, kind, day, heard_s, text_s, app_sent_s, app_taken_s, "
-                                           "ntfy_sent_s, ntfy_taken_s) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                           "ntfy_sent_s, ntfy_taken_s, held_s) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                            (secrets.randbits(62), alert.partition(":")[0], int(raised // 86400) * 86400,
                                             *steps))
             except Exception as e:  # noqa: BLE001 - only a measure
@@ -1305,7 +1306,8 @@ class PushService:
 
     @staticmethod
     def _steps_line(rows: list[dict]) -> list[str]:
-        """The steps as Health says them: "heard to text 5.1 s, to raised 0.9 s (4)", "app sent 0.02, taken 0.11 s (8)"."""
+        """The steps as Health says them: "heard to text 5.1 s, to raised 0.9 s (4)", "app sent 0.02, taken 0.11 s (8)",
+        "app alone sent ..." (no ntfy to compare), "held 20.0 s, sent 0.02 s after (2)"."""
         out = []
         both = [(r["heard_s"] - r["text_s"], r["text_s"]) for r in rows if r["heard_s"] is not None and r["text_s"] is not None]
         alone = [r["heard_s"] for r in rows if r["heard_s"] is not None and r["text_s"] is None]
@@ -1314,11 +1316,20 @@ class PushService:
             out.append(f"heard to text {a:.1f} s, to raised {b:.1f} s ({len(both)})")
         elif alone:
             out.append(f"heard to raised {statistics.median(alone):.1f} s ({len(alone)})")
-        for way, word in (("app", "taken"), ("ntfy", "answered")):
-            if got := [(r[f"{way}_sent_s"], r[f"{way}_taken_s"]) for r in rows
-                       if r[f"{way}_sent_s"] is not None and r[f"{way}_taken_s"] is not None]:
-                a, b = (statistics.median(v) for v in zip(*got))
-                out.append(f"{way} sent {a:.2f}, {word} {b:.2f} s ({len(got)})")
+        # side by side only over the alerts both sent; an alert held back on purpose is not the app's slowness
+        held = [r for r in rows if r["held_s"] is not None and r["app_sent_s"] is not None]
+        rest = [r for r in rows if r["held_s"] is None]
+        ways = {way: [r for r in rest if r[f"{way}_sent_s"] is not None and r[f"{way}_taken_s"] is not None]
+                for way in ("app", "ntfy")}
+        same = [r for r in ways["app"] if r in ways["ntfy"]]
+        for of, alone in ((same, ""), ([r for r in rest if r not in same], " alone")):
+            for way, word in (("app", "taken"), ("ntfy", "answered")):
+                if got := [r for r in of if r in ways[way]]:
+                    a, b = (statistics.median(r[f"{way}_{k}_s"] for r in got) for k in ("sent", "taken"))
+                    out.append(f"{way}{alone} sent {a:.2f}, {word} {b:.2f} s ({len(got)})")
+        if held:
+            out.append(f"held {statistics.median(r['held_s'] for r in held):.1f} s, sent "
+                       f"{statistics.median(max(0.0, r['app_sent_s'] - r['held_s']) for r in held):.2f} s after ({len(held)})")
         return out
 
     def _retry(self, key, error: str) -> None:

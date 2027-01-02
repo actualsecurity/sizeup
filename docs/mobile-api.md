@@ -1036,8 +1036,9 @@ they do not mean the same.
 
 **The steps before that** (#1764), in the same Health row, medians: heard (the transmission's end, or the phone ring), its
 words there, the alert raised, and from then the app's alert sent (handed to SNS) and taken (SNS's answer) next to ntfy's
-sent and answered. What the hub doesn't know is left out: a county feed's call was not heard, a ring's ntfy comes from the
-device. One row per alert in `push_steps` (kind, UTC day, seconds), the first phone's send, no drill or test, 30 days.
+sent and answered. Those two side by side only over the alerts both sent; "app alone" is the others, and a page whose alert
+waits on purpose for its second reading is apart ("held 20.0 s, sent 0.02 s after"). What the hub doesn't know is left out: a
+county feed's call was not heard, a ring's ntfy comes from the device. The station's times are put on the hub's clock. One row per alert in `push_steps` (kind, UTC day, seconds), the first phone's send, no drill or test, 30 days.
 Only in memory for its first 30 s: a restart then loses it.
 
 **Switch.** `[mobile] features` `"alert_times"`, off in the code; needs `push` and `auth`. Off: the path is 404, and an app

@@ -222,6 +222,7 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
 HOLD_S = 20.0
 HELD_TTL_S = 60.0
 _WAIT_SAID: set[str] = set()
+_HELD: dict[tuple[int, float], float] = {}    # a page card (id, made at) -> the last look that held its alert back (moments)
 
 
 def _waits(cad, r: dict, now: float) -> bool:
@@ -230,9 +231,14 @@ def _waits(cad, r: dict, now: float) -> bool:
     person dismisses while it waits sends no alert at all: they have said it is no call."""
     try:
         owed = getattr(cad, "second_owed", None)
-        return bool(owed is not None and r["source"] == PAGE_SOURCE and r["status"] == "queued" and not r["geo_label"]
+        held = bool(owed is not None and r["source"] == PAGE_SOURCE and r["status"] == "queued" and not r["geo_label"]
                     and 0 <= now - float(r["created_at"]) < HOLD_S and owed(r["source_ref"])
                     and cad.sources.may_be_a_county_call(cad.store.incident(r["id"])))
+        if held:
+            _HELD[(r["id"], float(r["created_at"]))] = now
+            if len(_HELD) > 200:
+                _HELD.pop(next(iter(_HELD)), None)
+        return held
     except Exception as e:  # noqa: BLE001 - never a reason to keep an alert back
         said = errkind(e)
         if said not in _WAIT_SAID:                  # once: a hold that stopped working is seen
@@ -708,11 +714,12 @@ def radio(cad, now: float, since: float) -> list[Alert]:
 
 def moments(cad, alert: str) -> dict | None:
     """When an alert was raised, what it came from was heard (the transmission's end, a ring) and its words were there,
-    each None when the hub doesn't know; None: no such row, or a drill. By the alert's id; only reads (#1764)."""
+    each None when the hub doesn't know, and until when its alert was held back on purpose (_waits; None: it wasn't). None: no such
+    row, or a drill. By the alert's id; only reads (#1764)."""
     kind, _, num = alert.partition(":")
     squawk = num.startswith("squawk-")
     num = int(num.removeprefix("squawk-"))
-    one, t = cad.store.one, None
+    one, t, held = cad.store.one, None, None
     if kind == "emergency" or squawk:
         r = one("SELECT created_at AS raised, traffic_id, drill FROM alarms WHERE id = ?", (num,))
         t = None if r is None or squawk else one("SELECT end, text_at FROM radio_traffic WHERE id = ?", (r["traffic_id"],))
@@ -721,6 +728,7 @@ def moments(cad, alert: str) -> dict | None:
         t = one("SELECT t.end, t.text_at FROM radio_links l JOIN radio_traffic t ON t.id = l.traffic_id "
                 "JOIN incidents i ON i.id = l.incident_id WHERE l.incident_id = ? AND l.why = 'page' AND i.source = ? "
                 "ORDER BY t.start LIMIT 1", (num, PAGE_SOURCE))
+        held = r and _HELD.get((num, float(r["raised"])))
     elif kind == "prealert":
         r = one("SELECT received_at AS raised, at AS end, NULL AS text_at, test AS drill FROM prealerts WHERE id = ?", (num,))
         t = r
@@ -735,7 +743,10 @@ def moments(cad, alert: str) -> dict | None:
                 "ORDER BY text_at DESC LIMIT 1", (*ids, r["raised"])) if ids and r["raised"] else None
     if r is None or r.get("drill"):
         return None
-    return {"raised": r["raised"], "heard": t and t["end"], "text": t and t["text_at"]}
+    heard = t and t["end"]
+    if heard is not None and kind != "prealert":         # a transmission's times are the station's (its row names none)
+        heard += float(skew()) if (skew := getattr(cad, "station_skew", None)) is not None else 0.0
+    return {"raised": r["raised"], "heard": heard, "text": t and t["text_at"], "held": held}
 
 
 READERS = (dispatches, prealerts, alarms, airport, radio)

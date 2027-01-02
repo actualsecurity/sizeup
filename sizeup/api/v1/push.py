@@ -8,7 +8,8 @@ import math
 
 from sizeup.push import service as svc
 
-MAX_BODY = 4096                    # (20 alert times of the longest push_id fit)
+MAX_BODY = 4096
+MAX_TIMES = 8192                   # (20 alert times of the longest push_id are 4.4 KB)
 ITEM_KEYS = {"push_id", "rev", "sent_at", "received_at", "delivered_at"}       # (and maybe received_by, whatever it says)
 MAX_ITEMS = 20
 
@@ -18,11 +19,11 @@ def _err(status: int, code: str, message: str, retry_after: int | None = None) -
     return status, {"error": {"code": code, "message": message, **wait}}
 
 
-def _body(ctx, keys: set) -> dict:
+def _body(ctx, keys: set, most: int = MAX_BODY) -> dict:
     """The request body, a JSON object with exactly these keys. PushError otherwise."""
-    raw = ctx.read(MAX_BODY) if ctx.read is not None else b""
+    raw = ctx.read(most) if ctx.read is not None else b""
     if raw is None:
-        raise svc.PushError(413, "body_too_large", f"the body is over {MAX_BODY} bytes")
+        raise svc.PushError(413, "body_too_large", f"the body is over {most} bytes")
     try:
         d = json.loads(raw or b"")
     except ValueError:
@@ -106,7 +107,7 @@ def _item(it) -> bool:
 
 def put_alert_times(ctx):
     def act(s, device, email):
-        d = _body(ctx, {"clock_offset", "items"})
+        d = _body(ctx, {"clock_offset", "items"}, MAX_TIMES)
         items = d["items"]
         if not (_number(d["clock_offset"]) and isinstance(items, list) and 1 <= len(items) <= MAX_ITEMS
                 and all(map(_item, items))):

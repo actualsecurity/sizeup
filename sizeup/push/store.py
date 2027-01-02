@@ -61,10 +61,11 @@ SCHEMA = (
   received_s REAL, delivered_s REAL)""",
     "CREATE INDEX IF NOT EXISTS push_times_day ON push_times (day)",
     # (#1764) one row per alert, as little said as above: seconds from when the hub raised it, before it (heard_s: the
-    # transmission's end, text_s: its words) and after it (the first phone's send and SNS's answer, ntfy's the same)
+    # transmission's end, text_s: its words) and after it (the first phone's send and SNS's answer, ntfy's the same).
+    # held_s: how long a page's alert was held back on purpose (sources.py _waits), NULL: it wasn't
     """CREATE TABLE IF NOT EXISTS push_steps (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, day INTEGER NOT NULL, heard_s REAL, text_s REAL,
-  app_sent_s REAL, app_taken_s REAL, ntfy_sent_s REAL, ntfy_taken_s REAL)""",
+  app_sent_s REAL, app_taken_s REAL, ntfy_sent_s REAL, ntfy_taken_s REAL, held_s REAL)""",
     "CREATE INDEX IF NOT EXISTS push_sends_at ON push_sends (sent_at)",
 )
 # columns added since a table was first made: (table, column, its declaration), added before the first write

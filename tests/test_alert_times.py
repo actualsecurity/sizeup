@@ -484,11 +484,56 @@ def test_a_pages_steps_are_kept_once_and_shown(hub):
     assert row.pop("id") > 0
     assert {k: v if isinstance(v, (str, int)) else v and round(v, 2) for k, v in row.items()} == {
         "kind": "dispatch", "day": MIDNIGHT, "heard_s": 6.0, "text_s": 1.0, "app_sent_s": 0.02, "app_taken_s": 0.12,
-        "ntfy_sent_s": None, "ntfy_taken_s": None}
+        "ntfy_sent_s": None, "ntfy_taken_s": None, "held_s": None}
     assert [r["why"] for r in hub.svc.time_rows()] == [
-        "heard to text 5.0 s, to raised 1.0 s (1) · app sent 0.02, taken 0.12 s (1)"]
+        "heard to text 5.0 s, to raised 1.0 s (1) · app alone sent 0.02, taken 0.12 s (1)"]
     hub.phone("d3")
     assert len(_steps(hub)) == 1
+
+
+@pytest.mark.parametrize("push", [True, False])
+def test_a_squawk_refreshes_the_consoles_with_its_ntfy_push_or_without(hub, push):
+    seen = []
+    hub.cad.alarms.on_change = lambda: seen.append(1)
+    hub.cad.alarms.on_aircraft({"hex": "a00001", "code": "7700", "at": hub.clock.t, "callsign": "N1EX",
+                                "meaning": "general emergency"}, push=push)
+    assert seen
+
+
+def test_what_a_station_heard_is_put_on_the_hubs_clock(hub):
+    """The station's clock is 40 s behind."""
+    hub.cad.station_skew = lambda: 40.0
+    hub.phone("d2")
+    iid, t = hub.call(source="60 Control page", status="queued", geo_label=ADDRESS), hub.clock.t
+    raw(hub, "INSERT INTO radio_traffic (id, start, end, channel, updated_at, text_at) VALUES ('p1', ?, ?, 'x', ?, ?)",
+        (t - 60, t - 46, t, t - 1))
+    raw(hub, "INSERT INTO radio_links (traffic_id, incident_id, why, unit) VALUES ('p1', ?, 'page', '')", (iid,))
+    hub.tick(0)
+    [row] = _steps(hub)
+    assert (row["heard_s"], row["text_s"]) == (6.0, 1.0)
+
+
+def _row(**kw):
+    return {**dict.fromkeys(("heard_s", "text_s", "app_sent_s", "app_taken_s", "ntfy_sent_s", "ntfy_taken_s", "held_s")), **kw}
+
+
+def test_the_app_and_ntfy_are_compared_over_the_alerts_both_sent():
+    both = _row(app_sent_s=0.02, app_taken_s=0.1, ntfy_sent_s=0.04, ntfy_taken_s=0.2)
+    held = _row(app_sent_s=20.05, app_taken_s=20.1, held_s=20.0)
+    alone = _row(app_sent_s=3.0, app_taken_s=3.1)
+    assert service.PushService._steps_line([dict(both) for _ in range(3)] + [dict(held) for _ in range(4)] + [alone]) == [
+        "app sent 0.02, taken 0.10 s (3)", "ntfy sent 0.04, answered 0.20 s (3)", "app alone sent 3.00, taken 3.10 s (1)",
+        "held 20.0 s, sent 0.05 s after (4)"]
+
+
+def test_a_held_pages_hold_is_kept_as_one(hub):
+    hub.phone("d2")
+    hub.cad.second_owed, hub.cad.sources.may_be_a_county_call = lambda ref: True, lambda inc: True
+    hub.call(source="60 Control page", status="queued", source_ref="monitor:p1")
+    for _ in range(25):
+        hub.tick()
+    [row] = _steps(hub)
+    assert 18 <= row["held_s"] < 20 and row["app_sent_s"] - row["held_s"] <= 1.1
 
 
 def test_ntfys_steps_stand_next_to_the_apps(hub, monkeypatch):
@@ -587,7 +632,8 @@ def test_a_step_names_nothing(hub):
     hub.send()
     assert len(_steps(hub)) == 1
     assert [r["name"] for r in hub.svc.store.q("PRAGMA table_info(push_steps)")] == [
-        "id", "kind", "day", "heard_s", "text_s", "app_sent_s", "app_taken_s", "ntfy_sent_s", "ntfy_taken_s"]
+        "id", "kind", "day", "heard_s", "text_s", "app_sent_s", "app_taken_s", "ntfy_sent_s", "ntfy_taken_s",
+        "held_s"]
     hub.tick(31 * DAY)
     assert hub.svc.store.q("SELECT * FROM push_steps") == []
 
@@ -686,7 +732,7 @@ def test_a_phone_is_sent_an_alert_and_says_when_it_came(served):
 def test_a_body_that_is_not_the_schemas_is_a_400_and_the_longest_fits(served):
     tok = served.sign_in()
     good = {"push_id": "x" * 64, "rev": 10, "sent_at": 1800000000.123, "received_at": 1800000001.1234567,
-            "delivered_at": 1800000001.1234567}
+            "delivered_at": 1800000001.1234567, "received_by": "screen"}
     assert served.times(tok, [good] * 20, offset=-1234.5678) == (204, None)
     for body in ({"clock_offset": 0, "items": []}, {"clock_offset": 0, "items": [good] * 21},
                  {"clock_offset": None, "items": [good]}, {"items": [good]},

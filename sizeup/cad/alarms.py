@@ -1546,7 +1546,7 @@ class Alarms:
             with about(f"aircraft:squawk-{aid}"):
                 self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
                                    "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
-            self.on_change()
+        self.on_change()
         return aid
 
     def aircraft_push(self, aid: int, ev: dict) -> None:
