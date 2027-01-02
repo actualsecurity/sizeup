@@ -2471,6 +2471,12 @@ The hub takes these from its environment (SSM parameters `/sizeup-hub/mobile-*`)
 `SIZEUP_MOBILE_TOKEN_KEYS`. Unset or `none` leaves the file's value. A value that fails the file's checks leaves the app's
 API off, logs `mobile: off: ...` and starts the hub as usual.
 
+**A new feature goes on by merging it.** Its pull request (the one that finishes it) adds the name to `features_on` in
+`deploy/hub/config.hub.toml`, and it is on with that update: no script, no second restart. Those names join
+`SIZEUP_MOBILE_FEATURES` as long as `auth` is in it. To hold a feature back, leave it out of `features_on` and write the
+reason there. To stop one without a release, put `-name` in `SIZEUP_MOBILE_FEATURES` (`auth,reads,-map_objects`) and
+replace the task; it wins over both lists. One whose needed partner is off is left out by itself, and Health says so.
+
 In this order. `<hub host>` is the hub's hostname.
 
 1. **Parameters.** `bash 35-mobile.sh` (in `sizeup-aws`). It asks for the hostname, the Apple Team ID and the bundle ID,
