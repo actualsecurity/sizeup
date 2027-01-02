@@ -207,9 +207,9 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from sizeup import stt_quality
-from sizeup.intel import concerns as concerns_mod
 from sizeup.intel import counters as counters_mod
 from sizeup.intel import policy as policy_mod
+from sizeup.intel import concerns as concerns_mod
 from sizeup.intel import push as push_mod
 from sizeup.intel import rules as rules_mod
 from sizeup.intel import talkers as talkers_mod
