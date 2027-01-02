@@ -468,3 +468,147 @@ def test_a_kind_heard_again_long_after_alerts_though_other_talk_kept_the_event_o
     clock.t += 60
     e.feed(row("m", again, clock.t - 5))                # and only once
     assert len(pushed(sink)) == n + 1
+
+
+# -- a host that cannot push, and a kind's place from its own rows ----------------------------------------------------
+
+def limited(**limits):
+    clock = Clock()
+    e, sink = engine(clock=clock)
+    e.policy.cfg.update(limits)
+
+    def say(tid, text, at):
+        clock.t = at + 10
+        e.feed(row(tid, text, at))
+        return [(d.message["title"], d.message["body"]) for d in pushed(sink)]
+    return say
+
+
+def test_a_kind_is_not_put_into_a_new_event_the_limit_holds():
+    say = limited(per_category_hour=1)
+    say("t1", "shots fired at 100 Example Ave", 1000)
+    got = say("t2", "respond to Sample St and Test Rd, shots fired, emotionally disturbed male", 2800)
+    assert any("EDP · Rye" in title for title, _b in got[1:])
+
+
+def test_a_kind_is_not_put_into_an_event_already_held_by_the_limit():
+    say = limited(per_category_hour=1)
+    say("t1", "shots fired at 100 Example Ave", 1000)
+    assert len(say("t2", "shots fired at Sample St and Test Rd", 2800)) == 1        # held: the hour's one is spent
+    got = say("t3", "another caller, emotionally disturbed male", 2900)
+    assert len(got) == 2 and "EDP" in got[-1][0]
+
+
+def test_two_kinds_due_on_one_event_are_not_both_held_by_the_ones_limit():
+    say = limited(per_category_hour=1)
+    say("t0", "shots fired at Sample St and Test Rd", 1000)
+    say("t1", "barricaded subject at 100 Example Ave", 2800)
+    got = say("t2", "shots fired at 100 Example Ave, emotionally disturbed male", 2900)
+    assert any("EDP" in title for title, _b in got[2:])
+
+
+def test_a_place_only_kind_over_two_rows_pushes_with_the_place_they_name():
+    say = limited()
+    assert "location not heard" in say("t1", "car 3, wires down", 1000)[0][1]
+    say("t2", "car 9, notify the fire department, unresponsive male at 100 Example Ave", 1060)
+    got = say("t3", "another caller, odor of smoke at the high school", 1120)
+    assert any("Burning smell" in title and "100 Example Ave" in body for title, body in got)
+
+
+def test_a_joined_kinds_place_heard_later_is_pushed():
+    say = limited()
+    say("t1", "respond to accident with injuries at the high school", 1000)
+    say("t2", "another caller reporting shots fired", 1060)
+    got = say("t3", "another caller reporting accident with injuries at 100 Example Ave", 1065)
+    assert len(got) == 3 and got[-1][1].startswith("100 Example Ave")
+
+
+def test_a_word_that_never_alerted_keeps_its_rows_for_its_own_event():
+    say = limited()
+    say("t1", "another caller reporting shots fired, smell of smoke, notify the fd at the high school", 1000)
+    got = say("t2", "respond to notify the fire department at 100 Example Ave", 1060)
+    assert any("Burning smell" in title and body.startswith("100 Example Ave") for title, body in got[1:])
+
+
+def test_a_re_read_adding_a_kind_at_another_place_is_not_taken_by_the_kinds_event():
+    say = limited()
+    say("t1", "barricaded subject at Sample St and Test Rd", 1000)
+    say("t2", "another caller reporting male being assaulted at the high school", 1060)
+    got = say("t2", "another caller, barricaded subject, person in the water at 100 Example Ave", 1060)
+    assert any("Barricade" in title and body.startswith("100 Example Ave") for title, body in got)
+
+
+def test_a_kind_beside_a_chase_at_another_address_is_its_own_event():
+    say = limited()
+    say("t0", "respond to fire alarm activation at Sample St and Test Rd", 1000)
+    say("t1", "another caller reporting emotionally disturbed male, in pursuit at 100 Example Ave", 1020)
+    got = say("t0", "respond to fire alarm activation at Sample St and Test Rd, emotionally disturbed male", 1000)
+    assert any("EDP" in title and body.startswith("Sample St") for title, body in got)
+
+
+def test_a_kind_that_would_not_push_gives_the_event_no_place_of_its_own_push():
+    say = limited(per_hour=2)
+    say("t1", "another caller, officer needs help", 1000)
+    got = say("t2", "another caller reporting notify the fire department, unresponsive male at Sample St and Test Rd", 1060)
+    got = say("t3", "respond to odor of smoke at 100 Example Ave", 2860)
+    assert any("Burning smell" in title and body.startswith("100 Example Ave") for title, body in got)
+
+
+# -- places and rows of the kinds beside the lead --------------------------------------------------------------------
+
+def test_a_row_a_silent_word_brought_still_counts_for_its_own_event():
+    say = limited()
+    say("t0", "wires down at 100 Example Ave", 1000)
+    say("t0", "wires down at 100 Example Ave, person in the water", 1000)
+    say("t2", "another caller, notify the fire department, unresponsive male at the high school", 1070)
+    got = say("t3", "odor of smoke at Sample St and Test Rd", 1090)
+    assert any("Burning smell" in title and body.startswith("Sample St") for title, body in got)
+
+
+def test_a_re_read_that_drops_the_silent_word_leaves_its_rows_countable():
+    say = limited()
+    say("t0", "car 3, fire alarm activation at 100 Example Ave", 1000)
+    say("t1", "another caller reporting notify the fire department, unresponsive male at 100 Example Ave", 1070)
+    say("t1", "car 3, smell of smoke, notify the fd", 1070)
+    got = say("t3", "odor of smoke at Sample St and Test Rd", 1140)
+    assert any("Burning smell" in title and body.startswith("Sample St") for title, body in got)
+
+
+def test_the_place_of_a_kind_already_told_is_pushed_when_it_is_heard():
+    say = limited()
+    say("t0", "male being assaulted, barricaded subject at the high school", 1000)
+    got = say("t1", "car 8, male being assaulted at 100 Example Ave", 1120)
+    assert any(body.startswith("100 Example Ave") for _title, body in got)
+
+
+@pytest.mark.parametrize("fd", [False, True])          # True: the lead is the FD's FYI, outranked by the second kind
+def test_no_commit_of_a_new_event_shows_only_some_of_its_transmissions_kinds(tmp_path, fd):
+    from tests.test_cad import make_cad
+    from tests.test_intel_fd_present import LAUNDROMAT, NOW, inc, locate
+    clock = Clock(NOW) if fd else Clock()
+    cad = make_cad(tmp_path, clock=clock)
+    events = SqlEvents(cad.store)
+    e = IntelEngine(settings={}, events=events, locate=locate if fd else example_locate, thread=False, clock=clock,
+                    store=cad.store)
+    if fd:                                      # the FD is on its way: the alarm alone would go out as an FYI
+        e.fire_incidents = lambda _o, _c: [inc(n=42, label="15 Sample St", dlat=0.01, typ="HAZARD")]
+    e.sink = LiveSink(e)
+    e.sink.push = lambda ev, d: d.would_push
+    cad.intel = e
+    seen, save = [], events.save
+
+    def watched(ev):
+        out = save(ev)
+        rows = cad.store.q("SELECT id, category, also, label_full, pushed_at FROM intel_events")
+        seen.append(({r["id"]: ({r["category"], *json.loads(r["also"])}, r["label_full"]) for r in rows},
+                     [a.title for a in push_sources.radio(cad, clock(), 0)]))
+        return out
+    events.save = watched
+    text = f"{LAUNDROMAT}, an employee is still inside, emotionally disturbed male" if fd else BOTH
+    e.feed(row("t1", text, clock.t - 5))
+    [ev] = e.events.open_events()
+    whole = ({ev.category, *ev.also}, ev.label_full)
+    assert len(whole[0]) == 2 and seen
+    assert all(rows == {ev.id: whole} for rows, _titles in seen)
+    titles = [t for _rows, ts in seen for t in ts]
+    assert titles and len(set(titles)) == 1

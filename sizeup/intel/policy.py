@@ -147,6 +147,19 @@ class Policy:
         """The pushes counted toward max_repush: a joined kind's alert (#1759) is not one."""
         return ev.push_count - sum(1 for p in ev.parts.values() if p.get("again"))
 
+    def open_to(self, kind: str, now: float) -> bool:
+        """A first push of this kind would go out now: pushes on, no quiet hours, under the caps."""
+        return bool(self.cfg["push"]) and not quiet(self.cfg, now, self.tz) and not self._over(kind, now)
+
+    def owed(self, ev: Event, now: float) -> tuple[str, int] | None:
+        """The joined kind to alert for now (#1759): the most serious one still owed whose cap has room (one kind at
+        its cap never holds another's alert), else the most serious."""
+        got = sorted(((p["due"], k) for k, p in ev.parts.items() if p.get("due")), reverse=True)
+        if not got:
+            return None
+        prio, kind = next((x for x in got if not self._over(x[1], now)), got[0])
+        return kind, prio
+
     def decide(self, ev: Event, change: str, now: float, before: Event | None = None, moved: bool = False) -> Decision:
         """The verdict for this change of ev (before: the event as it was, for an update). moved: a moving incident's
         new place (at most one push per move_min). "reopened": a new report right after a disregard: pushed again."""
@@ -156,7 +169,7 @@ class Policy:
         if change not in ("raised", "updated", "reopened") or ev.status != "open":
             return Decision(ev.mode, False, "", prio)
         repush, kind = False, ev.category
-        owed = due(ev) if ev.pushed_at is not None else None
+        owed = self.owed(ev, now) if ev.pushed_at is not None else None
         if owed:
             kind, prio = owed                 # (#1759) a joined kind not yet alerted: once, whatever the limits
             repush = True
@@ -198,7 +211,7 @@ class Policy:
         """The place first heard soon after the first push (the read-back): one more push, whatever repush_min says.
         Chosen over holding the first push for a read-back: the call-out's push is never late, and it costs at most
         one more push per event (#492 review, M1)."""
-        return (before.precision == "none" and ev.precision != "none" and ev.push_count == 1
+        return (before.precision == "none" and ev.precision != "none" and self._spent(ev) == 1
                 and ev.pushed_at is not None and now - ev.pushed_at <= self.cfg["place_repush_min"] * 60)
 
     def may_digest(self, now: float) -> bool:
@@ -250,12 +263,6 @@ def recombine(ev: Event) -> None:
         miss *= 1.0 - min(1.0, v)
     ev.what_score = round(1.0 - miss, 4)
     ev.level = level(ev.what_score)
-
-
-def due(ev: Event) -> tuple[str, int] | None:
-    """The joined kind still owed an alert (parts "due": its own priority), the most serious one."""
-    owed = [(p["due"], k) for k, p in ev.parts.items() if p.get("due")]
-    return (max(owed)[1], max(owed)[0]) if owed else None
 
 
 def kind_rose(before: Event, ev: Event) -> bool:
