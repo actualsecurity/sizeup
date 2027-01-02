@@ -78,38 +78,61 @@ def _card_token(d: dict) -> None:
         raise svc.PushError(400, "bad_request", f"environment: one of {', '.join(svc.ENVIRONMENTS)}")
 
 
+MAX_SEQ = 2 ** 53                  # (a phone may count in milliseconds)
+
+
+def _seq(v) -> int:
+    if not (isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_SEQ):
+        raise svc.PushError(400, "bad_request", "seq: this phone's counter, one higher for every change")
+    return v
+
+
+def _activity(v) -> str:
+    if not isinstance(v, str) or not svc.ACTIVITY.fullmatch(v):
+        raise svc.PushError(400, "bad_request", "activity_id: the Live Activity's id")
+    return v
+
+
+def _asked(ctx, name: str) -> str:
+    return (ctx.query.get(name) or [""])[0]
+
+
+def _asked_seq(ctx) -> int:
+    v = _asked(ctx, "seq")
+    return _seq(int(v) if v.isascii() and v.isdigit() and len(v) <= 16 else None)
+
+
 def put_card(ctx):
     def act(s, device, email):
-        d = _body(ctx, {"token", "environment", "activity_id", "incident"})
+        d = _body(ctx, {"token", "environment", "activity_id", "incident", "seq"})
         _card_token(d)
-        if not isinstance(d["activity_id"], str) or not svc.ACTIVITY.fullmatch(d["activity_id"]):
-            raise svc.PushError(400, "bad_request", "activity_id: the Live Activity's id")
         if not (isinstance(d["incident"], int) and not isinstance(d["incident"], bool) and 1 <= d["incident"] <= 1e15):
             raise svc.PushError(400, "bad_request", "incident: the id of the call the card was started for")
-        s.keep_card(device, "card", d["environment"], d["token"], d["activity_id"], d["incident"])
+        s.keep_card(device, "card", d["environment"], d["token"], _seq(d["seq"]), _activity(d["activity_id"]),
+                    d["incident"])
         return 204, None
     return _answer(ctx, act)
 
 
 def put_card_start(ctx):
     def act(s, device, email):
-        d = _body(ctx, {"token", "environment"})
+        d = _body(ctx, {"token", "environment", "seq"})
         _card_token(d)
-        s.keep_card(device, "start", d["environment"], d["token"])
+        s.keep_card(device, "start", d["environment"], d["token"], _seq(d["seq"]))
         return 204, None
     return _answer(ctx, act)
 
 
 def delete_card(ctx):
     def act(s, device, email):
-        s.drop_card(device, "card")
+        s.drop_card(device, "card", _asked_seq(ctx), _activity(_asked(ctx, "activity_id")))
         return 204, None
     return _answer(ctx, act)
 
 
 def delete_card_start(ctx):
     def act(s, device, email):
-        s.drop_card(device, "start")
+        s.drop_card(device, "start", _asked_seq(ctx))
         return 204, None
     return _answer(ctx, act)
 

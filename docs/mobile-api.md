@@ -1045,10 +1045,13 @@ own alert is no second banner beside the critical one). Both off. **As built: re
 
 | Endpoint | What |
 |---|---|
-| `PUT`/`DELETE /api/v1/me/card` | the card's update token, with `activity_id`, `incident`, `environment` |
-| `PUT`/`DELETE /api/v1/me/card-start` | the phone's push-to-start token, with `environment` |
+| `PUT /api/v1/me/card` | the card's update token, with `activity_id`, `incident`, `environment`, `seq` |
+| `DELETE /api/v1/me/card?activity_id=&seq=` | removed only if it is that card's |
+| `PUT /api/v1/me/card-start` | the phone's push-to-start token, with `environment`, `seq` |
+| `DELETE /api/v1/me/card-start?seq=` | removed |
 
-Both need the phone registered for alerts and die with that registration; the newest token wins; tokens are never
+`seq` is the phone's counter for these writes: one older than what the hub has changes nothing, whatever order they
+arrive in, and answers as usual. Both need the phone registered for alerts and die with that registration; tokens are never
 answered or logged. They are kept as they are in hub.sqlite (the device token is not: SNS keeps that one).
 
 **On the card:** type, street (never an apartment; only a place on the map), running time, my answer, how many are
@@ -1064,6 +1067,21 @@ budget): start, a second call, the address, mayday, all clear, closed. Gathered 
 counts, rigs. A newer state replaces one still waiting. `stale-date` 8 min ahead, refreshed every 5 min while open: past
 it the card says "Tap to update · as of HH:MM". `apns-expiration`: counts, rigs and refresh 60 s; start 2 min; address,
 mayday, all clear 5 min; end 4 h; one attempt 10 s. State and attributes under 1 KB (Apple's limit 4 KB).
+
+**The content-state.** `schemas/CardState.yaml` is what the hub sends; `examples/LockScreenCard.json` has one call,
+two calls, a mayday, closed and TEST, and is read by the hub's tests and (vendored) the app's.
+
+- Attributes: `attributes-type` `CallAttributes`, `attributes` `{"call": "<incident id, text>"}` (the call it was started for).
+- State: `calls` (0 to 2), `more`, `asOf`, `alarm` (left out or null: none). A call: `id`, `type`, `address`,
+  `isEmergency`, `opened`, `answer`, `coming`, `isGoing`, `rigs`. Limits and what null means are in the schema.
+- **Times** are plain numbers, unix seconds (since 1970). There is no date field, so ActivityKit's default decoding of
+  dates (seconds since 2001) never applies: never add one as a date.
+- The app needs only `asOf`, `calls`, and each call's `id` and `type`; anything else may be left out or null. It ignores
+  a field it doesn't know, so an older app shows a newer state without it. A missing needed field or a changed type
+  makes iOS drop the whole update: never remove or retype one.
+- Only an app that registers a token is sent anything, and the first such version already reads all of the above.
+- `closed`: `event` `end` with no calls, `dismissal-date` past. TEST: as the example; keep `alarm` if one stands.
+- The app's own updates keep the last `rigs` it was sent. The rigs line shows when one call is open.
 
 **Limits.** iOS ends a Live Activity after 8 h (gone from the lock screen within 12); opening the app starts a new one.
 Apple says nothing of Low Power, a force-quit app or a reboot before unlock: to be tried on a phone.

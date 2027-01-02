@@ -1,6 +1,6 @@
 type: object
 additionalProperties: false
-required: [token, environment, activity_id, incident]
+required: [token, environment, activity_id, incident, seq]
 properties:
   token:
     type: string
@@ -17,3 +17,11 @@ properties:
     type: integer
     minimum: 1
     description: "The call the card was started for."
+  seq:
+    type: integer
+    minimum: 1
+    maximum: 9007199254740992
+    description: >
+      This phone's own counter for these writes, one higher for every change and never reused; a retry sends the same
+      one. A write older than what the hub has is ignored with the normal answer. Counting in milliseconds since 1970
+      (or one more than the last, if that is higher) also survives a reinstall.

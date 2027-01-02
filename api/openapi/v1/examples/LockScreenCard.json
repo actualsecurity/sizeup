@@ -1,0 +1,39 @@
+{
+  "attributes-type": "CallAttributes",
+  "attributes": {"call": "412"},
+  "states": {
+    "one_call": {
+      "calls": [{"id": "412", "type": "Structure fire", "address": "100 Example Ave", "isEmergency": true,
+                 "opened": 1798000000, "answer": "To station", "coming": 4, "isGoing": true,
+                 "rigs": "E1 on scene · E2 responding"}],
+      "more": 0,
+      "asOf": 1798000060
+    },
+    "two_calls": {
+      "calls": [{"id": "412", "type": "Structure fire", "address": "100 Example Ave", "isEmergency": true,
+                 "opened": 1798000000, "answer": "To scene", "coming": 6, "isGoing": true, "rigs": "E1 on scene +2"},
+                {"id": "413", "type": "Service call", "address": "", "isEmergency": false, "opened": 0,
+                 "answer": "", "coming": null, "isGoing": false, "rigs": null}],
+      "more": 1,
+      "asOf": 1798000120
+    },
+    "mayday": {
+      "calls": [{"id": "412", "type": "Structure fire", "address": "100 Example Ave", "isEmergency": true,
+                 "opened": 1798000000, "answer": "Arrived", "coming": 9, "isGoing": true}],
+      "more": 0,
+      "asOf": 1798000600,
+      "alarm": {"words": "MAYDAY · FG1", "isDrill": false}
+    },
+    "closed": {
+      "calls": [],
+      "more": 0,
+      "asOf": 1798003600
+    },
+    "test": {
+      "calls": [{"id": "", "type": "TEST", "address": "", "isEmergency": false, "opened": 0, "answer": "",
+                 "isGoing": false}],
+      "more": 0,
+      "asOf": 1798000000
+    }
+  }
+}

@@ -407,38 +407,61 @@ class PushService:
 
     def unregister(self, device_id: str) -> bool:
         """Remove the phone and what is waiting for it. Never raises but FencedWrite."""
-        r = self.store.one("SELECT endpoint FROM push_phones WHERE device_id = ?", (device_id,))
-        if r is None:
-            return False
-        self.store.run("DELETE FROM push_phones WHERE device_id = ?", (device_id,))
-        self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (device_id,))
-        self.store.run("DELETE FROM push_given WHERE device_id = ?", (device_id,))
-        self.store.run("DELETE FROM push_sends WHERE device_id = ?", (device_id,))
-        self.store.run("DELETE FROM push_cards WHERE device_id = ?", (device_id,))
+        with self.store.locked():
+            r = self.store.one("SELECT endpoint FROM push_phones WHERE device_id = ?", (device_id,))
+            if r is None:
+                return False
+            self.store.run("DELETE FROM push_phones WHERE device_id = ?", (device_id,))
+            self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (device_id,))
+            self.store.run("DELETE FROM push_given WHERE device_id = ?", (device_id,))
+            self.store.run("DELETE FROM push_sends WHERE device_id = ?", (device_id,))
+            self.store.run("DELETE FROM push_cards WHERE device_id = ?", (device_id,))
         self._delete(r["endpoint"])
         return True
 
     # -- the lock screen card's tokens (`live_card`) -----------------------------------------------------------------
 
-    def keep_card(self, device_id: str, what: str, env: str, token: str, activity: str = "",
+    def keep_card(self, device_id: str, what: str, env: str, token: str, seq: int, activity: str = "",
                   incident: int | None = None) -> None:
-        """Register or replace (newest wins) this phone's push-to-start token ("start") or its card's update token
-        ("card"). PushError 409: the phone is not registered for alerts, whose row these live and die with."""
-        with self._endpoint_lock:
+        """Register or replace this phone's push-to-start token ("start") or its card's update token ("card"). seq: the
+        phone's order of writes, so one that arrives late changes nothing. PushError 409: the phone is not registered
+        for alerts, whose row these live and die with (looked up and written with nothing between, as unregister
+        removes them)."""
+        with self.store.locked():
             if self.store.one("SELECT 1 AS x FROM push_phones WHERE device_id = ?", (device_id,)) is None:
                 raise PushError(409, "not_registered", "this phone is not registered for alerts")
-            with self.store.locked():
-                if self.store.has("push_cards"):       # one token, one phone
-                    self.store.run("DELETE FROM push_cards WHERE token = ? AND device_id != ?", (token, device_id))
-                self.store.run("INSERT INTO push_cards (device_id, what, env, token, activity, incident, updated) VALUES "
-                               "(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device_id, what) DO UPDATE SET env = excluded.env, "
-                               "token = excluded.token, activity = excluded.activity, incident = excluded.incident, "
-                               "updated = excluded.updated",
-                               (device_id, what, env, token, activity, incident, self.clock()))
+            old = self._card(device_id, what)
+            if old and seq < old["seq"]:
+                return
+            if self.store.has("push_cards"):       # one token, one phone
+                self.store.run("DELETE FROM push_cards WHERE token = ? AND device_id != ?", (token, device_id))
+            self._write_card(device_id, what, env, token, activity, incident, seq)
 
-    def drop_card(self, device_id: str, what: str) -> None:
-        if self.store.has("push_cards"):
-            self.store.run("DELETE FROM push_cards WHERE device_id = ? AND what = ?", (device_id, what))
+    def drop_card(self, device_id: str, what: str, seq: int, activity: str = "") -> None:
+        """Remove a token: a card's only if `activity` is the card it is of."""
+        with self.store.locked():
+            if self.store.one("SELECT 1 AS x FROM push_phones WHERE device_id = ?", (device_id,)) is None:
+                return
+            old = self._card(device_id, what)
+            if old and seq < old["seq"]:
+                return
+            if old and old["token"] and old["activity"] != activity:
+                # another card's: it stays, and nothing older than this removal replaces it
+                self.store.run("UPDATE push_cards SET seq = ? WHERE device_id = ? AND what = ?", (seq, device_id, what))
+                return
+            self._write_card(device_id, what, "", "", activity, None, seq)
+
+    def _card(self, device_id: str, what: str) -> dict | None:
+        if not self.store.has("push_cards"):
+            return None
+        return self.store.one("SELECT * FROM push_cards WHERE device_id = ? AND what = ?", (device_id, what))
+
+    def _write_card(self, device_id, what, env, token, activity, incident, seq) -> None:
+        self.store.run("INSERT INTO push_cards (device_id, what, env, token, activity, incident, seq, updated) VALUES "
+                       "(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device_id, what) DO UPDATE SET env = excluded.env, "
+                       "token = excluded.token, activity = excluded.activity, incident = excluded.incident, "
+                       "seq = excluded.seq, updated = excluded.updated",
+                       (device_id, what, env, token, activity, incident, seq, self.clock()))
 
     def card_tokens(self, device_id: str) -> dict[str, dict]:
         """This phone's tokens by "start" and "card", for the sender. None for a card older than iOS keeps one, or while
@@ -446,7 +469,7 @@ class PushService:
         if not self.store.has("push_cards"):
             return {}
         rows = self.store.q("SELECT c.*, p.email FROM push_cards c JOIN push_phones p ON p.device_id = c.device_id "
-                            "WHERE c.device_id = ?", (device_id,))
+                            "WHERE c.device_id = ? AND c.token != ''", (device_id,))
         if not rows or not self._may(device_id, rows[0]["email"])[0]:
             return {}
         return {r["what"]: r for r in rows if r["what"] == "start" or self.clock() - r["updated"] < CARD_MAX_S}

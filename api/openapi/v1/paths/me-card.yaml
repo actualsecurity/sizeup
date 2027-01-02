@@ -76,9 +76,31 @@ delete:
   summary: The card is gone from this phone
   description: >
     The app calls it when the card has ended or was swiped away. The same answer whether or not one was kept.
+  parameters:
+    - name: activity_id
+      in: query
+      required: true
+      description: The card that is gone. Another card's token is not removed.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9-]{8,64}$"
+    - name: seq
+      in: query
+      required: true
+      description: As in the PUT. A removal older than what the hub has is ignored.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 9007199254740992
   responses:
     "204":
       description: Done. Nothing is answered, least of all the token.
+    "400":
+      description: "A query that is not the spec's (bad_request)."
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
     "401":
       description: "No signed-in device (unauthorized)."
       content:

@@ -1,0 +1,36 @@
+# The lock screen card's content-state, as the hub sends it (docs/mobile-api.md "Lock screen card"). Stricter than the
+# app, which ignores a field it doesn't know and needs only asOf, calls, and each call's id and type: a new field is
+# added here first, and is always one the app may do without. No field is ever removed or changes its type.
+type: object
+additionalProperties: false
+required: [calls, more, asOf]
+properties:
+  calls:
+    type: array
+    maxItems: 2
+    items:
+      type: object
+      additionalProperties: false
+      required: [id, type, address, isEmergency, opened, isGoing]
+      properties:
+        id: {type: string, maxLength: 20, description: "The incident's id as text; empty for a test."}
+        type: {type: string, maxLength: 60}
+        address: {type: string, maxLength: 80, description: "The street, never an apartment; empty when not on the map."}
+        isEmergency: {type: boolean}
+        opened: {type: number, minimum: 0, description: "Unix seconds; 0 when not known."}
+        answer:
+          type: [string, "null"]
+          enum: ["To station", "To scene", "Arrived", "Not coming", "", null]
+          description: "This person's own. Empty: none given. Null or left out: not known."
+        coming: {type: [integer, "null"], minimum: 0}
+        isGoing: {type: boolean, description: "This person is on the way or there."}
+        rigs: {type: [string, "null"], maxLength: 60, description: "Only rigs on scene or responding."}
+  more: {type: integer, minimum: 0, description: "Open calls beyond the two."}
+  asOf: {type: number, description: "Unix seconds, the hub's clock."}
+  alarm:
+    type: [object, "null"]
+    additionalProperties: false
+    required: [words, isDrill]
+    properties:
+      words: {type: string, maxLength: 40}
+      isDrill: {type: boolean}

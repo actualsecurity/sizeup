@@ -62,10 +62,11 @@ SCHEMA = (
   received_s REAL, delivered_s REAL)""",
     # what: "start" (push-to-start, one per phone) or "card" (the update token of the phone's one card, with its activity
     # and the call it was started for). Unlike the device token these are kept as they are: no SNS endpoint stands for
-    # them yet. Gone with the phone's row
+    # them yet. Gone with the phone's row. seq: the phone's order of writes; an older one changes nothing, and a removal
+    # leaves its row with token '' so that a late write of what was removed can't bring it back
     """CREATE TABLE IF NOT EXISTS push_cards (
   device_id TEXT NOT NULL, what TEXT NOT NULL, env TEXT NOT NULL, token TEXT NOT NULL, activity TEXT NOT NULL DEFAULT '',
-  incident INTEGER, updated REAL NOT NULL, PRIMARY KEY (device_id, what))""",
+  incident INTEGER, seq INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY (device_id, what))""",
     "CREATE INDEX IF NOT EXISTS push_times_day ON push_times (day)",
     "CREATE INDEX IF NOT EXISTS push_sends_at ON push_sends (sent_at)",
 )
