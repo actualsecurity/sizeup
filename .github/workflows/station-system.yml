@@ -1,0 +1,104 @@
+name: station system
+
+# The NixOS stations' system (kernel, network, libraries) at a newer state of the same NixOS release, for its security
+# updates: every two weeks, and by hand for an urgent one. Every station runs exactly what flake.lock pins, so without this
+# none gets any (#1773). Nothing changes by itself: a branch with the new flake.lock, and one issue with the link to open
+# the pull request. Opened by a person, it runs all the station tests (this job's token would start none).
+on:
+  schedule:
+    - cron: "23 11 1,15 * *"     # the 1st and the 15th, morning in New York
+  workflow_dispatch:
+  pull_request:                  # a change to this itself: the first job only, which can't write anything
+    paths:
+      - ".github/workflows/station-system.yml"
+      - "tools/station_system.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: station-system-${{ github.ref }}
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      newer: ${{ steps.look.outputs.newer }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c   # v32.1.1
+      - id: look
+        run: |
+          set -euo pipefail
+          lock=deploy/station/nixos/flake.lock
+          mkdir -p /tmp/pin
+          cp "$lock" /tmp/pin/old.lock
+          nix flake update --flake ./deploy/station/nixos
+          cp "$lock" /tmp/pin/flake.lock
+          if cmp -s /tmp/pin/old.lock /tmp/pin/flake.lock; then
+            echo "the newest already"; echo "newer=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          cat > /tmp/pin/versions.nix <<'E'
+          let p = (builtins.getFlake "github:NixOS/nixpkgs/${builtins.getEnv "REV"}").legacyPackages.x86_64-linux; in
+          { linux = p.linuxPackages.kernel.version; } // builtins.listToAttrs (map (n: { name = n; value = p.${n}.version; })
+            [ "systemd" "glibc" "openssl" "curl" "iwd" "chrony" "python3" "sqlite" "gnuradio" "libusb1" "ffmpeg" "nix" ])
+          E
+          versions() { REV=$(jq -er .nodes.nixpkgs.locked.rev "$1") nix eval --json --impure --file /tmp/pin/versions.nix; }
+          versions /tmp/pin/old.lock > /tmp/pin/old.json
+          versions /tmp/pin/flake.lock > /tmp/pin/new.json
+          python3 tools/station_system.py text /tmp/pin/old.lock /tmp/pin/flake.lock /tmp/pin/old.json /tmp/pin/new.json > /tmp/pin/text.md
+          cat /tmp/pin/text.md
+          echo "newer=yes" >> "$GITHUB_OUTPUT"
+      - if: steps.look.outputs.newer == 'yes'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: pin
+          path: |
+            /tmp/pin/flake.lock
+            /tmp/pin/text.md
+          retention-days: 14
+          overwrite: true
+
+  offer:
+    needs: look
+    if: needs.look.outputs.newer == 'yes' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write            # the branch; main itself takes pull requests only
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          name: pin
+          path: /tmp/pin
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Stations: security updates for the system are ready"
+        run: |
+          set -euo pipefail
+          lock=deploy/station/nixos/flake.lock
+          python3 tools/station_system.py check "$lock" /tmp/pin/flake.lock
+          branch="station-system-$(date -u +%Y-%m-%d)-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          git switch -c "$branch"
+          cp /tmp/pin/flake.lock "$lock"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Stations: security updates for the system" -- "$lock"
+          git push origin "$branch"
+          {
+            echo "**[Open the pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)**, wait for its checks, merge it."
+            echo
+            cat /tmp/pin/text.md
+          } > /tmp/body.md
+          number=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" \
+            --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue edit "$number" -R "$GITHUB_REPOSITORY" --body-file /tmp/body.md
+            gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body "Newer ones are ready; the text above is new."
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body-file /tmp/body.md --label next
+          fi
