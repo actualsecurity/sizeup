@@ -975,8 +975,8 @@ class AircraftPreAlerts:
     def aircraft(self, ev: dict, alarm_id=None) -> dict | None:
         return self.alerts.raise_alert(self._alert(ev, alarm_id))[0]
 
-    def aircraft_again(self, ev: dict) -> dict | None:
-        return self.alerts.raise_alert(self._alert(ev))[0]
+    def aircraft_again(self, ev: dict, alarm_id=None) -> dict | None:
+        return self.alerts.raise_alert(self._alert(ev, alarm_id))[0]
 
     def aircraft_update(self, ev: dict) -> dict | None:
         title, detail, lines, acft = self.describe(ev)

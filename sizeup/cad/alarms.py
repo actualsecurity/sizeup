@@ -57,7 +57,8 @@ aircraft    an aircraft emergency near HPN from public ADS-B data (sizeup/aircra
             radius below 18,000 ft. One alarm per aircraft per emergency (source "adsb", channel ADSB_CHANNEL), with its
             callsign or registration, type, what the squawk means, altitude, where it is from HPN and what it is doing
             (on_aircraft); when the emergency has not been seen for a minute it ends (aircraft_cleared): acknowledged as
-            "ADS-B: squawk ended", with an "Ended" push. Marked everywhere as public ADS-B data, not an official
+            "ADS-B: squawk ended", with an "Ended" push. Back within 30 minutes it is the same alarm, on again
+            (aircraft_again). Marked everywhere as public ADS-B data, not an official
             notification. Drill mode marks it like any other alarm.
 
 Which alarms are pushed (the owner, 2026-12-25: "only push pcfd emergency button pushes to the phones or
@@ -496,6 +497,19 @@ def aircraft_label(ev: dict) -> str:
 def aircraft_type(ev: dict) -> str:
     """"SR22, Cirrus Design Corp SR22" (the feed's designator, the FAA registry's make and model), or "type not known"."""
     return ", ".join(x for x in (ev.get("type"), ev.get("model")) if x) or "type not known"
+
+
+NOT_HEARD = "no longer reported"      # (the watch's: an ending we know nothing more of)
+
+
+def _last_heard(ev: dict) -> str:
+    """" · last heard 17:21 at 900 ft", as far as known."""
+    seen, alt = ev.get("pos_at"), ev.get("alt")
+    at = f"{_hms(seen)[:5]}" if seen else ""
+    high = "on the ground" if alt == "ground" else f"{alt:,} ft" if isinstance(alt, (int, float)) else ""
+    if at:
+        return f" · last heard {at}" + (f" at {high}" if high else "")
+    return f" · last altitude {high}" if high else ""
 
 
 def aircraft_alt(ev: dict) -> str:
@@ -1564,9 +1578,32 @@ class Alarms:
         self._push(a, who={"units": [(aircraft_label(ev), ev.get("type") or "")], "channel": ADSB_CHANNEL,
                            "incident": str(a.get("incident_number") or ""), "address": str(a.get("incident_address") or "")})
 
+    def aircraft_again(self, ev: dict, within: float) -> int | None:
+        """The same aircraft and emergency back within `within` s of its alarm's end (a gap in what is heard, or the
+        squawk set again; also after a restart): that alarm is on again, never a second one (#1467). Its end is taken
+        back, and an acknowledgement ADS-B's ending made (never a person's). Its id; None: there is no such alarm."""
+        now = self.clock()
+        with self._lock:
+            cur = self.store.one("SELECT id, ack_by FROM alarms WHERE source = 'adsb' AND traffic_id LIKE ? AND "
+                                 "COALESCE(ended_at, CASE WHEN ack_by LIKE 'ADS-B%' THEN ack_at END) >= ? "
+                                 "ORDER BY id DESC LIMIT 1",
+                                 (f"adsb:{ev.get('hex')}:{ev.get('code')}:%", now - within))
+            if cur is None:
+                return None
+            auto = int(str(cur["ack_by"]).startswith("ADS-B"))
+            with self.store.tx() as db:
+                self._touch(aid=cur["id"])
+                db.execute("UPDATE alarms SET ended_at = NULL, ended_why = '', updated_at = ?, "
+                           "ack_by = CASE WHEN ? THEN '' ELSE ack_by END, ack_at = CASE WHEN ? THEN NULL ELSE ack_at END, "
+                           "end = CASE WHEN ? THEN at ELSE end END WHERE id = ?", (now, auto, auto, auto, cur["id"]))
+        self.log(f"alarms: aircraft alarm {cur['id']}: the emergency is heard again")
+        self.on_change()
+        return cur["id"]
+
     def aircraft_cleared(self, ev: dict, aid: int, why: str, push: bool = True) -> dict | None:
         """The aircraft's emergency ended (its squawk changed back, or it is no longer reported, for a minute): an
-        alarm nobody acknowledged is acknowledged as "ADS-B: <why>"; an "Ended" push either way. ended_at says when,
+        alarm nobody acknowledged is acknowledged as "ADS-B: <why>"; an "Ended" push either way ("No longer heard" when
+        that is all we know). ended_at says when,
         whoever acknowledged it: what the app's API and its push go by (#1467)."""
         now = self.clock()
         with self._lock:
@@ -1577,7 +1614,7 @@ class Alarms:
                 with self.store.tx() as db:
                     self._touch(aid=aid)
                     db.execute("UPDATE alarms SET ended_at = ?, ended_why = ?, updated_at = ? WHERE id = ?",
-                               (now, f"ADS-B: {why}"[:OPERATOR_MAX], now, aid))
+                               (now, f"ADS-B: {why}{_last_heard(ev) if why == NOT_HEARD else ''}"[:OPERATOR_MAX], now, aid))
             if cur["ack_at"] is None:
                 with self.store.tx() as db:
                     self._touch(aid=aid)
@@ -2426,7 +2463,8 @@ class Alarms:
         head = what(a).upper()
         if late_note(a):                          # (#747) its own time in the body; how late, in the title
             head += f" ({late_note(a)})"
-        title = ("DRILL: " if a["drill"] else "") + ("Ended: " if ended else "Acknowledged: " if ack else "Already cleared: " if cleared else "") + head
+        gone = "No longer heard: " if ended == NOT_HEARD else "Ended: "
+        title = ("DRILL: " if a["drill"] else "") + (gone if ended else "Acknowledged: " if ack else "Already cleared: " if cleared else "") + head
         body = [f"{_hms(a['at'])}" + (f" · radio {a['radio_id']}" if a["radio_id"] else "")]
         if ended:
             body = [f"{ended} at {_hms(self.clock())}"]

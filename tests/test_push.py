@@ -1251,7 +1251,7 @@ def test_a_bad_squawk_never_costs_a_mayday(hub, column):
     assert [t for t in titles(hub) if "MAYDAY" in t] and "not read" in hub.svc.health_row()["why"]
     if column == "ack_at":                               # and is told in fewer words itself
         told = [a for a in sources.alarms(hub.cad, hub.clock.t, 0) if a.kind == "aircraft"]
-        assert [(a.title, a.body) for a in told] == [("Aircraft emergency ended", "General emergency")]
+        assert [(a.title, a.body) for a in told] == [("Aircraft emergency: no longer heard", "General emergency")]
 
 
 @pytest.mark.parametrize("text", ["we have smoke in the cabin and " * 12, "é日本🔥 " * 60, "🔥" * 400, 'say "again" \\ \n\t ' * 40,
@@ -1312,6 +1312,100 @@ def test_an_emergency_acknowledged_first_still_ends_on_the_phone_silently_and_on
     for _ in range(3):
         hub.tick(service.QUIET_AFTER_LOUD_S)
     assert len(hub.sns.sent) == n + 1
+
+
+def emergency(hub, code="7700", **kw):
+    """(the event, its alarm's id): an aircraft's emergency squawk, invented."""
+    ev = {"hex": "a00001", "code": code, "callsign": "N1EX", "type": "C172", "alt": 1500, "at": hub.clock.t,
+          "meaning": f"squawk {code}", **kw}
+    return ev, hub.cad.alarms.on_aircraft(ev, push=False)
+
+
+def over(hub, ev, aid):
+    hub.cad.alarms.aircraft_cleared(ev, aid, "squawk ended (now 1200)", push=False)
+
+
+def about(hub, aid):
+    """What each send about one alarm's alert was: (phone, title, sound?, level, collapse id)."""
+    return [(e[-2:], p["aps"]["alert"]["title"], "sound" in p["aps"], p["aps"]["interruption-level"],
+             m["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"]) for e, p, m in hub.sns.sent if p["sizeup"]["id"] == f"aircraft:squawk-{aid}"]
+
+
+ENDED = "Aircraft emergency ended"
+
+
+def quiet(sends):
+    return all(not sound and level == "passive" for _, title, sound, level, _ in sends if title == ENDED)
+
+
+@pytest.mark.parametrize("critical", ["authorized", "denied"])
+@pytest.mark.parametrize("choice", ["ordinary", "off"])
+@pytest.mark.parametrize("acked", [False, True])
+def test_the_ending_of_an_emergency_never_sounds(hub, critical, choice, acked):
+    hub.phone("d1", critical=critical)
+    hub.svc.set_choices("pat@example.org", {**service.DEFAULT_CHOICES, "aircraft": choice})
+    ev, aid = emergency(hub)
+    hub.tick()
+    if acked:
+        hub.cad.alarms.acknowledge(aid, {"operator": "Lt. Example"})
+        hub.tick(service.QUIET_AFTER_LOUD_S)
+    hub.phone("d3", "lee@example.org", critical=critical)          # it never had the alert
+    n = len(hub.sns.sent)
+    over(hub, ev, aid)
+    for _ in range(3):
+        hub.tick(service.QUIET_AFTER_LOUD_S)
+    sends = about(hub, aid)[n:]
+    assert [s[0] for s in sends] == ([] if choice == "off" else ["d1"]) and quiet(sends)
+    # looked at again, raised again by a late read of the same message, or after a restart: nothing more
+    assert emergency(hub, at=ev["at"])[1] == aid
+    over(hub, ev, aid)
+    hub.svc.store.close()
+    hub.svc = hub.make()
+    for _ in range(3):
+        hub.tick(service.WORDS_AFTER_LOUD_S)
+    assert len(hub.sns.sent) == n + len(sends)
+
+
+def test_an_ending_that_had_to_be_sent_again_is_still_silent(hub):
+    hub.phone()
+    ev, aid = emergency(hub)
+    hub.tick()
+    over(hub, ev, aid)
+    hub.sns.fail = [sns.SnsError("x", "Network"), sns.SnsError("x", "Network")]
+    for _ in range(12):
+        hub.tick(35)                                        # (past the longest wait between tries)
+    ended = [s for s in about(hub, aid) if s[1] == ENDED]
+    assert ended and quiet(ended)
+
+
+@pytest.mark.parametrize("when", ["after the first ended", "both at once", "before the first's end was sent"])
+def test_an_ending_never_replaces_or_ends_another_alarm_of_the_same_aircraft(hub, when):
+    """A squawk that comes back with a new alarm, and two alarms of one aircraft at once: each is an alert of its own."""
+    hub.phone()
+    ev, first = emergency(hub)
+    hub.tick()
+    if when == "after the first ended":
+        hub.cad.alarms.acknowledge(first, {"operator": "Lt. Example"})
+        over(hub, ev, first)
+        hub.tick(service.QUIET_AFTER_LOUD_S)
+        hub.clock.t += 3600
+        _, second = emergency(hub)
+        hub.tick()
+    else:
+        hub.clock.t += 60
+        _, second = emergency(hub, "7600")
+        if when == "before the first's end was sent":
+            over(hub, ev, first)
+        hub.tick()
+        over(hub, ev, first)
+    for _ in range(4):
+        hub.tick(service.WORDS_AFTER_LOUD_S)
+    one, two = about(hub, first), about(hub, second)
+    assert first != second and one[-1][1] == ENDED and quiet(one)
+    assert two and all(title == "Aircraft emergency near HPN" for _, title, *_ in two)
+    assert not {s[4] for s in one} & {s[4] for s in two}                        # never the same collapse id
+    assert hub.svc.store.one("SELECT ended, into_id FROM push_alerts WHERE id = ?", (f"aircraft:squawk-{second}",)) == \
+        {"ended": 0, "into_id": ""}
 
 
 def test_an_alert_level_declared_later_sounds(hub):

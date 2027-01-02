@@ -1170,6 +1170,10 @@ again every `every_s` while `open`. A read fetches nothing; while the alert is o
 
 **An emergency's end (#1467, #1235).** An alarm of an aircraft has `ended_at` once the squawk ends, whoever
 acknowledged it. The app's alert is then rewritten silently on phones that had it. Alarms from before have none.
+Only a squawk changed or a landing is said as ended; an ending for want of hearing is "no longer heard", with the time
+and altitude last heard. The same emergency heard again within 30 minutes of that, a restart in between or not, is the
+same alarm on again: `ended_at` is gone, an acknowledgement its ending made is taken back (never a person's), and the
+app's alert is rewritten, with its sound only when the phone last heard it 10 minutes ago or more (as a call reopened).
 
 ## 5. Audio, video and maps
 

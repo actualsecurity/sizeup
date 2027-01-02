@@ -433,9 +433,16 @@ def _squawk(r: dict, out: Read) -> Alert:
     if ended_at is None and r["ack_at"] and str(r["ack_by"]).startswith("ADS-B"):
         ended_at, note = r["ack_at"], str(r["ack_by"])
     at, ended = float(r["created_at"]), ended_at is not None
-    title = ("DRILL: " if r["drill"] else "") + ("Aircraft emergency ended" if ended else "Aircraft emergency near HPN")
+    # not heard any more is not known to be over: the words say no more than that
+    lost = ended and note.startswith("ADS-B: no longer reported")
+    title = ("DRILL: " if r["drill"] else "") + ("Aircraft emergency: no longer heard" if lost else
+                                                 "Aircraft emergency ended" if ended else "Aircraft emergency near HPN")
     try:
-        how = how_ended({"status": "ended", "note": note, "outcome_at": ended_at}) if ended else ""
+        if lost:
+            last = note.partition(" · ")[2]
+            how = last[:1].upper() + last[1:] if last else f"Not heard as of {_hm(ended_at)}"
+        else:
+            how = how_ended({"status": "ended", "note": note, "outcome_at": ended_at}) if ended else ""
         body = _cut(" · ".join(x for x in (how, _line(r["text"], 600) or str(r["subject"]).capitalize()) if x), BODY_MAX)
     except Exception as e:  # noqa: BLE001 - told in fewer words, and in Health
         out.faults.append(f"squawk {r['id']}: {type(e).__name__}")

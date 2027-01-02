@@ -2069,6 +2069,7 @@ class AircraftLayer:
         self.watch = bool(watch)
         self.on_emergency: Callable[[dict], object] | None = None
         self.on_clear: Callable[[dict, object, str], None] | None = None
+        self.on_again: Callable[[dict, float], object] | None = None      # (event, within s) -> the alarm reopened
         self.emerg: dict[str, dict] = {}            # key (hex:code) -> {event, alarm, since, seen}
         self.ended: dict[str, float] = {}           # key -> when it ended (no re-alarm within REALARM_S)
         self.ended_prealert: dict[str, bool] = {}   # key -> it had a pre-alert (reopened if it comes back in that time)
@@ -2650,7 +2651,7 @@ class AircraftLayer:
             if what == "start":
                 pa.aircraft(ev, aid)
             elif what == "again":
-                pa.aircraft_again(ev)
+                pa.aircraft_again(ev, aid)
             elif what == "update":
                 pa.aircraft_update(ev)
             else:
@@ -2767,13 +2768,19 @@ class AircraftLayer:
                     self._squawk("update", cur["event"])
                 continue
             ev = self._event(t, code, meaning)
-            if now - self.ended.get(key, -1e18) < REALARM_S:
+            again = None                     # its alarm, on again (also one that ended before a restart)
+            if self.on_again is not None:
+                try:
+                    again = self.on_again(ev, REALARM_S)
+                except Exception as e:  # noqa: BLE001 - the watch goes on: it is raised as new below, if not recent
+                    self.log(f"aircraft: alarm not reopened: {type(e).__name__}: {e}")
+            if again is not None or now - self.ended.get(key, -1e18) < REALARM_S:
                 # the same aircraft and emergency again soon after it ended: no new alarm; its pre-alert (if it had one)
                 # comes back open, with this fix
-                was = self.ended_prealert.get(key, False)
-                self.emerg[key] = {"event": ev, "alarm": None, "since": now, "seen": now, "prealert": was, "updated": now}
+                was = self.ended_prealert.get(key, again is not None and self.prealerts is not None)
+                self.emerg[key] = {"event": ev, "alarm": again, "since": now, "seen": now, "prealert": was, "updated": now}
                 if was:
-                    self._prealert("again", ev)
+                    self._prealert("again", ev, again)
                 self._squawk("again", ev)
                 self.log(f"aircraft: {key} {meaning} again within {REALARM_S / 60:.0f} min of ending: no new alarm")
                 continue
@@ -2807,7 +2814,7 @@ class AircraftLayer:
                 sq = t.plane.squawk
                 why = f"squawk ended (now {sq})" if sq else "emergency ended"
             else:
-                why = "no longer reported"
+                why = "landed" if cur["event"].get("alt") == "ground" else "no longer reported"
             if cur["alarm"] is not None and self.on_clear is not None:
                 try:
                     self.on_clear(cur["event"], cur["alarm"], why)
