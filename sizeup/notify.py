@@ -71,6 +71,7 @@ import queue
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from typing import Callable, Iterable
 from urllib.error import HTTPError, URLError
@@ -103,6 +104,21 @@ FALLBACK = {STATUS: ALERTS, ALERTS: STATUS}
 INTEL_SAME_WHY = "the intel topic must differ from the alerts and status topics"
 TIMEOUT_S = 10.0
 RETRIES = (2.0, 10.0, 30.0)     # Notifier: waits between attempts after a network error or a 5xx/429
+
+
+# (#1764) Which alert of the app's ("emergency:5") the sends of this thread are about, and who is told how long each
+# took: on_told(alert, queued at, sent at, answered at), on the notify thread once ntfy took it
+_about = threading.local()
+on_told: Callable[[str, float, float, float], None] | None = None
+
+
+@contextmanager
+def about(alert: str):
+    _about.alert = alert
+    try:
+        yield
+    finally:
+        _about.alert = ""
 
 
 class NotifyError(RuntimeError):
@@ -325,8 +341,10 @@ class Notifier:
         error} when given up on (an intel event's delivery, sizeup/intel/engine.py)."""
         if not self.enabled:
             return False
+        alert = getattr(_about, "alert", "")
         try:
-            self._q.put_nowait((title, body, priority, tuple(tags), click, Who.of(who), tuple(actions or ()), done))
+            self._q.put_nowait((title, body, priority, tuple(tags), click, Who.of(who), tuple(actions or ()), done,
+                                (alert, time.time()) if alert else None))
         except queue.Full:
             self.log(f"notify: too many waiting: a push dropped ({self._what(title)})")   # never its title
             return False
@@ -356,8 +374,9 @@ class Notifier:
             finally:
                 self._q.task_done()
 
-    def _deliver(self, title, body, priority, tags, click, who=None, actions=(), done=None) -> None:
-        status = 0
+    def _deliver(self, title, body, priority, tags, click, who=None, actions=(), done=None,
+                 told=None) -> None:
+        status, began = 0, time.time()
         for attempt in range(len(self.retries) + 1):
             try:
                 prot = self._protected()
@@ -372,6 +391,11 @@ class Notifier:
                 self.last_at, self.last_ok = time.time(), True
                 # urlopen raises on anything but 2xx; ntfy answers 200 with the message's JSON
                 _done(done, {"ok": True, "at": self.last_at, "status": 200, "id": str((out or {}).get("id") or "")[:64]})
+                if told is not None and on_told is not None:
+                    try:
+                        on_told(*told, began, self.last_at)
+                    except Exception as e:  # noqa: BLE001 - it went
+                        self.log(f"notify: times: {type(e).__name__}")
                 return
             except NotifyError as e:
                 self.last_error = failure(e)

@@ -31,8 +31,17 @@ properties:
           description: >
             Phone's clock. When iOS woke the app for this alert: an upper bound on its arrival. Only kinds dispatch,
             emergency and aircraft carry content-available; never after a force quit or with Background App Refresh off.
+            With the app open on screen, when iOS told it of the alert, any kind (received_by screen).
+        received_by:
+          type: [string, "null"]
+          maxLength: 16
+          description: >
+            How received_at was taken: "screen" (the app was on screen as the alert came) or "wake" (iOS woke it, maybe
+            long after). Missing or null: wake. Another value: received_at is not counted. Send it only to a hub whose
+            meta.features has alert_arrivals.
         delivered_at:
           type: [number, "null"]
           description: >
-            Phone's clock. iOS's own date on the alert, still in Notification Center when the app next ran, or as it was
+            Phone's clock. iOS's own date on the alert (by our numbers most likely Apple's time of taking it; Apple doesn't
+            say), still in Notification Center when the app next ran, or as it was
             tapped or a button on it was used. None for one cleared or replaced before the app ran. Not when anyone saw or heard it.

@@ -60,6 +60,12 @@ SCHEMA = (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, level TEXT NOT NULL, app_version TEXT NOT NULL, day INTEGER NOT NULL,
   received_s REAL, delivered_s REAL)""",
     "CREATE INDEX IF NOT EXISTS push_times_day ON push_times (day)",
+    # (#1764) one row per alert, as little said as above: seconds from when the hub raised it, before it (heard_s: the
+    # transmission's end, text_s: its words) and after it (the first phone's send and SNS's answer, ntfy's the same).
+    # held_s: how long a page's alert was held back on purpose (sources.py _waits), NULL: it wasn't
+    """CREATE TABLE IF NOT EXISTS push_steps (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, day INTEGER NOT NULL, heard_s REAL, text_s REAL,
+  app_sent_s REAL, app_taken_s REAL, ntfy_sent_s REAL, ntfy_taken_s REAL, held_s REAL)""",
     "CREATE INDEX IF NOT EXISTS push_sends_at ON push_sends (sent_at)",
 )
 # columns added since a table was first made: (table, column, its declaration), added before the first write
@@ -69,7 +75,8 @@ SCHEMA = (
 ADDED = (("push_given", "loud_at", "REAL NOT NULL DEFAULT 0"),
          ("push_alerts", "matter", "TEXT NOT NULL DEFAULT ''"),
          ("push_alerts", "matter_at", "REAL NOT NULL DEFAULT 0"),
-         ("push_alerts", "words", "INTEGER NOT NULL DEFAULT 0"))
+         ("push_alerts", "words", "INTEGER NOT NULL DEFAULT 0"),
+         ("push_times", "received_by", "TEXT NOT NULL DEFAULT 'wake'"))      # screen: on it when it came (#1764)
 
 
 class Store:
@@ -132,6 +139,21 @@ class Store:
     def run(self, sql: str, args=()) -> int:
         with self._lock:
             return self._conn(True).execute(sql, args).rowcount
+
+    def run_all(self, sql: str, rows: list[tuple]) -> None:
+        """One statement for many rows, in one transaction: all of them or none."""
+        if not rows:
+            return
+        with self._lock:
+            db = self._conn(True)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.executemany(sql, rows)
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
 
     @contextmanager
     def briefly(self, wait_s: float = 0.2):

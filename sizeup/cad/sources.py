@@ -243,6 +243,7 @@ from sizeup.incidents import SPLIT_PAGE_S
 from sizeup.intel.events import KEEP_EVENTS_S
 from sizeup import addrunit
 from sizeup.geo import houserange
+from sizeup.notify import about
 from sizeup.sources import EXTRA_SHOWN, HEALTH_STATES, SOURCE_ID, TIME_KEYS, FeedEvent, SourceError
 
 PAGING, PAGING_RANK, PAGING_LABEL = "paging", 1000, "Paging"
@@ -3163,8 +3164,9 @@ class Sources:
             made = self.store.incident(iid) or {}
             addr = str(made.get("address_alert") or "")    # what parsed (alert_location), never the feed's text
             typ, sub, L = str(made.get("type") or ""), str(made.get("subtype") or ""), self.cad.lists
-            self.on_new_feed(L.name("event_types", typ) if typ else "", L.name("event_subtypes", sub) if sub else "",
-                             addr)
+            with about(f"dispatch:{iid}"):
+                self.on_new_feed(L.name("event_types", typ) if typ else "", L.name("event_subtypes", sub) if sub else "",
+                                 addr)
         except Exception as e:  # noqa: BLE001
             self.log(f"incident sources: feed pre-alert: {type(e).__name__}")
 

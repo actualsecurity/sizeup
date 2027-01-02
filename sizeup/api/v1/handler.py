@@ -43,6 +43,7 @@ from .switches import Switches
 
 PREFIX = "/api/v1/"
 BODY_MAX = 4096               # a sign-in POST's body
+PUT_MAX = 8192                # a phone's PUT, read before its handler, which has its own limit, at most this
 # the sign-in's paths (#558), when it is built: served by the same switch / flag / catch-all / limit code as /api/v1 but not under it:
 # the whole /auth/v1/ namespace (nothing else is there) and exactly the two association files of /.well-known/
 OTHER_PREFIXES = ("/auth/v1/",)
@@ -175,7 +176,7 @@ class V1:
             if busy := self.limits.start_body(device):
                 return error(busy, "busy" if busy == 503 else "rate_limited", "the hub is busy: try again", 1)
             try:
-                body = read(BODY_MAX)
+                body = read(PUT_MAX)
             finally:
                 self.limits.end_body(device)
             read = lambda limit: body if body is None or len(body) <= limit else None  # noqa: E731

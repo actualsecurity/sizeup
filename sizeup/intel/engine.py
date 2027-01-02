@@ -214,6 +214,7 @@ from sizeup.intel import rules as rules_mod
 from sizeup.intel import talkers as talkers_mod
 from sizeup.intel.model import AIR_FALLBACK, Decision, Event, Hit, lowest, mode_rank, resolved_town
 from sizeup.intel.policy import Policy, level
+from sizeup.notify import about
 from sizeup.radio.p25 import UNKNOWN_SRC
 
 TICK_S = 15.0
@@ -3615,7 +3616,9 @@ class LiveSink:
         kw = {"actions": actions} if actions else {}
         if _takes_done(n):                          # ntfy's answer recorded on the event (events.py delivered())
             kw["done"] = self._delivered(ev.id)
-        if not n.send(m["title"], m["body"], m["priority"], m["tags"], m["click"], **kw):
+        with about(f"radio:{ev.id}" if not d.repush else ""):
+            queued = n.send(m["title"], m["body"], m["priority"], m["tags"], m["click"], **kw)
+        if not queued:
             self.engine.log(f"intel: event {ev.id}: no pre-alert topic in effect (or the queue is full): not pushed")
             return False
         return True

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from sizeup import notify
 from sizeup.cad.settings import NOTIFY_SECTION
 from sizeup.push import service, sns
 from sizeup.push.store import Store
@@ -33,6 +34,7 @@ def wire(app, switches, signin=None, draining=None, log=print, env=None):
         settings=lambda: (cad.settings.section(NOTIFY_SECTION) or {}).get("devices") or {},
         draining=draining, log=log)
     service.install(svc)
+    notify.on_told = svc.ntfy_told
     page = getattr(getattr(app, "prealert", None), "page", None)    # the incoming-page button: what it says was sent
     if page is not None:
         page.delivery = svc.delivery
