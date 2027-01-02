@@ -35,6 +35,7 @@ from sizeup.cad.airport_alerts import told as airport_told
 from sizeup.cad.alarms import held_until_clear
 from sizeup.cad.sources import FEED_SOURCE, MATCH_WINDOW_S, PAGE_SOURCE, PAGING, alert_location
 from sizeup.cad.store import TZ
+from sizeup.cad.upgrade import UPGRADE, read_upgrade
 from sizeup.context_bundle import alert_aircraft, ended as ended_as
 from sizeup.incoming import words as page_words
 from sizeup.logerr import kind as errkind
@@ -221,8 +222,14 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
 # card (held, or a restart in between) still lives its whole TTL from then
 HOLD_S = 20.0
 HELD_TTL_S = 60.0
+AHEAD_S = 5.0                # what is made while a look waits for it is a little newer than that look's `now`
 _WAIT_SAID: set[str] = set()
 _HELD: dict[tuple[int, float], float] = {}    # a page card (id, made at) -> the last look that held its alert back (moments)
+
+
+def within(now: float, then: float, span: float) -> bool:
+    """Less than span ago, or just now. (A clock set back by more never holds anything.)"""
+    return -AHEAD_S <= now - then < span
 
 
 def _waits(cad, r: dict, now: float) -> bool:
@@ -232,7 +239,7 @@ def _waits(cad, r: dict, now: float) -> bool:
     try:
         owed = getattr(cad, "second_owed", None)
         held = bool(owed is not None and r["source"] == PAGE_SOURCE and r["status"] == "queued" and not r["geo_label"]
-                    and 0 <= now - float(r["created_at"]) < HOLD_S and owed(r["source_ref"])
+                    and within(now, float(r["created_at"]), HOLD_S) and owed(r["source_ref"])
                     and cad.sources.may_be_a_county_call(cad.store.incident(r["id"])))
         if held:
             _HELD[(r["id"], float(r["created_at"]))] = now
@@ -316,7 +323,7 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
                          quiet=NON_EMERGENCY_QUIET and not emergency, skip="late" if late else "", raised=upgraded,
                          first_until=born + HELD_TTL_S if r["source"] == PAGE_SOURCE and not upgraded
-                         and 0 <= now - born <= HELD_TTL_S else 0.0, told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
+                         and within(now, born, HELD_TTL_S) else 0.0, told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
     return out
 
 
@@ -324,7 +331,28 @@ PRE_ENDED = {"matched": "The call is in", "dismissed": "Dismissed", "expired": "
              "cancelled": "Cancelled"}
 
 
+def whole(cad, a: Alert) -> bool:
+    """Does a new alert say already all it will a moment later (#1764)? What makes one is in its first commit, or under
+    the lock its reader waits for, but for two: an alarm's unit and call, and whose it is, are worked out a few commits
+    after its row (Alarms._announce), and a page's card is marked an upgrade ("Upgrade: ...") just after it is made."""
+    num = int(a.id.rpartition(":")[2]) if a.kind in ("emergency", "dispatch") else 0
+    if a.kind == "emergency":
+        return cad.store.one("SELECT 1 AS x FROM alarms WHERE id = ? AND COALESCE(pushed, 1) != 0", (num,)) is not None
+    if a.kind == "dispatch":
+        r = cad.store.one("SELECT p.data FROM incidents i JOIN source_reports p ON p.source = ? AND p.ref = "
+                          "substr(i.source_ref, 9) WHERE i.id = ? AND i.source = ?", (PAGING, num, PAGE_SOURCE))
+        words = (json.loads(r["data"] or "{}").get("words") or [""])[0] if r else ""
+        return read_upgrade(str(words)) != UPGRADE or num in worse.upgrade_cards(cad.store, [num])
+    return True
+
+
 def prealerts(cad, now: float, since: float) -> list[Alert]:
+    # not while a ring or a press is being recorded: a call already made for it is put on it a commit later
+    with getattr(getattr(cad, "prealert", None), "_lock", None) or contextlib.nullcontext():
+        return _prealerts(cad, now, since)
+
+
+def _prealerts(cad, now: float, since: float) -> list[Alert]:
     if not cad.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'prealerts'"):
         return []
     rows = cad.store.q("SELECT id, at, status, incident_id FROM prealerts WHERE at >= ? AND test = 0", (since,))
@@ -757,9 +785,10 @@ KIND_READERS = {"dispatch": ("dispatches",), "prealert": ("prealerts",), "emerge
                 "aircraft": ("alarms", "airport"), "radio": ("radio",)}
 
 
-def current(cad, now: float, since: Callable[[str], float] | None = None) -> tuple[list[Alert], list[str]]:
-    """Every reader's alerts for rows since `since(reader's name)` (the last LOOK_S), and what failed: a reader ("name:
-    error class") or one row of it (Read.faults). One never stops another."""
+def current(cad, now: float, since: Callable[[str], float] | None = None,
+            readers=None) -> tuple[list[Alert], list[str]]:
+    """Every reader's (or only these `readers`') alerts for rows since `since(reader's name)` (the last LOOK_S), and
+    what failed: a reader ("name: error class") or one row of it (Read.faults). One never stops another."""
     out: list[Alert] = []
     failed = []
     try:                                # an address reads differently without them: every restart would "change" a call
@@ -769,7 +798,7 @@ def current(cad, now: float, since: Callable[[str], float] | None = None) -> tup
             cad.log(f"push look: waited {waited:.1f} s for the street lists")
     except Exception as e:  # noqa: BLE001 - the alerts go either way
         failed.append(f"streets: {type(e).__name__}")
-    for read in READERS:
+    for read in READERS if readers is None else readers:
         try:
             got = read(cad, now, since(read.__name__) if since else now - LOOK_S)
             out += got

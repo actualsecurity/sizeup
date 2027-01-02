@@ -58,6 +58,16 @@ def test_a_reading_that_never_comes_alerts_at_twenty_seconds_with_its_whole_life
     assert sounds(nest.hub) == [True]
 
 
+@pytest.mark.parametrize("behind, heard", [(0.02, []), (0.15, []), (3600, [True])])
+def test_a_card_made_while_a_look_waited_for_it_waits_too(nest, behind, heard):
+    """That look read the clock before it got to the card. (By an hour it is a clock set back: nothing waits for that.)"""
+    county(nest)
+    page = card(nest)
+    nest.rig.clock.t = nest.rig.cad.store.incident(page)["created_at"]
+    nest.hub.tick(-behind)
+    assert sounds(nest.hub) == heard
+
+
 def test_a_reading_that_says_it_is_another_call_alerts_at_once(nest):
     county(nest)
     card(nest)

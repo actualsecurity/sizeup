@@ -156,12 +156,12 @@ def test_wakes_during_a_look_are_one_more_look_and_none_is_lost(hub):
     release.set()
     assert len(hub.sent(11)) == 11
     hub.looked()
-    hub.looked()
-    assert hub.passes == 2 and not hub.svc._wake.is_set()
+    assert hub.passes == 1 and not hub.svc._wake.is_set()          # (all in the looks for what is new, and one at the end)
 
 
-def test_the_commits_of_one_step_are_read_as_one(hub, timing):
-    """The test says when the quiet has passed, so it does not matter how long the machine takes between the commits."""
+def test_the_changes_of_one_step_are_read_as_one(hub, timing):
+    """(A new alert waits for nothing: tests/test_push_first.py.) The test says when the quiet has passed, so it does
+    not matter how long the machine takes between the commits."""
     timing(settle=1234.5, at_most=7200.0)
     settling, quiet = threading.Event(), threading.Event()
 
@@ -172,17 +172,21 @@ def test_the_commits_of_one_step_are_read_as_one(hub, timing):
             settling.set()
             quiet.wait(WAIT)
             return self.is_set()                   # a commit meanwhile: quiet starts over
-    hub.svc._wake = Held()
+    iid = hub.call()
+    hub.svc.tick()
+    hub.clock.t += 60
+    hub.svc._wake, hub.passes = Held(), 0
     hub.svc.start()
     try:
-        iid = hub.call()
+        hub.cad.store.update_incident(iid, {"address": "13 Example St"}, operator="x")
         assert settling.wait(WAIT), "the watcher did not wait for quiet"
         hub.cad.store.update_incident(iid, {"address": "14 Example St"}, operator="x")
     finally:
         quiet.set()
-    assert hub.sent()[0]["aps"]["alert"]["body"] == "14 Example St"
+    assert hub.sent(2)[1]["aps"]["alert"]["body"] == "14 Example St"
     hub.looked()
-    assert len(hub.sns.sent) == 1 and hub.passes == 1
+    hub.looked()
+    assert len(hub.sns.sent) == 2 and hub.passes == 1
 
 
 def test_commits_that_never_pause_still_get_a_look(hub, timing):
@@ -412,6 +416,16 @@ def test_a_silent_change_waits_out_the_sound_and_goes_once_as_things_stand(plain
     _at(plain, loud + 3.0)
     _at(plain, loud + 9.0)
     assert _bodies(plain)[1:] == [("16 Example St", "changed", False)]
+
+
+def test_a_silent_change_looked_at_just_before_the_sound_was_noted_waits_too(plain):
+    """The look read the clock, and another thread sent the sound before it got here."""
+    iid, loud = _new_call(plain)
+    _edit(plain, iid, "14 Example St")
+    _at(plain, loud - 0.1)
+    assert len(plain.sns.sent) == 1 and plain.rows()[0]["state"] == "queued"
+    _at(plain, loud + 3.0)
+    assert _bodies(plain)[1:] == [("14 Example St", "changed", False)]
 
 
 def test_a_silent_change_long_after_the_sound_is_not_held(plain):

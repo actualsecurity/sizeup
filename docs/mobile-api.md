@@ -817,8 +817,8 @@ critical kind is `time-sensitive` (the stopgap), with the ordinary sound.
 `sent_at` (optional: an older hub's payload has none) is when the hub handed that send to Amazon SNS, epoch seconds with
 milliseconds, new on every attempt. `at` is unchanged. It says nothing about delivery.
 
-**When it leaves.** The hub looks for what to send as soon as the CAD commits it (the commits of one step, and a burst,
-are read together: 0.15 s of quiet, 0.6 s at most), and once a second whether or not anything told it to.
+**When it leaves.** A new alert leaves as soon as the CAD commits it. Changes follow once the commits pause (0.15 s of
+quiet, 0.6 s at most, so a burst is one update). The hub also looks once a second whether or not anything told it to.
 
 | | New alert | Change | End |
 |---|---|---|---|

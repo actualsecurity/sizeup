@@ -4,7 +4,8 @@ The rule: a new call, pre-alert or mayday reaches every phone that should get it
 that it did not. A duplicate is better than a miss.
 
 One thread ("push-watch") looks at what the CAD wrote (sources.py) and compares it with push_alerts. It is woken by
-the commit itself (the CAD connection's `watch`, sizeup/fence.py), and looks every TICK_S whether woken or not:
+the commit itself (the CAD connection's `watch`, sizeup/fence.py), and looks every TICK_S whether woken or not. What is
+new goes at once (_first); the look at everything, changes too, waits until the commits pause (_settle):
 
     a new alert             one outbox row for each phone that may have it
     changed, ended, again   the alert rewritten and its rows queued
@@ -55,10 +56,13 @@ DEFAULT_CHOICES = {"dispatch": "critical", "prealert": "critical", "emergency": 
 RADIO_ROLES = {"viewer": "read", "dispatcher": "dispatch", "admin": "app"}   # policy min_role -> the level it needs
 MAX_PHONES = 200
 TICK_S = 1.0                                          # a look at least this often, woken or not
-# woken: the look starts once SETTLE_S has passed with no other commit, SETTLE_MAX_S after the first at the latest, so
-# the several commits of one step (a page's card, then put inside its call) are read as one, and a burst as one
+# woken: what is new goes at once (_first, #1764). The look at everything starts once SETTLE_S has passed with no other
+# commit, SETTLE_MAX_S after the first at the latest, so a burst of changes is read as one
 SETTLE_S = 0.15
 SETTLE_MAX_S = 0.6
+FIRST_REST = 3                                        # after a look for what is new, a rest this many times as long ...
+FIRST_REST_MAX_S = 0.15                               # ... at most: commits without end never keep the watcher reading
+WARM_EVERY_S = 5.0                                    # how often the connections waiting for an alert are seen to
 POOL = 16                                             # publishes at once ...
 RESERVED = 8                                          # ... and this many more that only an emergency may use
 BACKOFF_S = (1, 2, 5, 10, 20, 30)                     # then every 30 s, until the alert expires
@@ -449,6 +453,17 @@ class PushService:
                 db.watch = (sources.WATCHED, self.wake)
             self._thread = threading.Thread(target=self._run, name="push-watch", daemon=True)
             self._thread.start()
+            threading.Thread(target=self._warm, name="push-warm", daemon=True).start()
+
+    def _warm(self) -> None:
+        """Connections to SNS open before there is anything to send. Whatever fails here, a send opens its own."""
+        while not self._stop.wait(WARM_EVERY_S):
+            try:
+                if self._may_send() and hasattr(client := self._client(), "warm"):
+                    n = self.store.one("SELECT COUNT(*) AS n FROM push_phones WHERE disabled IS NULL")
+                    client.warm(min(POOL, n["n"] if n else 0), WARM_EVERY_S)
+            except Exception:  # noqa: BLE001 - a send says so if it matters
+                pass
 
     def wake(self) -> None:
         """Look soon. Called on the writers' threads: it sets an event and nothing else (no lock of push's)."""
@@ -457,10 +472,48 @@ class PushService:
     def _settle(self) -> None:
         end = time.monotonic() + SETTLE_MAX_S
         while not self._stop.is_set():
-            self._wake.clear()
+            self._wake.clear()                         # before the look: a commit during it means another
+            t0 = time.monotonic()
+            self._first()
+            self._stop.wait(min(FIRST_REST_MAX_S, FIRST_REST * (time.monotonic() - t0)))
             left = end - time.monotonic()
             if left <= 0 or not self._wake.wait(min(SETTLE_S, left)):
                 return
+
+    def _first(self) -> None:
+        """What no phone has been told anything of goes now, never behind SETTLE_S (#1764); all else is left to the look
+        after it, which also finds what this one missed. Emergencies first: reading the calls may wait for a county event
+        being applied."""
+        try:
+            for readers in ((sources.alarms,), [read for read in sources.READERS if read is not sources.alarms]):
+                if not self._may_send() or not (phones := self.store.q("SELECT * FROM push_phones")):
+                    return
+                now = self.clock()
+                alerts = self._as_due(sources.current(self.cad, now, readers=readers)[0])
+                recs = {a.id: self._alert(a.id) for a in alerts}
+                # a call that took in a card phones were told of is that card's change, no new alert
+                known = {a.merged_into for a in alerts if a.merged_into and recs[a.id] and not recs[a.id]["into_id"]}
+                for a in alerts:
+                    rec = recs[a.id]
+                    if (a.skip or a.ended or a.merged_into or a.told_only or a.id in known
+                            or not (rec is None or rec["skipped"] in WAITING)):
+                        continue
+                    try:
+                        if sources.whole(self.cad, a) or a.kind == "emergency" and self._was_due(a.id):
+                            self._reconcile(a, phones, now)
+                    except FencedWrite:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - one bad row never stops the others
+                        self._fail(f"{a.kind}: {type(e).__name__}")
+                self._pick()
+        except FencedWrite:
+            pass                                       # no longer the leader: the next one carries on
+        except Exception as e:  # noqa: BLE001 - the look after this one tells it
+            self._fail(f"first look: {type(e).__name__}")
+
+    def _as_due(self, alerts: list) -> list:
+        """An alarm the CAD said yes to stays one to tell, whatever the facts say since (due)."""
+        return [dataclasses.replace(a, skip="") if a.skip == "not_ours" and self._was_due(a.id) else a for a in alerts]
 
     def _wait_s(self) -> float:
         """Until the next look: TICK_S, or less when a queued send's own time comes first."""
@@ -529,7 +582,7 @@ class PushService:
             self._unread.update((f, now) for f in new if f.split(":")[0] not in READER_NAMES)
             if new:
                 self._fail("not read: " + "; ".join(new[:5]) + (" …" if len(new) > 5 else ""))
-        alerts = [dataclasses.replace(a, skip="") if a.skip == "not_ours" and self._was_due(a.id) else a for a in alerts]
+        alerts = self._as_due(alerts)
         # merges undone first, then merges (before their survivors are looked at): so nothing is carried to where a
         # call no longer is
         gone = {r["id"] for r in self.store.q("SELECT id FROM push_alerts WHERE into_id != ''")}
@@ -656,7 +709,7 @@ class PushService:
             return False
         got = self._given(key[1], key[0])
         loud = (got or {}).get("loud_at") or 0.0
-        if not 0 <= now - loud < QUIET_AFTER_LOUD_S:       # (a clock set back never holds it longer)
+        if not sources.within(now, loud, QUIET_AFTER_LOUD_S):       # (a clock set back never holds it longer)
             return False
         until = min(loud + QUIET_AFTER_LOUD_S, row["expires"] - 1)         # (and never past its life)
         if until <= now:
@@ -802,7 +855,7 @@ class PushService:
                 return False
             loud = (self.store.one("SELECT MAX(loud_at) AS at FROM push_given WHERE call = ?", (a.id,)) or {}).get("at") or 0.0
             # (a clock set back never holds it longer)
-            wait = 0 <= now - loud < WORDS_AFTER_LOUD_S or 0 <= now - rec["matter_at"] < WORDS_EVERY_S
+            wait = sources.within(now, loud, WORDS_AFTER_LOUD_S) or sources.within(now, rec["matter_at"], WORDS_EVERY_S)
             if self._head(matter) == self._head(was):
                 wait = wait or rec["words"] >= MAX_WORDS
             if not wait:
@@ -885,6 +938,7 @@ class PushService:
     def _fan(self, alert: str, kind: str, rev: int, at: float, expires: float, phones: list[dict], now: float) -> None:
         """A row for each phone that may have this alert and has none. Can't tell about a person: queued, and asked
         again when it is sent."""
+        rows = []
         have = {r["device_id"] for r in self.store.q("SELECT device_id FROM push_outbox WHERE alert = ?", (alert,))}
         for p in phones:
             if p["device_id"] in have or p["created"] > at + 1 or p["notifications"] == "denied":
@@ -893,8 +947,9 @@ class PushService:
             if (ok is False or self.choices(p["email"])[kind] == "off"
                     or (kind == "radio" and ok and not self._radio_ok(may))):
                 continue
-            self.store.run("INSERT OR IGNORE INTO push_outbox (alert, device_id, kind, rev, expires, state, updated) "
-                           "VALUES (?, ?, ?, ?, ?, 'queued', ?)", (alert, p["device_id"], kind, rev, expires, now))
+            rows.append((alert, p["device_id"], kind, rev, expires, now))
+        self.store.run_all("INSERT OR IGNORE INTO push_outbox (alert, device_id, kind, rev, expires, state, updated) "
+                           "VALUES (?, ?, ?, ?, ?, 'queued', ?)", rows)      # (one commit, however many phones)
 
     # -- sending ----------------------------------------------------------------------------------------------------
 
