@@ -17,7 +17,8 @@ UNCLEAR, never a confident transcript.
                   "thanks for watching"), or one that says one of STOCK_IN anywhere ("please subscribe")
     filler        a whisper's whole text is FILLER ("Thank you."): on 110 stored ones a second model heard any thanks on
                   10 (#1731); the rest was noise or words it missed. Only a whisper's (model=): Amazon's stands. Under
-                  1.5 s it is no speech already (stt.judge); this is the longer clip, and another engine is asked
+                  1.5 s it is no speech already (stt.judge); this is the longer clip, and another engine is asked.
+                  Under 3 s also FILLER_SHORT ("Have a great day.", "I love you.")
     no_words      only punctuation or symbols
     not_english   whisper wrote another language (the radio here is English): the engine said so (language, from its
                   verbose_json, when it is there), or over FOREIGN_LETTERS of the letters are ones no Spanish or
@@ -66,6 +67,13 @@ STOCK = frozenset({"you", "thanks for watching", "thank you for watching", "than
 STOCK_IN = ("thanks for watching", "thank you for watching", "please subscribe", "like and subscribe",
             "subscribe to my channel", "subtitles by", "amara org", "castingwords", "see you in the next video")
 FILLER = frozenset({"thank you", "thanks", "thank you very much", "thank you so much", "thank you thank you"})
+# ... and, on a clip under FILLER_SHORT_S, what it writes on a second of noise or of words it can't make out: a second
+# model heard each on at most 1 of 10 stored clips ("go ahead": 8 of 10)
+FILLER_SHORT = frozenset({"thank you sir", "thank you everyone", "thank you for having me", "all right thank you",
+                          "alright thank you", "excuse me", "have a great day", "have a good day", "i love you",
+                          "appreciate it", "whats up"})
+FILLER_SHORT_S = 3.0
+THANKS = re.compile(r"(?:thank you ?){2,}")
 WHISPER = re.compile(r"whisper|large-v|turbo|medium|small|base|tiny", re.I)      # a whisper's model label
 SAFETY = re.compile(r"\b(mayday|emergency|evacuat\w*|help|get out|priority|urgent|firefighter down|man down|"
                     r"officer down|shots? fired|trapped|collapse\w*|abandon)\b")
@@ -180,7 +188,8 @@ def assess(text: str, seconds: float | None = None, language: str | None = None,
     said = " ".join(ws).replace("'", "")
     if said in STOCK or any(p in said for p in STOCK_IN):
         return "stock_phrase"
-    if said in FILLER and WHISPER.search(str(model or "")):
+    if WHISPER.search(str(model or "")) and (said in FILLER or (
+            0 < (seconds or 0) < FILLER_SHORT_S and (said in FILLER_SHORT or THANKS.fullmatch(said)))):
         return "filler"
     if repeated(ws, seconds, bool(SAFETY.search(said))):
         return "repeated"
