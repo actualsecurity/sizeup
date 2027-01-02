@@ -76,6 +76,7 @@ class StationState:
         self.talkgroups_reported = False         # it has sent its rows to this process
         self._kept = ""                          # ... the rows as written to hub.sqlite
         self.skew = 0.0                          # hub clock - station clock (s)
+        self.skew_known = False                  # ... said by a post to this process (else 0.0 is a guess)
         self.boot_id = ""                        # its machine's boot, as its last state post said (#795, #927)
         self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)
         self.errors, self.last_error = 0, ""

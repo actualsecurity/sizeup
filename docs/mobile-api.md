@@ -1784,7 +1784,7 @@ default). A signed-in device, role `read`.
 
 ### 5.8 County layers on the app's map (sizeup-ios#158)
 
-Behind `map_layers` (off by default; it needs `reads`): every signed-in active person. `sizeup/api/v1/maplayers.py`,
+Behind `map_layers` (it needs `reads`; on with the update through `features_on`): every signed-in active person. `sizeup/api/v1/maplayers.py`,
 from the county data the hub already holds for the web map (`sizeup/gis.py`); nothing is fetched for it and the web's
 layers are as they were.
 
@@ -2496,6 +2496,12 @@ The hub takes these from its environment (SSM parameters `/sizeup-hub/mobile-*`)
 `clients`, as JSON), `SIZEUP_MOBILE_APPLE_TEAM_ID`, `SIZEUP_MOBILE_APPLE_BUNDLE_IDS`, and the key
 `SIZEUP_MOBILE_TOKEN_KEYS`. Unset or `none` leaves the file's value. A value that fails the file's checks leaves the app's
 API off, logs `mobile: off: ...` and starts the hub as usual.
+
+**A new feature goes on by merging it.** Its pull request (the one that finishes it) adds the name to `features_on` in
+`deploy/hub/config.hub.toml`, and it is on with that update: no script, no second restart. Those names join
+`SIZEUP_MOBILE_FEATURES` as long as `auth` is in it. To hold a feature back, leave it out of `features_on` and write the
+reason there. To stop one without a release, put `-name` in `SIZEUP_MOBILE_FEATURES` (`auth,reads,-map_objects`) and
+replace the task; it wins over both lists. One whose needed partner is off is left out by itself, and Health says so.
 
 In this order. `<hub host>` is the hub's hostname.
 
@@ -3704,7 +3710,7 @@ coming" never takes the place of an answer to another call):
 | The answer | Counts for | State until there | Once there |
 |---|---|---|---|
 | to the station with a rig picked | that rig only, no longer their company's or any other | `coming` | `manned` |
-| to the station at a firehouse, no rig picked | the unit they count for, if it is kept at that firehouse (the rig's own or their company's home) and they drive it; nothing else there | `coming` | `manned` |
+| to the station at a firehouse, no rig picked | the unit they count for, if it is kept at that firehouse (the rig's own or their company's home) and they drive it; nothing else there | nothing of the answer's own: they are taking no rig | `manned` |
 | to the scene | nothing: they are on a call | | |
 
 - **There:** they said they arrived, their phone was seen at the firehouse (6.2's finding, which a chief's car already

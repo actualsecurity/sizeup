@@ -62,6 +62,22 @@ def test_a_station_whisper_never_takes_a_pre_alert_nor_an_aws_channels_clip():
     assert p.claim("station:st-b", 0).id == "ctx"
 
 
+def test_only_a_stations_own_whisper_is_told_who_keyed_up_a_gpu_workers_never():
+    """(#1730) the multilingual whisper on a GPU writes Icelandic with a prompt. The job keeps it: a station may
+    take the clip."""
+    told = {}
+    for wid, kind in (("gpu-1", "gpu"), ("station:st-b", "station")):
+        p = Pool(enabled=lambda c: True, clock=Clock(), log=lambda s: None)
+        idle(p, wid, kind)
+        j = job("a", LOW)
+        j.prompt, j.context = "60 Control.", ["60 Control"]
+        assert p.submit(j)
+        told[kind] = p.claim(wid, 0).public()
+        assert j.prompt == "60 Control."
+    assert told["gpu"]["prompt"] == "" and told["gpu"]["context"] == ["60 Control"]      # (a list model keeps its list)
+    assert told["station"]["prompt"] == "60 Control."
+
+
 def test_a_gpu_worker_first_then_an_idle_station_after_a_moment():
     clock = Clock()
     p = Pool(enabled=lambda c: True, clock=clock, log=lambda s: None)

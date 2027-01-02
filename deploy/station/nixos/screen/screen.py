@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))     # (python3 -I: its own folder, root's, is not there)
 import netcheck  # noqa: E402
+import wifi  # noqa: E402
 
 USER = "station"
 RUN = Path("/run/sizeup-screen")
@@ -165,7 +166,7 @@ class Network:
 def gather(problem: tuple[str, str], seen: dict | None = None) -> dict:
     cards = netcheck.cards()
     if not any(c["cable"] for c in cards):                  # (said at once, not at the next probe)
-        problem = netcheck.diagnose(cards, lambda: False, lambda *a: "ok")
+        problem = netcheck.diagnose(cards, lambda: False, lambda *a: "ok", wifi.state)
     info = {"commit": read(BUILD).strip() or "?", "problem": problem,
             "cards": netcheck.describe(cards, netcheck.FIXED.exists()), "token": token_set(read(ENVFILE))}
     info["password"] = password_set(read(SHADOW))
@@ -185,6 +186,22 @@ def ask(prompt: str) -> str:
     if not line:
         raise EOFError
     return line.rstrip("\n")
+
+
+def ask_hidden(prompt: str) -> str:
+    """A question whose answer is not shown."""
+    fd = sys.stdin.fileno()
+    before = termios.tcgetattr(fd)
+    quiet = list(before)
+    quiet[3] &= ~termios.ECHO
+    try:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, quiet)
+        return ask(prompt)
+    except UnicodeDecodeError:                               # (its text would name what was typed)
+        raise ValueError("Only plain characters can be typed") from None
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, before)
+        print()
 
 
 def run(argv: list[str]) -> bool:
@@ -212,10 +229,60 @@ def enter_keys() -> None:
         print("\nSaved.")
 
 
+KINDS = {"psk": "password", "open": "no password"}
+
+
+def wifi_menu() -> bool:
+    """Look, choose, try. False: went back without trying anything."""
+    print("\033[2J\033[HWi-Fi\n\nLooking for networks...", flush=True)
+    names = netcheck.radios(netcheck.cards())
+    try:
+        found = wifi.look()[:20]
+        print()
+        for i, n in enumerate(found, 1):
+            print(f"  {i:2}  {wifi.shown(n['name']):32}  {KINDS.get(n['kind'], 'not supported yet')}")
+        if not found:
+            print("  None found.")
+        print("\n  Enter  back\n")
+        typed = ask("A number, or the name of a hidden network: ")
+        if not typed:
+            return False
+        net = pick(typed, found)
+        hidden = net is None
+        if hidden and re.fullmatch(r"\s*\d{1,2}\s*", typed):       # (a mistyped number, not a network's name)
+            print("No such number.")
+            return True
+        name, kind = (typed, "psk") if hidden else (net["name"], net["kind"])
+        if kind not in KINDS:
+            user = " (networks with a user name)" if kind == "8021x" else ""
+            print(f"That kind of network is not supported yet{user}.")
+            return True
+        password = ""
+        if kind == "psk":
+            password = ask_hidden("Password (typing stays hidden" + (", empty if it has none" if hidden else "") + "): ")
+            if hidden and not password:
+                kind = "open"
+        print("Trying it (up to a minute)...", flush=True)
+        kept, words = netcheck.set_wifi(name, kind, password, hidden)
+        print(words)
+        if not kept and netcheck.NO_HUB in words:
+            print("To use it anyway, forget the saved one first (5).")
+        return True
+    finally:
+        wifi.done_looking(names)
+
+
 def network_menu() -> None:
     print("\033[2J\033[HNetwork\n")
-    print("\n".join(netcheck.describe(netcheck.cards(), netcheck.FIXED.exists())))
-    print("\n  1  Automatic address\n  2  Fixed address\n  3  This network's own time server\n  Enter  back\n")
+    card_list = netcheck.cards()
+    print("\n".join(netcheck.describe(card_list, netcheck.FIXED.exists())))
+    radio, saved = bool(netcheck.radios(card_list)), wifi.saved()
+    if saved:
+        print(f"Wi-Fi network: {wifi.shown(wifi.name_of(saved[0]))}")
+    print("\n  1  Automatic address\n  2  Fixed address\n  3  This network's own time server")
+    if radio:
+        print("  4  Wi-Fi" + ("\n  5  Forget Wi-Fi" if saved else ""))
+    print("  Enter  back\n")
     choice = ask("Which? ").strip()
     try:
         if choice == "1":
@@ -231,10 +298,18 @@ def network_menu() -> None:
             server = ask("Time server (empty: the usual ones): ")
             print("Trying it...", flush=True)
             print("Kept." if netcheck.set_time(server) else "That server does not answer: nothing changed.")
+        elif choice == "4" and radio:
+            if not wifi_menu():
+                return
+        elif choice == "5" and radio and saved:
+            netcheck.forget_wifi()
+            print("Wi-Fi forgotten.")
         else:
             return
     except ValueError as e:
         print(e)
+    except OSError as e:
+        print(f"That did not work: {e.strerror or type(e).__name__}")
     ask("\nPress Enter to go on. ")
 
 
@@ -271,7 +346,11 @@ def main() -> int:
     shown: list[str] = []
     drawn_at = 0.0
     RUN.mkdir(parents=True, exist_ok=True)
-    netcheck.revert_trial()                                     # the power went while a setting was being tried
+    try:
+        netcheck.revert_trial()                                 # the power went while a setting was being tried
+    except OSError as e:                                        # (its marker stays; the screen goes on)
+        print(f"netcheck: {e}", file=sys.stderr)
+    wifi.done_looking(netcheck.radios(netcheck.cards()))        # (the screen went while looking for networks)
     network, seen = Network(), {}
     while True:
         info = gather(network.problem, seen)

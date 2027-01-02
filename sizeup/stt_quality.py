@@ -15,6 +15,9 @@ UNCLEAR, never a confident transcript.
                   length is the transmission's, edges and rounding included)
     stock_phrase  what whisper writes on silence or noise and nobody says on the radio: a whole text in STOCK ("you",
                   "thanks for watching"), or one that says one of STOCK_IN anywhere ("please subscribe")
+    filler        a whisper's whole text is FILLER ("Thank you."): on 110 stored ones a second model heard any thanks on
+                  10 (#1731); the rest was noise or words it missed. Only a whisper's (model=): Amazon's stands. Under
+                  1.5 s it is no speech already (stt.judge); this is the longer clip, and another engine is asked
     no_words      only punctuation or symbols
     not_english   whisper wrote another language (the radio here is English): the engine said so (language, from its
                   verbose_json, when it is there), or over FOREIGN_LETTERS of the letters are ones no Spanish or
@@ -41,9 +44,9 @@ from __future__ import annotations
 import re
 
 UNCLEAR = "unclear"                      # the transcript's status
-REASONS = ("repeated", "too_long", "stock_phrase", "no_words", "not_english")
+REASONS = ("repeated", "too_long", "stock_phrase", "filler", "no_words", "not_english")
 LABELS = {"repeated": "Unclear (repeated)", "too_long": "Unclear (too long)", "stock_phrase": "Unclear (stock phrase)",
-          "no_words": "Unclear (no words)", "not_english": "Unclear (not English)"}
+          "filler": "Unclear (stock phrase)", "no_words": "Unclear (no words)", "not_english": "Unclear (not English)"}
 LOOP_MIN = 8                             # a phrase this many times in a row: a loop, whatever the clip
 LOOP_MIN_ONE = 12                        # ... a single word
 REPEAT_MIN = 4                           # ... this many (a single word: REPEAT_MIN_ONE) only faster than LOOP_WPS
@@ -62,6 +65,8 @@ STOCK = frozenset({"you", "thanks for watching", "thank you for watching", "than
                    "subtitles by the amara org community", "transcription by castingwords"})
 STOCK_IN = ("thanks for watching", "thank you for watching", "please subscribe", "like and subscribe",
             "subscribe to my channel", "subtitles by", "amara org", "castingwords", "see you in the next video")
+FILLER = frozenset({"thank you", "thanks", "thank you very much", "thank you so much", "thank you thank you"})
+WHISPER = re.compile(r"whisper|large-v|turbo|medium|small|base|tiny", re.I)      # a whisper's model label
 SAFETY = re.compile(r"\b(mayday|emergency|evacuat\w*|help|get out|priority|urgent|firefighter down|man down|"
                     r"officer down|shots? fired|trapped|collapse\w*|abandon)\b")
 FOREIGN_MIN_WORDS = 8                    # (a shorter text is never judged by its words)
@@ -162,9 +167,10 @@ def repeated(ws: list[str], seconds: float | None = None, safety: bool = False) 
     return len(ws) >= REPEAT_COVER_WORDS and cover(ws) > REPEAT_COVER
 
 
-def assess(text: str, seconds: float | None = None, language: str | None = None) -> str:
+def assess(text: str, seconds: float | None = None, language: str | None = None, model: str = "") -> str:
     """"" when the words can stand, else the reason (REASONS). seconds: the clip's length (None or 0: not known, the
-    words-a-second check left out). language: the engine's detected language, when it gave one."""
+    words-a-second check left out). language: the engine's detected language, when it gave one. model: what wrote it
+    (filler is a whisper's only; "" = not known, never filler)."""
     raw = str(text or "").strip()
     if not raw:
         return ""                        # nothing said: the engines' own no-speech, not this
@@ -174,6 +180,8 @@ def assess(text: str, seconds: float | None = None, language: str | None = None)
     said = " ".join(ws).replace("'", "")
     if said in STOCK or any(p in said for p in STOCK_IN):
         return "stock_phrase"
+    if said in FILLER and WHISPER.search(str(model or "")):
+        return "filler"
     if repeated(ws, seconds, bool(SAFETY.search(said))):
         return "repeated"
     if not_english(raw, ws, language):
@@ -183,7 +191,7 @@ def assess(text: str, seconds: float | None = None, language: str | None = None)
     return ""
 
 
-REQUEUE = ("repeated", "too_long", "not_english")    # worth another engine's try; a stock phrase on noise: no speech
+REQUEUE = ("repeated", "too_long", "not_english", "filler")    # worth another engine's try; a stock phrase on noise: no speech
 
 
 def label(reason: str) -> str:

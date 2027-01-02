@@ -438,7 +438,7 @@ def test_the_shared_tokens_actions_are_gone(admin):
     for action in ("shared_id", "retire_shared", "restore_shared"):
         code, out = j(api.post("/api/cad/stations", json.dumps({"action": action, "id": "st-x"}).encode(),
                                Identity(email=CASEY)))
-        assert code == 400 and out["error"] == "action: add, rename, rotate, revoke or delete"
+        assert code == 400 and out["error"] == "action: add, rename, rotate, revoke, delete, listen or stop"
     assert reg.rows() == []
 
 
