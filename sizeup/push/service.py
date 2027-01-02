@@ -1319,12 +1319,14 @@ class PushService:
         # side by side only over the alerts both sent; an alert held back on purpose is not the app's slowness
         held = [r for r in rows if r["held_s"] is not None and r["app_sent_s"] is not None]
         rest = [r for r in rows if r["held_s"] is None]
-        ways = {way: [r for r in rest if r[f"{way}_sent_s"] is not None and r[f"{way}_taken_s"] is not None]
-                for way in ("app", "ntfy")}
-        same = [r for r in ways["app"] if r in ways["ntfy"]]
-        for of, alone in ((same, ""), ([r for r in rest if r not in same], " alone")):
+        def went(r: dict, way: str) -> bool:
+            return r[f"{way}_sent_s"] is not None and r[f"{way}_taken_s"] is not None
+        same, others = [], []
+        for r in rest:
+            (same if went(r, "app") and went(r, "ntfy") else others).append(r)
+        for of, alone in ((same, ""), (others, " alone")):
             for way, word in (("app", "taken"), ("ntfy", "answered")):
-                if got := [r for r in of if r in ways[way]]:
+                if got := [r for r in of if went(r, way)]:
                     a, b = (statistics.median(r[f"{way}_{k}_s"] for r in got) for k in ("sent", "taken"))
                     out.append(f"{way}{alone} sent {a:.2f}, {word} {b:.2f} s ({len(got)})")
         if held:
