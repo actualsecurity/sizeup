@@ -16,8 +16,8 @@ from sizeup.cad import mapview
 from sizeup.cad.routes import way_out
 from sizeup.cad.service import Cad, Settings
 
-from tests.test_api_v1_map import HOUSES, read
-from tests.test_api_v1_reads import LAT, LON, seed
+from tests.test_api_v1_map import HOUSES, read, v1_of
+from tests.test_api_v1_reads import LAT, LON, conforms, get, seed
 from tests.test_rig_routes import Ways, at
 from tests.test_unit_follow import STATIC, Clock, needs_node, run
 
@@ -78,7 +78,8 @@ for (let z = 8; z <= 19.5; z += 0.5) {
         else:
             assert a == b == [0, 0]
         for key, _, off, ll in at_zoom["marks"]:
-            assert off == [0, 0] and [ll["lng"], ll["lat"]] == CALL, key
+            # a mark's label is on its place, or just below the call's pin (#1752): never aside
+            assert off[0] == 0 and off[1] >= 0 and [ll["lng"], ll["lat"]] == CALL, key
 
 
 @needs_node
@@ -271,7 +272,7 @@ out.list = L.pop.find("cm-st-row").map((r) => [r.dataset.unit, r.find("unsure").
 """, data)
     assert o["one"] == [["E61 +2"], False]
     assert sorted(o["two"]) == ["E60 · E61", "E62 · E63"]
-    assert o["stale"] == [["E60 +3"], True]
+    assert o["stale"] == [["E61 +2"], True]                                   # a stale one in no mark
     assert ["E63", 1] in o["list"] and ["E61", 0] in o["list"]
 
 
@@ -358,3 +359,100 @@ def test_a_firehouses_units_are_in_board_order_whatever_their_status(tmp_path):
     cad.unit_status(order[0], {"status": "OS", **OP})
     assert cad.mapobjects.homes()["Sample Firehouse"] == order
     assert [u["id"] for u in cad.store.units() if u["name"] in names] == order
+
+
+# ---- a stale fix, a mark at a call's pin, and "quarters" in the app's answers ---------------------------------------
+
+
+@needs_node
+def test_a_stale_fix_never_shares_a_mark_and_keeps_its_code_and_age(tmp_path):
+    data = page_state(on_call=("E60", "E61", "E62", "E63"))
+    o = run(tmp_path, PRE + r"""
+const old = Date.now() / 1000 - 360;
+const fixes = (units) => ({ ...IN.map, markers: IN.map.markers.map((m) => (units.includes(m.unit)
+  ? { ...m, place: "position", at: old, speed: 0 } : m)) });
+const seen = () => ["E60", "E61"].map((u) => [where(u)[3], chip(u).el.className.includes("stale"), chip(u).parts.n.textContent,
+                                            chip(u).parts.age.textContent, chip(u).lbl.className.includes("lbl-none")]);
+zoomTo(16);
+setMap(fixes(["E60", "E61"])); out.two = [marks().map((m) => m[1]), seen(), ["E60", "E61"].map((u) => chip(u).lbl.style["--dy"] || "0px"),
+                                        ["E60", "E61"].map((u) => chip(u).lblAt)];
+zoomTo(9); out.far = [marks().map((m) => m[1]), seen().map((s) => s[0])];
+""", data)
+    marked, rigs, dy, at = o["two"]
+    assert marked == ["E62 · E63"]                                              # the two estimated ones only
+    assert [r[:3] for r in rigs] == [[False, True, "E60"], [False, True, "E61"]] and not any(r[4] for r in rigs)
+    assert all(r[3] for r in rigs) and at[0] != at[1]                            # each its age, not on one another
+    assert o["far"] == [["E62 · E63"], [False, False]]                           # full still where it lies on another
+
+
+@needs_node
+def test_a_mark_that_would_touch_the_pin_is_under_it_and_a_second_under_the_first(tmp_path):
+    data = page_state(on_call=("E60", "E61", "E62", "E63"))
+    o = run(tmp_path, PRE + r"""
+zoomTo(16);
+const live = { ...IN.map, markers: IN.map.markers.map((m) => (m.unit === "E60" || m.unit === "E61"
+  ? { ...m, place: "position", at: Date.now() / 1000, speed: 0 } : m)) };
+const pin = () => [...L.pins.values()][0].marker.getLngLat();
+const at = (rec) => { const p = rm.map.project(rec.marker.getLngLat()), q = rm.map.project(pin()), o = rec.marker.off;
+  return [Math.round(p.x + o[0] - q.x), Math.round(p.y + o[1] - q.y)]; };
+setMap(live); out.two = [...L.marks.values()].map((r) => [r.words, ...at(r)]);
+const away = { ...IN.map, markers: IN.map.markers.map((m) => ({ ...m, lon: m.lon + 0.002 })) };
+setMap(away); out.away = [...L.marks.values()].map((r) => r.marker.off);
+""", data)
+    # the stand-in has no layout: the mark is LH + 4 = 19 px high; the dot's radius 8, 6 px under it, the next 4 px under that
+    (_, x1, y1), (_, x2, y2) = o["two"]
+    assert x1 == x2 == 0 and abs(y1 - (8 + 6 + 19 / 2)) <= 1 and abs(y2 - y1 - (19 + 4)) <= 1
+    assert o["away"] == [[0, 0]]                                                 # anywhere else: on its place
+
+
+def test_the_scene_and_both_answers_say_the_same_quarters(tmp_path):
+    cad = seed(tmp_path, calls=1)[0]
+    hq = cad.firehouses[0]
+    units = {u["name"]: u["id"] for u in cad.store.units()}
+    home, out, sent, quiet = "E61", "E62", "E63", "E64"             # (E60 and L31: on the seeded call)
+    for name in (home, out, sent, quiet):
+        cad.unit_station(units[name], {"station": hq["name"], **OP})
+    inc = next(i["id"] for i in cad.state()["incidents"])
+    cad.attach(inc, {"unit_ids": [units[sent]], "status": "OL", **OP})
+    now = cad.clock()
+    for name, north, speed in ((home, 0.0, 0.0), (out, 0.01, 0.0), (sent, 0.0, 0.0)):
+        cad._feed_position({"unit": name, "lat": hq["ll"][1] + north, "lon": hq["ll"][0], "at": now, "speed": speed,
+                            "source": "test"})
+    scene = {m["unit"]: m.get("quarters") for m in cad.state()["map"]["markers"]}
+    want = {home: True, out: False, sent: False, quiet: None}
+    assert {n: scene[n] for n in want} == want
+    status, body, _ = get(v1_of(cad, reads=True), "/api/v1/units", who="val")
+    assert status == 200
+    conforms(body, "GET", "/api/v1/units")
+    assert {u["name"]: u.get("quarters") for u in body["items"] if u["name"] in want} == want
+    assert all("quarters" not in u for u in body["items"] if u["name"] not in want)
+    for path in ("/api/v1/snapshot", f"/api/v1/incidents/{inc}", "/api/v1/incidents"):
+        status, body, _ = get(v1_of(cad, reads=True), path, who="val")
+        assert status == 200, path
+        calls = body.get("incidents", body.get("items", [body]))
+        on = {u["name"]: u.get("quarters") for c in calls if c["id"] == str(inc) for u in c["units"]}
+        assert on[sent] is False, path
+        if path == "/api/v1/snapshot":
+            assert {u["name"]: u.get("quarters") for u in body["units"] if u["name"] in want} == want
+        conforms(body, "GET", path.replace(f"/incidents/{inc}", "/incidents/{id}"))
+
+
+@needs_node
+def test_a_rig_sent_in_an_open_row_faces_out_not_down_its_route_and_the_icon_follows_the_zoom(tmp_path):
+    data = page_state(dispatched=("E62",), quarters="onTap")
+    for f in data["map"]["stations"]:
+        if f["name"] == data["hq"]:
+            f["out"] = 180.0
+    o = run(tmp_path, PRE + r"""
+const hq = IN.firehouses.find((f) => f.name === IN.hq), t = Date.now() / 1000;
+setMap({ ...IN.map, markers: IN.map.markers.map((m) => (m.unit === "E62" ? { ...m, line_to: [-73.66, 41.0085] } : m)),
+  routes: [{ unit: "E62", incident_id: IN.map.markers.find((m) => m.unit === "E62").incident_id, kind: "call",
+             coords: [hq.ll, [-73.66, 41.0085]], move: { t0: t + 60, mps: 10, hold_m: 500, done_at: t + 200, ease_s: 0 } }] });
+zoomTo(16); L.openStation(IN.hq); L.draw(); L.tick(); out.rot = chip("E62").el.style["--rot"];
+setMap({ ...IN.map, markers: IN.map.markers.map((m) => (m.station ? { ...m, place: "returning", lon: -73.66, lat: 41.0085 } : m)) });
+const icon = () => house().geometry.coordinates;
+const a = icon(); zoomTo(17); out.moved = [a, icon(), hq.ll];          // no rig in the row, the list open
+""", data)
+    assert o["rot"] == "180deg"
+    a, b, ll = o["moved"]
+    assert a != ll and b != ll and abs((b[1] - ll[1]) * 2 - (a[1] - ll[1])) < abs(a[1] - ll[1]) * 0.25

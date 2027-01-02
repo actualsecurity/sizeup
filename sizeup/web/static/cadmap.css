@@ -58,7 +58,8 @@
      status color (active: larger, ringed; out of service: smallest, faint, a thin light ring), opening to its chip under the pointer;
      a firehouse's idle rigs one badge ("HQ · 6"); a rig in a badge hidden (its marker kept) */
   .cm-rig.act:not(.hl, .hot, .talking) { z-index: 4; }
-  .cm-rig.rv.at-position:not(.stale, .hl, .hot, .talking) { z-index: 5; }   /* #1752: a rig really seen is over a mark */
+  .cm-rig.rv.at-position:not(.stale, .hl, .hot, .talking) { z-index: 5; }   /* #1752: a rig really seen is over the rest */
+  .cm-rig.rv .lbl { translate: 0 var(--dy, 0px); }   /* #1752: a code stacked clear of others */
   .cm-rig.folded { display: none; }
   .cm-rig.rig-dot { padding: 0; inline-size: var(--s-2); block-size: var(--s-2); border-radius: 50%; font-size: 0; line-height: 0;
                     border-color: rgba(17, 19, 21, 0.85); box-shadow: 0 0 2px rgba(0, 0, 0, 0.7); }
@@ -190,6 +191,7 @@
     border-radius: var(--radius-s); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7); cursor: pointer; white-space: nowrap; }
   .cm-group:hover { background: var(--panel); border-color: var(--c, var(--dim)); filter: brightness(1.15); }
   .cm-group .code { white-space: pre; }
+  .cm-group .code:empty[data-rem]::before { content: " " attr(data-rem-unit); }   /* a reminder's rig not among the words */
   .cm-group.other { opacity: 0.55; }
   .cm-group.followed { outline: 2px solid var(--text); outline-offset: 2px; }
   .cm-group.hl { z-index: 5; outline: 3px solid var(--text); outline-offset: 3px; }
