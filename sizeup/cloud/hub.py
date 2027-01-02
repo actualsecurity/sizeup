@@ -3675,6 +3675,8 @@ class HubApp(SecondReading, App):
         vocab_v = str(job.extra.get("vocab_v") or "")       # a term list in its prompt: the read-back guard too
         if str(res.get("context") or "") == "list":
             vocab_v = str(job.extra.get("list_vocab_v") or "")   # (the list's own terms, when it had some)
+        elif str(res.get("context") or "") == "none":
+            vocab_v = ""                                    # (decoded without the prompt: no term list in it, #1730)
         kind = str(job.extra.get("kind") or "gpu")
         # the context it was decoded with (the worker says which form; an older worker's: the prompt it was sent)
         ctx = str(res.get("context") or "") or ("prompt" if job.prompt else "none")
@@ -3843,7 +3845,7 @@ class HubApp(SecondReading, App):
             if status == stt_quality.UNCLEAR and not text:      # (the item's text is "": the engine's words, kept apart)
                 text = str(getattr(item, "unclear_text", "") or "")
             elif status == "done" and text and stt_quality.assess(text, App._clip_seconds(item) if item is not None
-                                                                   else None, language):
+                                                                   else None, language, model):
                 status = stt_quality.UNCLEAR                    # (a loop, noise: the run says so, with its engine)
             if (copies := self.hub.copies) is not None:       # (did it have words: sizeup/cloud/copies.py, only queued)
                 copies.texted(cid, status, bool(text and text.strip()))
