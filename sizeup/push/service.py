@@ -60,7 +60,7 @@ TICK_S = 1.0                                          # a look at least this oft
 SETTLE_S = 0.15
 SETTLE_MAX_S = 0.6
 FIRST_REST = 3                                        # after a look for what is new, a rest this many times as long ...
-FIRST_REST_MAX_S = 0.03                               # ... at most: commits without end never keep the watcher reading
+FIRST_REST_MAX_S = 0.15                               # ... at most: commits without end never keep the watcher reading
 WARM_EVERY_S = 5.0                                    # how often the connections waiting for an alert are seen to
 POOL = 16                                             # publishes at once ...
 RESERVED = 8                                          # ... and this many more that only an emergency may use
@@ -702,7 +702,7 @@ class PushService:
             return False
         got = self._given(key[1], key[0])
         loud = (got or {}).get("loud_at") or 0.0
-        if not 0 <= now - loud < QUIET_AFTER_LOUD_S:       # (a clock set back never holds it longer)
+        if not sources.within(now, loud, QUIET_AFTER_LOUD_S):       # (a clock set back never holds it longer)
             return False
         until = min(loud + QUIET_AFTER_LOUD_S, row["expires"] - 1)         # (and never past its life)
         if until <= now:
@@ -848,7 +848,7 @@ class PushService:
                 return False
             loud = (self.store.one("SELECT MAX(loud_at) AS at FROM push_given WHERE call = ?", (a.id,)) or {}).get("at") or 0.0
             # (a clock set back never holds it longer)
-            wait = 0 <= now - loud < WORDS_AFTER_LOUD_S or 0 <= now - rec["matter_at"] < WORDS_EVERY_S
+            wait = sources.within(now, loud, WORDS_AFTER_LOUD_S) or sources.within(now, rec["matter_at"], WORDS_EVERY_S)
             if self._head(matter) == self._head(was):
                 wait = wait or rec["words"] >= MAX_WORDS
             if not wait:

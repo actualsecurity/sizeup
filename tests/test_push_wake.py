@@ -418,6 +418,16 @@ def test_a_silent_change_waits_out_the_sound_and_goes_once_as_things_stand(plain
     assert _bodies(plain)[1:] == [("16 Example St", "changed", False)]
 
 
+def test_a_silent_change_looked_at_just_before_the_sound_was_noted_waits_too(plain):
+    """The look read the clock, and another thread sent the sound before it got here."""
+    iid, loud = _new_call(plain)
+    _edit(plain, iid, "14 Example St")
+    _at(plain, loud - 0.1)
+    assert len(plain.sns.sent) == 1 and plain.rows()[0]["state"] == "queued"
+    _at(plain, loud + 3.0)
+    assert _bodies(plain)[1:] == [("14 Example St", "changed", False)]
+
+
 def test_a_silent_change_long_after_the_sound_is_not_held(plain):
     iid, loud = _new_call(plain)
     plain.clock.t = loud + 10

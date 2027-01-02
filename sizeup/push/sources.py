@@ -222,7 +222,13 @@ def dispatches(cad, now: float, since: float) -> list[Alert]:
 # card (held, or a restart in between) still lives its whole TTL from then
 HOLD_S = 20.0
 HELD_TTL_S = 60.0
+AHEAD_S = 5.0                # what is made while a look waits for it is a little newer than that look's `now`
 _WAIT_SAID: set[str] = set()
+
+
+def within(now: float, then: float, span: float) -> bool:
+    """Less than span ago, or just now. (A clock set back by more never holds anything.)"""
+    return -AHEAD_S <= now - then < span
 
 
 def _waits(cad, r: dict, now: float) -> bool:
@@ -232,7 +238,7 @@ def _waits(cad, r: dict, now: float) -> bool:
     try:
         owed = getattr(cad, "second_owed", None)
         return bool(owed is not None and r["source"] == PAGE_SOURCE and r["status"] == "queued" and not r["geo_label"]
-                    and 0 <= now - float(r["created_at"]) < HOLD_S and owed(r["source_ref"])
+                    and within(now, float(r["created_at"]), HOLD_S) and owed(r["source_ref"])
                     and cad.sources.may_be_a_county_call(cad.store.incident(r["id"])))
     except Exception as e:  # noqa: BLE001 - never a reason to keep an alert back
         said = errkind(e)
@@ -311,7 +317,7 @@ def _dispatches(cad, now: float, since: float) -> list[Alert]:
         out.append(Alert(aid, "dispatch", title, where or NO_ADDRESS, max(born, upgraded), ended, str(r["id"]), born=born,
                          quiet=NON_EMERGENCY_QUIET and not emergency, skip="late" if late else "", raised=upgraded,
                          first_until=born + HELD_TTL_S if r["source"] == PAGE_SOURCE and not upgraded
-                         and 0 <= now - born <= HELD_TTL_S else 0.0, told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
+                         and within(now, born, HELD_TTL_S) else 0.0, told_only=told_only, escalation=int(now_is["at"]) if now_is else 0))
     return out
 
 
