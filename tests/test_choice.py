@@ -778,8 +778,8 @@ def known(r, n=2):
 def test_a_carrier_that_says_it_works_and_hears_nothing(rig):
     known(rig)
     seen = []
-    for i in range(3):
-        rig.tick(10)
+    for i in range(5):
+        rig.tick(5)
         seen.append(f"q{i}")
         assert rig.p25(B, rig.now - 4, cid=f"q{i}", radio_id=str(1002 + i), tg=9001 + i % 2).act == KEEP
     got = rig.tick(15)
@@ -797,14 +797,14 @@ def test_a_carrier_that_says_it_works_and_hears_nothing(rig):
     assert rig.c.carrier(P25) == A
 
 
-@pytest.mark.parametrize("how", ["no radio ids", "a talkgroup it never sends", "it is only late", "it sent a radio id", "two"])
+@pytest.mark.parametrize("how", ["no radio ids", "a talkgroup it never sends", "it is only late", "it sent a radio id", "two", "four"])
 def test_a_carrier_that_is_not_dead(rig, how):
     known(rig)
     if how == "it is only late":                                # (speech-to-text before it sends)
         for i in range(4):
             rig.tick(30)
             rig.p25(A, rig.now - 25, radio_id="1001")
-    for i in range(2 if how == "two" else 6):
+    for i in range({"two": 2, "four": 4}.get(how, 6)):
         rig.tick(4)
         rig.p25(B, rig.now - 3, radio_id="" if how == "no radio ids" else "1002", tg=9050 if "talkgroup" in how else 9001)
         if how == "it sent a radio id":
@@ -813,13 +813,35 @@ def test_a_carrier_that_is_not_dead(rig, how):
     assert rig.c.carrier(P25) == A
 
 
-@pytest.mark.parametrize("second", [[], [{"kind": "pair", "a_hz": 810.0, "b_hz": 1200.0, "names": [], "start": 21.0, "end": 25.0}]])
+def test_a_quiet_system_shows_it_with_three_over_a_minute(rig):
+    known(rig)
+    for i in range(3):
+        assert rig.c.carrier(P25) == A
+        rig.tick(32)
+        rig.p25(B, rig.now - 4, radio_id=str(1002 + i))
+    rig.tick(12)
+    assert rig.c.carrier(P25) == B
+
+
+def test_the_same_page_and_more_of_it_is_one(rig):
+    """One tone pair, one start, the carrier's cut short: one alert, the longer one's words."""
+    t = rig.now
+    rig.now = t + 25
+    assert rig.page(A, t, 9.0, cid="a1").act == APPLY
+    rig.send(A, "page_text", {"id": "a1", "status": "done", "raw": "half"})
+    rig.now = t + 40
+    assert rig.page(B, t + 0.2, 30.0, cid="b1", audio=b"all").act == JOIN
+    got = rig.send(B, "page_text", {"id": "b1", "status": "done", "raw": "all the words"})
+    assert (got.act, got.data["id"], got.data["raw"]) == (APPLY, "a1", "all the words") and rig.tick(20) == []
+
+
+@pytest.mark.parametrize("second", [None, [{"kind": "pair", "a_hz": 810.0, "b_hz": 1200.0, "names": [], "start": 21.0, "end": 25.0}]])
 def test_a_second_page_in_one_event_without_a_name_or_tones(rig, second):
     t = rig.now
     rig.now = t + 25
     assert rig.page(A, t, cid="a1").act == APPLY
     rig.now = t + 46
-    got = [rig.page(B, t, 41.0, cid="b1", tones=[*TONES, *second]), *rig.tick(6)]
+    got = [rig.page(B, t, 41.0, cid="b1", tones=[] if second is None else [*TONES, *second]), *rig.tick(6)]
     assert [(d.data["id"], d.maybe) for d in got if d.act == APPLY] == [("b1", "a1")]
 
 
@@ -898,6 +920,49 @@ def test_a_mayday_the_carriers_copy_reads_badly(rig, own):
     if own == "after":
         assert rig.send(A, "retext", bad).act == APPLY
     assert rig.send(B, "retext", {"id": "b1", **CRY}).act == JOIN
+
+
+@pytest.mark.parametrize("how", ["in the event", "after it joined", "the carrier's second", "not written yet"])
+@pytest.mark.parametrize("a, b", [("7", "8"), ("7", "7, 8"), ("", "")])
+def test_two_peoples_maydays_are_two(rig, a, b, how):
+    t = rig.now
+    rig.now = t + 4
+    one, two = {**CRY, "text": "mayday ladder two roof is gone"}, {**CRY, "text": "mayday engine five lost in the cellar"}
+    if how == "in the event":
+        rig.fm(A, t, cid="a1", radio_id=a, text=one["text"])
+        got = [rig.fm(B, t, cid="b1", radio_id=b, text=two["text"]), *rig.tick(3)]
+    else:
+        rig.fm(A, t, cid="a1", radio_id=a, text="", status="pending")
+        rig.fm(B, t, cid="b1", radio_id=b, text="", status="pending", audio=b"its sound")
+        first, then = ((B, "b1", two), (A, "a1", one)) if how == "the carrier's second" else ((A, "a1", one), (B, "b1", two))
+        got = [rig.send(first[0], "retext", {"id": first[1], **first[2]})]
+        got += [rig.send(then[0], "retext", {"id": then[1], **then[2]})]
+        if how == "not written yet":                            # (acked: a takeover has it)
+            rig.make()
+        got += rig.tick(3)
+    got = [d for d in got if d.act == APPLY]
+    assert [d.maybe for d in got if d.kind == "traffic" and d.data["id"] == "b1"] == ["a1"]
+    words = {d.data["id"]: d.data["text"] for d in got if d.data.get("text")}
+    assert words["b1"] == two["text"] and words.get("a1", one["text"]) == one["text"]
+
+
+def test_a_second_mayday_behind_the_first_in_one_event(rig):
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(A, t, cid="a1", text="mayday ladder two roof")
+    rig.fm(B, t, cid="b1", text="", status="pending")
+    assert rig.send(B, "retext", {"id": "b1", **CRY, "text": "mayday ladder two roof mayday engine five cellar"}).act == KEEP
+    assert [d.data["id"] for d in rig.tick(3)] == ["b1", "b1"]
+
+
+@pytest.mark.parametrize("a, b, text", [("7", "7", "something else altogether now"), ("", "", "mayday ladder too roof gone"),
+                                        ("7, 8", "8", "mayday"), ("", "", "mayday mayday")])
+def test_one_persons_mayday_read_twice_is_one(rig, a, b, text):
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(A, t, cid="a1", radio_id=a, text="mayday ladder two roof is gone")
+    rig.fm(B, t, cid="b1", radio_id=b, text="", status="pending")
+    assert rig.send(B, "retext", {"id": "b1", **CRY, "text": f"mayday {text}"}).act == JOIN and rig.tick(3) == []
 
 
 def test_a_mayday_in_the_event_that_joins(rig):

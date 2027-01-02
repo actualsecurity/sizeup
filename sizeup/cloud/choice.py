@@ -19,7 +19,7 @@ when it came. A move:
                and another is known to work. Not known (null) is never "works": nothing moves to it, and a carrier that
                isn't known counts as down after UNKNOWN_S. Nobody known to work: it stays
                A trunked system's also when it says it works and sends nothing at all while another sends SILENT_N
-               transmissions in a row with radio ids, on talkgroups this one is known to send (_silent)
+               transmissions in a row (SILENT_FEW over SILENT_SPAN_S) with radio ids, on talkgroups this one is known to send (_silent)
     reception  Copies.best() names another (it has its own margin and hold)
     back       to the preferred one
     the last two only once that one has worked without a break for HOLDS, longer after repeated moves
@@ -38,7 +38,8 @@ A button is its radio's: another radio's press is another alarm, whatever transm
 event says which radio pressed (optional); without it, any of its ids may have.
 
 Words: a transmission with the alarms' own words in it (proof.hears) is an emergency from the moment they are known,
-mostly its retext. When another's copy of it is the applied one, the words go through under that one's id. So do a page's,
+mostly its retext. When another's copy of it is the applied one, the words go through under that one's id; but another
+radio's mayday (or, without ids, clearly other words) is a transmission of its own, `maybe` the applied one. A page's do,
 when the applied copy gave none or is clearly the shorter.
 
 Kept in hub.sqlite (behind its fence: a hub that can't write moves nothing and acks nothing):
@@ -55,6 +56,7 @@ from __future__ import annotations
 import bisect
 import copy
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -95,7 +97,8 @@ URGENT_S = 7 * 86400.0          # ... pages and emergencies (cad/service.py PAGE
 MARK_S = 300.0                  # a radio id is sent this often at most
 BEFORE_S = 15.0                 # a gap begins this much earlier: what the carrier had heard and not sent yet
 TRIES, RETRY_S, RETRY_MAX_S = 5, 5.0, 30.0     # a kept event that couldn't be applied; a page or an emergency: until URGENT_S
-SILENT_N, SILENT_LAG_S = 3, 10.0        # a system's carrier is dead after so many in a row, the last this long ago at least
+SILENT_N, SILENT_LAG_S = 5, 10.0        # a system's carrier is dead after so many in a row, the last this long ago at least
+SILENT_FEW, SILENT_SPAN_S = 3, 60.0     # ... or so few that span this long (one that misses some isn't dead)
 QUIET_S = 1800.0                # ... and what may still show that is kept this long
 PAST_S = 8.0                    # a page's event runs on this long past what was applied: there may be a second one in it
 SPARE_BYTES = 12 << 20          # joined copies' audio, for when their words turn out to be the better ones
@@ -133,7 +136,7 @@ class Decision:
 
 class _Event:
     __slots__ = ("station", "kind", "data", "audio", "at", "start", "end", "unit", "copy", "cid", "urgent", "came",
-                 "deadline", "kids", "tries", "given", "row", "button", "held", "doing")
+                 "deadline", "kids", "tries", "given", "row", "button", "held", "doing", "apart")
 
     @property
     def slot(self) -> str:
@@ -146,13 +149,16 @@ _KEPT = ("station", "key", "page", "start", "end", "err", "tones", "per_tx", "nu
 class _Applied:
     """One transmission that was applied: under `id`; whose event is its alarm and its body; the copies joined to it.
     button: its alarm's own copy, its ids those that may have pressed. came: its body's id at its station. lens: when each
-    copy was, by "<station> <id>". read: the same of those whose words it has. mayday: they hold an alarm word."""
-    __slots__ = ("id", "unit", "copy", "slots", "also", "waits", "audio", "urgent", "button", "came", "lens", "read", "mayday")
+    copy was, by "<station> <id>". read: the same of those whose words it has. who: its body's radio ids. mayday: an
+    alarm word is in them: [that copy's radio ids, its words, its station, its id there]."""
+    __slots__ = ("id", "unit", "copy", "slots", "also", "waits", "audio", "urgent", "button", "came", "lens", "read", "mayday",
+                 "who")
 
     def doc(self) -> dict:
         return {"copy": self._flat(self.copy), "button": self._flat(self.button) if self.button is not None else None,
                 "unit": self.unit, "slots": self.slots, "also": self.also, "waits": self.waits, "audio": self.audio,
-                "urgent": self.urgent, "came": self.came, "lens": self.lens, "read": self.read, "mayday": self.mayday}
+                "urgent": self.urgent, "came": self.came, "lens": self.lens, "read": self.read, "mayday": self.mayday,
+                "who": sorted(self.who)}
 
     @staticmethod
     def _flat(c: _Copy) -> dict:
@@ -172,7 +178,8 @@ class _Applied:
         r = cls()
         r.id, r.unit, r.slots, r.waits = rid, d["unit"], dict(d["slots"]), d["waits"]
         r.also, r.audio, r.urgent = [tuple(x) for x in d["also"]], d["audio"], d["urgent"]
-        r.came, r.lens, r.read, r.mayday = d["came"], dict(d["lens"]), [[float(x), float(y)] for x, y in d["read"]], bool(d["mayday"])
+        r.came, r.lens, r.read, r.mayday = d["came"], dict(d["lens"]), [[float(x), float(y)] for x, y in d["read"]], d["mayday"]
+        r.who = set(d["who"])
         r.copy, r.button = cls._copy(d["copy"]), cls._copy(d["button"]) if d["button"] else None
         return r
 
@@ -286,6 +293,7 @@ class Choice:
         self._pressed: OrderedDict = OrderedDict()                 # (station, id) whose button came as an event of its own
         self._spare: OrderedDict = OrderedDict()                   # (station, id) -> (audio, copy) of a joined copy
         self._spare_bytes = 0
+        self._joined: OrderedDict = OrderedDict()                  # ... -> its event: its words may be another's mayday
         self._sign: dict[tuple[str, str], float] = {}              # (unit, station): the last radio id or key-up it sent
         self._lag: dict[tuple[str, str], deque] = {}               # ... how long after its end a transmission came
         self._sends: dict[tuple[str, str], set[str]] = {}          # ... the talkgroups it is known to send
@@ -333,6 +341,7 @@ class Choice:
                 else:
                     ev = self._event(d["station"], d["kind"], d["data"], d["at"], d["came"], None, d["unit"])
                     ev.kids, ev.row, ev.urgent = [tuple(k) for k in d["kids"]], True, d["urgent"] is True
+                    ev.apart = str(d.get("apart") or "")
                     if d["doing"] is True:                      # (the app may have it already: now, under the same id)
                         ev.doing, ev.deadline = True, 0.0
                     self._put(ev)
@@ -529,7 +538,9 @@ class Choice:
                         and ev.copy.key in sends and self._state.get((unit, ev.station), (None,))[0]:
                     rows.setdefault(ev.station, []).append(ev)
             for got in rows.values():
-                if len(got) >= SILENT_N and now - got[SILENT_N - 1].end >= min(60.0, max(SILENT_LAG_S, 1.5 * late + 2.0)):
+                n = next((i + 1 for i, ev in enumerate(got) if i + 1 >= SILENT_N or i + 1 >= SILENT_FEW
+                          and ev.end - got[0].start >= SILENT_SPAN_S), 0)
+                if n and now - got[n - 1].end >= min(60.0, max(SILENT_LAG_S, 1.5 * late + 2.0)):
                     since = last if got[0].start - last < QUIET_S else got[0].start     # (since its last sign of life)
                     self._change(unit, lambda u: u["mute"].update({station: since}))
                     break
@@ -705,7 +716,7 @@ class Choice:
         ev.cid = data["id"] if isinstance(data.get("id"), str) else ""
         ev.start = ev.end = at if at is not None else now
         ev.copy, ev.kids, ev.tries, ev.given, ev.row, ev.held, ev.button = None, [], 0, False, False, False, None
-        ev.doing = False
+        ev.doing, ev.apart = False, ""                        # (apart: the applied one it joined, and shouldn't have)
         page = kind in ("page", "page_text")
         if at is not None and kind not in MARKS:
             try:
@@ -729,9 +740,21 @@ class Choice:
         ev.deadline = min(ev.end, now) + comes if ev.copy is not None else now
         return ev
 
+    def _cry(self, kind: str, data: dict) -> str:
+        """Its words, when an alarm word is among them."""
+        return next((x for k in ("text", "raw", "alt_text")
+                     if isinstance(x := data.get(k), str) and x.strip() and self.distress(x)), "")
+
     def _cries(self, kind: str, data: dict) -> bool:
-        """An alarm word was heard in it."""
-        return any(isinstance(x := data.get(k), str) and x.strip() and self.distress(x) for k in ("text", "raw", "alt_text"))
+        return bool(self._cry(kind, data))
+
+    def _another(self, ids, words: str, had_ids, had: str) -> bool:
+        """A mayday is another person's than the one there is: a radio that one hasn't; without ids, half its words or
+        more aren't in that one's."""
+        if ids and had_ids:
+            return not set(ids) <= set(had_ids)
+        a, b = ({w for w in re.findall(r"\w+", x.lower()) if not self.distress(w)} for x in (words, had))
+        return bool(a and b) and len(a - b) >= 0.5 * len(a)
 
     def _judge(self, ev: _Event, now: float) -> Decision | None:
         """None: it waits."""
@@ -746,6 +769,9 @@ class Choice:
             if ev.urgent and (u["choice"] is not None or ev.held):
                 return self._apply(ev, None, now, filled=True, maybe="?")
             return self._drop(ev, "no usable time")
+        if ev.apart and (rec := self._recs.get(ev.apart)) is not None and self._went(ev.station, ev.cid) is None:
+            again = rec if ev.button is not None and ev.button.ids <= (rec.button or rec.copy).ids else None
+            return self._apply(ev, None, now, filled=self._carried(u, ev.start) != ev.station, maybe=rec.id, again=again)
         own = self._went(ev.station, ev.cid) or self._went(ev.station, ev.data.get("alarm_key"))
         if ev.slot == "alarm" and own is not None and own.slots.get("alarm") not in (None, ev.station) \
                 and not ev.copy.ids <= (own.button or own.copy).ids:
@@ -782,6 +808,11 @@ class Choice:
                 rec, maybe, again = None, rec.id, None          # another radio's, and its alarm never came: with this
             elif ev.kind == "traffic" and (ev.button is None or mine) and self._mostly_new(ev):
                 rec, maybe, again = None, rec.id, rec if ev.button is not None else None
+            elif ev.kind == "traffic" and ((cry := next((c for k, x in ((ev.kind, ev.data), *ev.kids)
+                                                         if (c := self._cry(k, x))), ""))
+                                           and rec.mayday and self._another(ev.copy.ids, cry, *rec.mayday[:2])):
+                maybe, again = rec.id, rec if ev.button is not None and ev.button.ids <= (rec.button or rec.copy).ids else None
+                rec = None
             else:
                 if ev.slot == "alarm":
                     self._press(ev)
@@ -869,9 +900,13 @@ class Choice:
             rec.also.append(k)
             self._save(rec)
         if ev.slot == "body":
+            if ev.cid and not ev.copy.page:
+                self._joined[k] = ev
+                while len(self._joined) > 2000:
+                    self._joined.popitem(last=False)
             if ev.audio and ev.cid:
                 self._spare_bytes += len(ev.audio) - len(self._spare.pop(k, (b"",))[0])
-                self._spare[k] = (ev.audio, ev.copy)
+                self._spare[k] = (ev.audio, ev.copy)            # (_joined: the same bytes, let go by _spare)
                 while self._spare_bytes > SPARE_BYTES:
                     self._spare_bytes -= len(self._spare.popitem(last=False)[1][0])
             if _words(ev.kind, ev.data)[0] and (ev.copy.page or self._cries(ev.kind, ev.data)):
@@ -954,14 +989,17 @@ class Choice:
         return new > PART_S or new > 1.0 and new > 0.5 * c.dur
 
     def _more_pages(self, ev: _Event) -> bool:
-        """It has tones that are in nothing applied (named or not), or goes on well past it, at either end: two pages
-        on the air in a row, one event here."""
+        """It has tones that are in nothing applied (named or not), or (not the same start and tones) goes on well past it, at
+        either end: two pages on the air in a row, one event here."""
         near = [r for r in self._near(ev.copy) if r.copy.start < ev.end and r.copy.end > ev.start]
         have = [(t, r.copy.err) for r in near for t in r.copy.tones]
+        if any(not any(_tone(x, t) and abs(x[2] - t[2]) <= TOL_PAGE + min(ev.copy.err + err, TOL_MORE) for t, err in have)
+               for x in ev.copy.tones):
+            return True
+        if ev.copy.tones and any(abs(r.copy.start - ev.start) <= TOL_PAGE + min(ev.copy.err + r.copy.err, TOL_MORE) for r in near):
+            return False                                        # (the same page, and more of it: its words go on that one)
         past = max(ev.end - max(r.copy.end for r in near), min(r.copy.start for r in near) - ev.start) if near else 0.0
-        return past > PAST_S or any(
-            not any(_tone(x, t) and abs(x[2] - t[2]) <= TOL_PAGE + min(ev.copy.err + err, TOL_MORE) for t, err in have)
-            for x in ev.copy.tones)
+        return past > PAST_S
 
     # -- what follows an earlier one by its id -----------------------------------------------------------------------------
 
@@ -991,6 +1029,13 @@ class Choice:
         if cries:                                               # (the same words are out under the transmission beside it?)
             d.maybe = next((r.id for r in self._near(rec.copy, "") if r is not rec and r.mayday
                             and min(r.copy.end, rec.copy.end) - max(r.copy.start, rec.copy.start) > -BEFORE_S), "")
+        if cries and not mine and (ev := self._joined.get((station, str(cid)))) is not None and self._another(
+                ev.copy.ids, self._cry(kind, data), *(rec.mayday[:2] if rec.mayday else (rec.who, ""))):
+            return self._part(ev, rec, kind, data, audio)
+        if cries and mine and rec.mayday and rec.mayday[2] != station and self._another(
+                rec.mayday[0], rec.mayday[1], rec.who, self._cry(kind, data)) and (
+                ev := self._joined.get((rec.mayday[2], rec.mayday[3]))) is not None:
+            self._part(ev, rec, "retext", {"id": ev.cid, "text": rec.mayday[1], "status": "done", "fill": True}, None)
         if cries and not mine and not rec.mayday:
             if kind != "alt_text":                              # (`fill`: the alarms read it, whatever the row says)
                 d.kind, d.data = "retext", {**{k: data[k] for k in (
@@ -1017,6 +1062,22 @@ class Choice:
         d.act, d.data = JOIN, data
         return d
 
+    def _part(self, ev: _Event, rec: _Applied, kind: str, data: dict, audio: bytes | None) -> Decision:
+        """A copy that joined holds another's mayday: due() gives it as a transmission of its own."""
+        k = (ev.station, ev.cid)
+        del self._joined[k]
+        if self._ids.get(k) is rec:
+            del self._ids[k]
+        rec.also = [x for x in rec.also if x != k]
+        rec.lens.pop(f"{ev.station} {ev.cid}", None)
+        self._save(rec)
+        if (x := self._spare.pop(k, None)) is not None:
+            self._spare_bytes -= len(x[0])
+            ev.audio = x[0]
+        ev.apart, ev.tries, ev.given, ev.kids, ev.doing, ev.urgent = rec.id, 0, False, [], False, True
+        self._put(ev)
+        return self._kid(ev, ev.station, kind, data, audio)
+
     def _kid(self, ev: _Event, station: str, kind: str, data: dict, audio: bytes | None) -> Decision:
         ev.kids.append((kind, data))
         if not ev.urgent and ev.kind == "traffic" and self._cries(kind, data):
@@ -1041,7 +1102,7 @@ class Choice:
     def _save_kept(self, ev: _Event) -> None:
         self._save_row("kept", self._row_id(ev), ev.start, {
             "station": ev.station, "kind": ev.kind, "data": ev.data, "at": ev.at, "came": ev.came, "unit": ev.unit,
-            "kids": ev.kids, "urgent": ev.urgent, "doing": ev.doing})
+            "kids": ev.kids, "urgent": ev.urgent, "doing": ev.doing, "apart": ev.apart})
         ev.row = True
 
     def _keep(self, ev: _Event, now: float) -> None:
@@ -1195,8 +1256,10 @@ class Choice:
             if words:
                 rec.read = [*(rec.read if d.more else ()),
                             rec.lens.get(f"{d.station} {d.cid}") or [rec.copy.start, rec.copy.end]]
-        if not rec.copy.page and self._cries(d.kind, d.data):
-            rec.mayday = rec.urgent = True
+        if not rec.copy.page and (cry := self._cry(d.kind, d.data)):
+            ev = self._joined.get((d.station, d.cid))
+            rec.mayday = [sorted(ev.copy.ids if ev is not None else rec.who), cry, d.station, d.cid]
+            rec.urgent = True
         rec.audio = rec.audio or bool(d.better)
         if was != (rec.waits, rec.read, rec.mayday, rec.audio):
             self._save(rec)
@@ -1206,7 +1269,8 @@ class Choice:
             rec = _Applied()
             rec.id, rec.unit, rec.copy, rec.slots, rec.also = ev.cid, ev.unit, ev.copy, {}, []
             rec.waits = rec.audio = rec.urgent = False
-            rec.button, rec.came, rec.lens, rec.read, rec.mayday = None, "", {}, [], False
+            rec.button, rec.came, rec.lens, rec.read, rec.mayday = None, "", {}, [], None
+            rec.who = set()
             self._index(rec)
         slot = "alarm" if d.kind == "alarm" else "body"
         if slot == "body" and "body" not in rec.slots:
@@ -1217,7 +1281,9 @@ class Choice:
             span = rec.lens[f"{ev.station} {ev.cid}"] = [ev.copy.start, ev.copy.end]
             words, over = _words(ev.kind, x)
             rec.read = [span] if words and over else []
-            rec.mayday = not ev.copy.page and self._cries(ev.kind, x)
+            rec.who = set(ev.copy.ids)
+            if not ev.copy.page and (cry := self._cry(ev.kind, x)):
+                rec.mayday = [sorted(rec.who), cry, ev.station, ev.cid]
             self._recopy(rec, ev.copy)                          # (an alarm until now: a moment only)
         rec.slots.setdefault(slot, ev.station)
         if slot == "alarm":

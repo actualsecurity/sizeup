@@ -55,9 +55,10 @@ def air(rng: random.Random, secs: float) -> list[Said]:
             press = unit != PAGING and rng.random() < 0.015
             n, who = len(out), rng.randrange(1000, 1400)
             if unit != PAGING and rng.random() < 0.01:          # two radios at once
-                out.append(Said(n, unit, key, t, t + dur, who, rng.random() < 0.7, over=n + 1))
+                cry = rng.random() < 0.4                        # (two buttons, or two maydays)
+                out.append(Said(n, unit, key, t, t + dur, who, not cry and rng.random() < 0.7, cry, over=n + 1))
                 out.append(Said(n + 1, unit, key, t + rng.uniform(0, 0.8), t + dur + rng.uniform(-0.3, 0.3), who + 500,
-                                rng.random() < 0.7, over=n))
+                                not cry and rng.random() < 0.7, cry, over=n))
             else:
                 out.append(Said(n, unit, key, t, t + dur, who, press, unit != PAGING and not press and rng.random() < 0.015))
             t += dur + (rng.uniform(0.4, 1.5) if rng.random() < 0.4 else rng.expovariate(1 / quiet) + 1.5)
@@ -150,7 +151,7 @@ class Station:
         cry = any(x.mayday for x in part) and rng.random() < 0.8
         self.said |= {x.n for x in part if x.mayday} if cry else set()
         put(end + 3 + rng.expovariate(1 / 10), "retext",
-            {"id": cid, "text": "mayday mayday" if cry else "words", "status": "done", "fill": True})
+            {"id": cid, "text": " ".join(f"mayday {x.who}a {x.who}b" for x in part if x.mayday) if cry else "words", "status": "done", "fill": True})
 
     def view(self, now: float) -> dict:
         off = inside(now, self.cut) or inside(now, self.gone)
@@ -246,7 +247,7 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
                         rows[(rid, "alarm")] = set()
                         buttons[s.n] += 1
                         pressed[s.n].append((d.station, rid, d.maybe))
-                if d.kind == "traffic" and not any(s.emergency for s in part):
+                if d.kind == "traffic" and not any(s.emergency or s.mayday for s in part):    # (those don't wait)
                     k = (d.station, part[0].key)
                     if d.heard < order.get(k, 0.0) - 0.5:
                         bad.append(f"out of order: {k} {d.heard - T0:.1f} after {order[k] - T0:.1f}")
@@ -258,7 +259,7 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
                 words.update(s.n for s in part)
             if "mayday" in d.data.get("text", ""):
                 for s in part:
-                    if s.mayday:
+                    if s.mayday and f"{s.who}a" in d.data["text"]:
                         cried[s.n].add((rid, d.station, bool(d.maybe)))
     parts = {(s.id, e[3]["id"]): e[5:] for s in st.values() for e in s.out}
     was_down = False
@@ -300,7 +301,8 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
         if s.page:
             out["page words"] += said_it
             out["page words lost"] += said_it and s.n not in words
-            out["pages lost"] += not got
+            out["pages lost"] += not got and s.n not in words
+            out["pages only in the words of another"] += not got and s.n in words
             out["pages twice"] += len(got) > 1 and not said_so
             out["pages twice, said so"] += len(got) > 1 and said_so
         else:
