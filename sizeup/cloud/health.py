@@ -2560,6 +2560,10 @@ class StationHealth:
                    for a in self.active.values()]
         return sorted(out, key=lambda a: (a["severity"] != "critical", a["since"]))
 
+    def copies(self) -> dict:
+        """GET /api/cad/health/copies (sizeup/cloud/compare.py report())."""
+        return self.hub.comparing.report()
+
     def panel(self) -> dict:
         now = self.clock()
         with self._lock:

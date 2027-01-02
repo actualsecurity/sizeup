@@ -76,6 +76,7 @@ class StationState:
         self.talkgroups_reported = False         # it has sent its rows to this process
         self._kept = ""                          # ... the rows as written to hub.sqlite
         self.skew = 0.0                          # hub clock - station clock (s)
+        self.clock = None                        # its clock report, as its last post said (clockreport.py)
         self.old = 0                             # events from before it was the primary, dropped (Hub._events)
         self.clock_said: tuple | None = None     # (skew, boot_id, wall_steps) of its last state post
         self.unheard_since: float | None = None  # its events first waited for a state post (Hub._events)

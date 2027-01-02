@@ -416,6 +416,8 @@ GET  /api/cad/notify                      Settings > Platform > Alerts > Pushes 
                                           last push and test; admins only (the names are secret; ADMIN_READS)
 GET  /api/cad/health                      the hub only, served by server.py: Settings > Station > Health (sizeup/cloud/health.py);
                                           admins only (ADMIN_READS, #203: nobody else sees station health)
+GET  /api/cad/health/copies               the hub only, served by server.py: what each station hears of each channel, while
+                                          a second one listens (sizeup/cloud/compare.py report()); admins only
 GET  /api/cad/perf                        the hub only, served by server.py: where the hub's CPU goes, by thread
                                           (sizeup/perf.py, #425), on Settings > Station > Health; admins only (ADMIN_READS).
                                           POST /api/cad/perf/profile {seconds}: a sampled profile (admins; WRITES)
@@ -613,6 +615,7 @@ DS_READERS = ("platform_admin", "app_admin", "dispatcher")      # who may see Se
 ADMIN_READS = {
     "/api/cad/notify": "the push topics' names are secret",                  # Settings > Platform > Alerts > Pushes
     "/api/cad/health": "station health is for admins (Settings > Platform > Health)",   # #203: off the header, on an admin tab
+    "/api/cad/health/copies": "which station hears a channel better is for admins (Settings > Platform > Stations)",   # server.py
     "/api/reception": "reception tests are the admins' (Settings > Platform > Stations > Receivers)",          # #410 (server.py serves both)
     "/api/reception/sample": "a reception test's audio is for the admin running it",
     "/api/cad/perf": "the hub's CPU and memory are for admins (Settings > Platform > Health)",          # #425 (sizeup/perf.py)

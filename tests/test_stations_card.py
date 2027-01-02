@@ -30,6 +30,27 @@ class Access:
         return Identity(email=e) if e else None
 
 
+def _row(channel, name, best, why, unit="dB", **stations):
+    def got(h, m, b, diff):
+        return {"heard": h, "missed": m, "missed_pct": round(100 * m / (h + m)), "unsure": 2, "compared": h - 3,
+                "better_pct": b, "worse_pct": 100 - b, "same_pct": 0, "score": 20.0, "diff": diff, "later_s": 0.1,
+                "start_s": 0.0, "r": 0.9}
+    return {"channel": channel, "name": name, "unit": unit, "best": best, "why": why, "only": None, "stations": [
+        {"station": s.replace("_", "-"), "primary": s == "st_hq", "running": True, "clock": "", "day": got(*v), "week": got(*v)}
+        for s, v in stations.items()]}
+
+
+HEARD = {"on": True, "at": 1_800_000_000.0, "stations": ["st-hq", "st-north"], "rows": [       # (all invented)
+    _row("fm:Paging 1", "Paging 1", None, "about the same: 0.4 dB apart, 31 transmissions", st_hq=(31, 0, 42, -0.5),
+         st_north=(31, 0, 48, 0.5)),
+    _row("fm:Fireground 1", "Fireground 1", "st-north", "6.5 dB ahead, 212 transmissions, st-hq missed 41",
+         st_hq=(171, 41, 12, -6.5), st_north=(209, 3, 81, 6.5)),
+    _row("p25:countynet:4101", "Fire Dispatch 1", "st-hq", "1.5 errors/s ahead, 402 transmissions", unit="errors/s",
+         st_hq=(402, 2, 71, 1.5), st_north=(380, 24, 14, -1.5)),
+    _row("airband:Tower", "Tower", None, "only st-hq has it", st_hq=(88, 0, 0, None)),
+]}
+
+
 @pytest.fixture
 def site(tmp_path):
     cad = make_cad(tmp_path)
@@ -40,8 +61,9 @@ def site(tmp_path):
     from sizeup.cloud.sttworkers import WorkerRegistry
     cad.stt_workers = WorkerRegistry(reg.mdb, log=lambda m: None)    # (each station's whisper in the STT pool, #639)
     cad.cloud = lambda: {"role": "hub", "state": "ok", "word": "", "detail": "connected"}
+    health = type("Health", (), {"copies": lambda self: HEARD})()     # (the station health, its one route)
     ws = WebServer("127.0.0.1", 0, {"timezone": "America/New_York"}, lambda: {"time": 0}, lambda cid: None,
-                   cad=CadApi(cad), access=Access(), role="hub")
+                   cad=CadApi(cad), access=Access(), role="hub", station_health=health)
     threading.Thread(target=ws.serve_forever, daemon=True).start()
     yield type("Site", (), {"base": f"http://127.0.0.1:{ws.httpd.server_address[1]}", "reg": reg, "cad": cad})()
     ws.shutdown()
@@ -270,9 +292,17 @@ def test_an_admin_lets_a_second_station_listen_and_stops_it(site):
         assert site.reg.listening()["st-north"]["by"]
         assert "nothing it hears is applied" in cell.get_attribute("title") and "traffic 12 · page 1" in cell.get_attribute("title")
         assert not card.get_by_text("multi-station isn't on yet").count()
+        table = card.locator("table.st-heard")                     # what each heard, the busiest first
+        table.wait_for()
+        rows = [r.locator("td").all_inner_texts() for r in table.locator("tbody tr").all()]
+        assert rows == [["Fire Dispatch 1", "402 · 0% · 71%", "380 · 6% · 14%", "-1.5 errors/s", "Headquarters"],
+                        ["Fireground 1", "171 · 19% · 12%", "209 · 1% · 81%", "+6.5 dB", "North"],
+                        ["Tower", "88 · 0% · 0%", "—", "—", "—"], ["Paging 1", "31 · 0% · 42%", "31 · 0% · 48%", "+0.5 dB", "—"]]
+        assert "st-hq missed 41" in table.locator("tr", has_text="Fireground 1").locator("td").last.get_attribute("title")
         shot(pg, "stations-listening")
         pick("st-north", "Stop listening")
         card.locator("tr", has_text="North").locator("td", has_text="refused").wait_for()
+        assert not table.count()
         assert site.reg.listening() == {} and pg.errors == []
     finally:
         browser.close()
