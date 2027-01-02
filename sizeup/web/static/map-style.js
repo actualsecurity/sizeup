@@ -170,8 +170,8 @@ function buildMapStyle(scene) {
   }
 
   // Firehouses (data from the scene, set by cadmap.js).
-  layers.push({
-    id: "firehouse", type: "symbol", source: "firehouses",
+  const house = {
+    id: "firehouse", type: "symbol", source: "firehouses", filter: ["!", ["has", "side"]],
     layout: {
       "icon-image": "firehouse", "icon-allow-overlap": true, "icon-ignore-placement": true,
       "icon-size": ["interpolate", ["linear"], ["zoom"], 11, 0.75, 14, 1, 18, 1.25],
@@ -183,7 +183,12 @@ function buildMapStyle(scene) {
       } : {}),
     },
     paint: glyphs ? { "text-color": PALETTE.firehouseLabel, "text-halo-color": PALETTE.halo, "text-halo-width": 1.8 } : {},
-  });
+  };
+  layers.push(house);
+  // #1752: with its rigs in rows (or their mark beside it) the name is on one side, away from them: "side", "toff"
+  const { "text-variable-anchor": _, "text-radial-offset": __, ...fixed } = house.layout;
+  layers.push({ ...house, id: "firehouse-row", filter: ["has", "side"],
+    layout: glyphs ? { ...fixed, "text-anchor": ["get", "side"], "text-offset": ["get", "toff"] } : fixed });
   // #384: a firehouse's count chip (cadmap.js, a DOM mark on top of the icon) kept clear of the names: an invisible
   // mark in the same place that the label placement avoids (above the firehouse layer, so placed first)
   layers.push({

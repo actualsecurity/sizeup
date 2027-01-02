@@ -105,6 +105,7 @@ def page_state(**kw):
 
 
 SNAP = r"""
+rm.layer.opts.quarters = "always";      // (these are about the rows drawn close in; on a tap: test_no_rig_ring.py)
 const zoomTo = (z) => { rm.userMoved = true; rm.map.zoom = z; rm.map.emit("zoomend"); };    // a person zooming
 const kind = (u) => { const c = cls(u); return c.includes("folded") ? "folded" : c.includes("rig-dot") ? "dot" : "full"; };
 rm.opts.scene.firehouses = IN.firehouses;
@@ -122,7 +123,7 @@ zoomTo(15.5);
 const ty = (u) => chip(u).el.children[0].className;
 out.full = Object.fromEntries(["E60", "L31", "TL2", "2391", "E62", "E63"].map((u) => [u, [ty(u), chip(u).el.children[1].children[0].textContent,
   chip(u).el.title, chip(u).el.children[0].innerHTML, chip(u).el.style["--len"], chip(u).el.style["--minl"]]]));
-zoomTo(9.5); out.dot = [kind("E63"), ty("E63")];          // a dot keeps it (shown when the dot opens under the pointer)
+zoomTo(9.5); out.dot = [kind("L31"), ty("L31")];          // a dot keeps it (shown when the dot opens under the pointer)
 """, page_state())
     f = o["full"]
     assert {u: v[0] for u, v in f.items()} == {"E60": "cm-veh v-engine", "L31": "cm-veh v-ladder", "TL2": "cm-veh v-tower",
@@ -133,7 +134,7 @@ zoomTo(9.5); out.dot = [kind("E63"), ty("E63")];          // a dot keeps it (sho
         assert v[3].startswith("<svg viewBox=") and 'class="b"' in v[3], u
     assert f["E60"][3] == f["E62"][3] != f["L31"][3]          # one drawing per class
     assert f["E60"][4] == "10.5" and f["2391"][4] == "5.3" and float(f["L31"][4]) > float(f["E60"][4])   # real lengths, m
-    assert o["dot"] == ["dot", "cm-veh v-engine"]
+    assert o["dot"] == ["dot", "cm-veh v-ladder"]
     css = (STATIC / "cadmap.css").read_text()
     assert ".cm-rig.rig-dot > *, .cm-rig.rig-dot::before { display: none; }" in css           # a plain dot ...
     assert ".cm-rig.rv:not(.rig-dot), .cm-rig.rv.rig-dot:hover {" in css                      # ... opening to its vehicle
@@ -191,13 +192,11 @@ zoomTo(15.5); out.after = [L.badges.size, rm.map.sources.firehouses.data.feature
                   "top": (-w / 2, r_ - 2, w / 2, r_ + 2 * hh), "bottom": (-w / 2, -r_ - 2 * hh, w / 2, -r_ + 2)}
         assert set(places) == set(lab["text-variable-anchor"])
         assert [k for k, b in places.items() if meets(chip, b)] == ["bottom"], z
-    # the other marks at the firehouse fan out under it, clear of the chip's box (a dot up to 12 px, a chip 62 x 18)
-    for u, k, (x, y) in o["marks"]:
-        hw, hh_ = (6, 6) if k == "dot" else (31, 9)
-        assert not meets(chip, (x - hw, y - hh_, x + hw, y + hh_)), (u, k, x, y)
+    # nothing fans out round the icon (#1752): out of service and responding are folded, the latter in the mark beside it
+    assert [(k, off) for _, k, off in o["marks"]] == [("folded", [0, 0])] * 2
     # the label's placement avoids it: an invisible mark of the chip's size at the chip's place, placed before the
     # names (above the firehouse layer), counted in the collisions (not ignore-placement), only where there is a chip
-    assert o["layers"] == ["firehouse", "firehouse-badge"]
+    assert o["layers"] == ["firehouse", "firehouse-row", "firehouse-badge"]
     r = o["reserve"]
     assert r["source"] == "firehouses" and r["filter"] == ["==", ["get", "badge"], 1]
     assert r["layout"]["icon-offset"] == off and r["layout"]["icon-ignore-placement"] is False
@@ -205,7 +204,7 @@ zoomTo(15.5); out.after = [L.badges.size, rm.map.sources.firehouses.data.feature
     assert o["img"] == [16, 16, 16 * 16 * 4, 0]                   # the chip's size, clear
     assert o["src"] is not None and dict(o["src"])[page_state()["hq"]] == 1 and dict(o["src"])[page_state()["se"]] == 1
     assert sum(b for _, b in o["src"]) == 2
-    assert o["after"] == [0, 0]                                   # zoomed in: no chips, the names free again
+    assert o["after"] == [2, 2]                                   # #1752: the count stays zoomed in
 
 
 @needs_node
@@ -259,9 +258,11 @@ def test_a_rig_in_the_list_is_followed_or_lit_up(tmp_path):
 zoomTo(13);
 out.before = kind("TL2");
 clickHouse(IN.hq);
-rowOf("E60").fire("mouseenter"); out.hover = [kind("E60"), cls("E60").includes("hot")];
-rowOf("E60").fire("mouseleave"); out.unhover = kind("E60");
+const mk = () => L.marks.get(`station:${IN.hq}`);
+rowOf("E60").fire("mouseenter"); out.hover = [mk().words, mk().el.className.includes("hot")];
+rowOf("E60").fire("mouseleave"); out.unhover = mk().words;
 rowOf("TL2").fire("click");
+rm.map.emit("zoomend");                                                    // the follow's ease done
 out.follow = [rm.fol.id, kind("TL2"), L.pop.hidden, rec.eases.slice(-1)[0].zoom >= 15];
 // the wall board: no follower; the list rings it (centred, picked) instead
 const bh = new El("div");
@@ -273,13 +274,13 @@ b.map.emit("click", { features: [{ properties: { name: IN.hq } }] });
 const brow = b.layer.pop.find("cm-st-row").find((r) => r.dataset.unit === "E61");
 out.board = [b.fol, brow.disabled, bk("E61")];
 brow.fire("click");
-out.boardPick = [bk("E61"), b.layer.chips.get("E61").el.className.includes("hl"), b.userMoved];
+out.boardPick = [bk("E61"), b.layer.marks.get(`station:${IN.hq}`).el.className.includes("hl"), b.userMoved];
 """, page_state())
     assert o["before"] == "folded"
-    assert o["hover"] == ["full", True] and o["unhover"] == "folded"       # #358's row ring, from the list
+    assert o["hover"] == ["E60 · E63", True] and o["unhover"] == "E63"     # #358's row ring, from the list: its mark (#1752)
     assert o["follow"] == ["TL2", "full", True, True]                     # followed (#358): centred, out of its badge
     assert o["board"] == [None, False, "folded"]
-    assert o["boardPick"] == ["full", True, True]
+    assert o["boardPick"] == ["folded", True, True]                       # (the mark ringed until its ease zooms in)
 
 
 @needs_node
@@ -303,17 +304,17 @@ b.map.zoom = 12; b.update({ map: IN.map, lists: IN.lists }, null, "");
 b.layer.openStation(IN.hq); b.layer.pop.byText("Zoom to").fire("click"); out.board = rec.eases.slice(-1)[0].zoom;
 """, page_state())
     hq = next(f for f in page_state()["firehouses"] if f["name"] == page_state()["hq"])
-    assert o["ease"] == [hq["ll"], 15, True, True]                       # detail_zoom; a move by hand (until Recenter)
-    assert set(o["sizes"].values()) == {"full"} and o["badges"] is False
+    assert o["ease"] == [hq["ll"], 15, True, False]                      # detail_zoom; by hand; the list kept, for the row
+    assert set(o["sizes"].values()) == {"full"} and o["badges"] is True
     assert o["closer"] == 16.5
     assert o["board"] == 16                                              # board_detail_zoom
 
 
 @needs_node
 def test_no_active_rig_is_hidden_and_376s_rules_hold(tmp_path):
-    """At every zoom from 8 to 17, by hand and on the automatic frame, with the list open or not: an active rig is never
-    folded (on the frame: always a full chip); out of service never full below detail_zoom nor folded; idle ones fold only
-    into a firehouse's chip, which counts exactly them."""
+    """At every zoom from 8 to 17, by hand and on the automatic frame, with the list open or not: an active rig is drawn
+    or named in a mark (away from a firehouse, on the frame: always a full chip); at a firehouse below detail_zoom every
+    rig is folded, the idle ones into its count, which counts exactly them, and out of service into neither."""
     o = run(tmp_path, SNAP + r"""
 out.rows = [];
 for (const auto of [false, true]) for (const open of [false, true]) for (let z = 8; z <= 17; z += 0.5) {
@@ -321,28 +322,27 @@ for (const auto of [false, true]) for (const open of [false, true]) for (let z =
   if (open) clickHouse(IN.hq); else L.closePicker();
   const ms = cad.state.map.markers;
   const badgeCount = Object.fromEntries([...L.badges.entries()].map(([k, r]) => [k, Number(r.el.textContent)]));
-  out.rows.push({ auto, open, z, badgeCount, ms: ms.map((m) => [m.unit, CadMap.rigClass(m), kind(m.unit), m.station, m.place]) });
+  const marked = [...L.marks.values()].flatMap((m) => m.rigs.map((x) => x.unit));
+  out.rows.push({ auto, open, z, badgeCount, marked, ms: ms.map((m) => [m.unit, CadMap.rigClass(m), kind(m.unit), m.station, m.place]) });
 }
 """, page_state())
     for r in o["rows"]:
         folded = {}
         for unit, c, k, station, place in r["ms"]:
-            if c == "act":
-                assert k != "folded", r
-                if r["auto"]:
-                    assert k == "full", (unit, r["z"])
-            if c == "oos":
-                assert k != "folded" and (k == "dot" or r["z"] >= 15), (unit, r["z"])
-            if k == "folded":
-                assert c == "idle" and place == "station", (unit, r["z"])
+            at_house = place == "station" and bool(station)
+            assert (k == "folded") == (at_house and r["z"] < 15), (unit, r["z"])
+            if c == "act" and not at_house and r["auto"]:
+                assert k == "full", (unit, r["z"])
+            if c == "act" and k == "folded":
+                assert unit in r["marked"], (unit, r["z"])
+            if c == "idle" and at_house:                  # #1752: counted at every zoom, drawn or not
                 folded[station] = folded.get(station, 0) + 1
-        assert folded == r["badgeCount"], r["z"]
-        assert all(n >= 2 for n in folded.values())
+        assert folded == {k: n for k, n in r["badgeCount"].items() if n}, r["z"]
 
 
 def test_the_page_wires_it():
     js = (STATIC / "cadmap.js").read_text()
-    assert 'this.map.on("click", "firehouse"' in js and "badgeSpaceIcon()" in js
+    assert 'this.map.on("click", layer' in js and "badgeSpaceIcon()" in js
     tick = js[js.index("    tick() {"):js.index("    followTick(force) {")]
     assert "openStation" not in tick and "syncFirehouses" not in tick and "vehEl" not in tick     # nothing per frame
     assert "placeLabels" not in tick and "--ppm" not in tick and "setProperty" not in tick
@@ -486,13 +486,14 @@ rowOf("E61").focus();
 rowOf("TL2").fire("mouseenter");
 const moved = IN.map.markers.map((m) => (m.unit === "E60" ? { ...m, status: "DP", look: "dispatched" } : m));
 setMap({ ...IN.map, markers: moved });
-out.kept = [focused && focused.dataset.unit, focused === rowOf("E61"), cls("TL2").includes("hot"), kind("TL2")];
+const mk = L.marks.get(`station:${IN.hq}`);                               // TL2 hovered: first in the firehouse's mark
+out.kept = [focused && focused.dataset.unit, focused === rowOf("E61"), mk.el.className.includes("hot"), mk.words.split(" ")[0]];
 // the hovered rig leaves the firehouse's list (moved to another home): its ring cleared; the focused row gone: the box
 const gone = moved.filter((m) => !["TL2", "E61"].includes(m.unit));
 setMap({ ...IN.map, markers: gone });
 out.gone = [L.hoverRow, CadMap.lights.hovered("TL2"), focused === L.pop, L.stationOpen === IN.hq];
 """, page_state())
-    assert o["kept"] == ["E61", True, True, "full"]
+    assert o["kept"] == ["E61", True, True, "TL2"]
     assert o["gone"] == ["", False, True, True]
 
 

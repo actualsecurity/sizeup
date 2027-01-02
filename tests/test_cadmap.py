@@ -60,7 +60,7 @@ def test_dispatched_and_responding_rigs_stay_at_the_station_with_a_line_to_the_c
     assert nopin["place"] == "station" and nopin["line_to"] is None          # its event has no map point
 
 
-def test_on_location_rigs_are_fanned_at_the_incident():
+def test_on_location_rigs_are_at_the_incident():
     m = place(E60, "onscene", HQ, INC)
     assert (m["place"], m["group"], m["ring"], m["line_to"]) == ("incident", "incident:7", 0, None)
     assert (m["lon"], m["lat"]) == (INC["lon"], INC["lat"])
@@ -110,7 +110,7 @@ def test_a_live_rig_responding_or_returning_is_marked_run():
     assert "run" not in place(E60, "enroute", HQ, INC, None, now)                      # estimated: never
 
 
-def test_map_slice_groups_slots_unset_list_and_pins():
+def test_map_slice_groups_unset_list_and_pins():
     units = [dict(E60), dict(E60, id=3, name="E61"), dict(E60, id=4, name="L31", kind="ladder", station="PCFD Headquarters"),
              dict(E60, id=5, name="E14", station="PCFD Headquarters", status="ON LOCATION", incident_id=7),
              dict(MEDIC, incident_id=7, status="ON LOCATION"), dict(MEDIC, id=6, name="77A5"),
@@ -125,8 +125,8 @@ def test_map_slice_groups_slots_unset_list_and_pins():
     s = mapview.map_slice(units, incs, roles.get, [HQ], now=0, joint=lambda c: "RB" if c == "E14" else "")
     at = {m["unit"]: m for m in s["markers"]}
     assert set(at) == {"E60", "L31", "E14", "77A4"}
-    assert (at["E60"]["slot"], at["L31"]["slot"], at["E60"]["of"]) == (0, 1, 2)
-    assert (at["E14"]["group"], at["E14"]["tag"], at["E14"]["slot"], at["77A4"]["slot"]) == ("incident:7", "RB", 0, 1)
+    assert not any("slot" in m or "of" in m for m in at.values())                      # nothing fans them out (#1752)
+    assert (at["E14"]["group"], at["E14"]["tag"]) == ("incident:7", "RB")
     assert not at["77A4"]["fire"] and at["E60"]["fire"]
     assert [u["unit"] for u in s["unset"]] == ["E61"]    # mutual aid and EMS are never listed
     assert [p["id"] for p in s["incidents"]] == [7]      # open and on the map only

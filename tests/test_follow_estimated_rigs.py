@@ -186,25 +186,20 @@ out.recenter = rm.fol.id;
 
 
 @needs_node
-def test_dots_round_a_firehouse_or_a_call_never_cover_its_taps(tmp_path):
-    """Below the detail zoom an idle rig at a firehouse, and below the active zoom the rigs at a call, are dots fanned
-    round the firehouse's icon or the call's pin: their targets stay their own size, clear of the icon or pin; only a
-    dot on its own (on the road) gets the full target."""
+def test_dots_at_a_firehouse_or_a_call_are_not_fanned_and_a_lone_one_is_a_full_target(tmp_path):
+    """#1752: zoomed out nothing is fanned round a firehouse or a call: at a firehouse the rigs are folded, elsewhere a
+    dot is on its rig's own place, with no offset; one on the road (or on its spot) gets the full target."""
     c, clock, uid, data = page_state()
-    c.unit_status(uid("E60"), {"status": "OS", **OP})                            # one idle rig left at HQ (no count chip)
-    c.unit_status(uid("E62"), {"status": "OS", **OP})
+    c.unit_status(uid("E60"), {"status": "OS", **OP})
     data["map"] = released(c, clock, uid)                                        # E61 on its way home: a dot on its own
     o = run(tmp_path, FOLLOW + r"""
 zoomTo(9.5);
-out.dots = [...L.chips.values()].filter((r) => r.size === "dot").map((r) => [r.m.unit, r.m.place, r.off,
-  r.el.className.includes("solo"), r.el.className.includes(" act") ? 6 : r.el.className.includes("look-oos") ? 3 : 4]);
+out.dots = [...L.chips.values()].map((r) => [r.m.unit, r.m.place, r.off || [0, 0], r.el.className.includes("solo"), r.size]);
 """, data)
     css = (STATIC / "cadmap.css").read_text()
-    fanned = [d for d in o["dots"] if d[1] in ("station", "incident")]
-    assert fanned and all(not d[3] for d in fanned)
-    for unit, place, off, solo, r in fanned:                                     # r: the dot's own radius (its target)
-        assert (off[0] ** 2 + off[1] ** 2) ** 0.5 - r >= 4, unit                   # a tap at the icon's or pin's centre: theirs
-    assert any(d[3] for d in o["dots"] if d[1] in ("route", "returning"))
+    assert all(off == [0, 0] for _, _, off, _, _ in o["dots"])
+    assert all(size == "folded" for _, place, _, _, size in o["dots"] if place == "station")
+    assert any(solo and size == "dot" for _, place, _, solo, size in o["dots"] if place in ("route", "returning"))
     assert ".cm-rig.rig-dot.solo::after" in css and ".cm-rig.rig-dot::after" not in css
 
 

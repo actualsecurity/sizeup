@@ -600,10 +600,10 @@ def test_the_estimate_has_its_own_outline_not_the_en_route_dashes():
     css = (STATIC / "cadmap.css").read_text()
     est = css[css.index(".cm-rig.rv.est .cm-veh .b"):]
     est = est[:est.index("}")]
-    enroute = css[css.index(".cm-rig.rv:is(.outer, .enroute) .cm-veh .b"):]
+    enroute = css[css.index(".cm-rig.rv:is(.notyet, .enroute) .cm-veh .b"):]
     enroute = enroute[:enroute.index("}")]
     assert "stroke-dasharray" in est and "stroke-dasharray: 4 3" in enroute and "stroke-dasharray: 4 3" not in est
-    assert css.index(".cm-rig.rv.est .cm-veh .b") > css.index(".cm-rig.rv:is(.outer, .enroute) .cm-veh .b")   # wins
+    assert css.index(".cm-rig.rv.est .cm-veh .b") > css.index(".cm-rig.rv:is(.notyet, .enroute) .cm-veh .b")   # wins
 
 
 def test_the_recommendation_agrees_with_the_map_on_the_way_home_and_once_home():

@@ -100,10 +100,12 @@ def page_state(**kw):
 
 
 SNAP = r"""
+rm.layer.opts.quarters = "always";      // (these are about the rows drawn close in; on a tap: test_no_rig_ring.py)
 const zoomTo = (z) => { rm.userMoved = true; rm.map.zoom = z; rm.map.emit("zoomend"); };    // a person zooming
 const kind = (u) => { const c = cls(u); return c.includes("folded") ? "folded" : c.includes("rig-dot") ? "dot" : "full"; };
 const snap = () => ({ E60: kind("E60"), E61: kind("E61"), E62: kind("E62"), E63: kind("E63"), L31: kind("L31"),
-                      badges: [...L.badges.entries()].map(([k, r]) => [k, r.el.textContent, r.el.title]) });
+                      badges: [...L.badges.entries()].map(([k, r]) => [k, r.el.textContent, r.el.title]),
+                      marks: [...L.marks.entries()].map(([k, r]) => [k, r.words]) });
 """
 
 
@@ -121,15 +123,19 @@ zoomTo(13); const b = L.badges.get("PCFD Headquarters"); out.badgeEl = b.el.clas
 b.el.fire("click"); out.pop = [L.pop.hidden, L.stationOpen, rec.eases.length];
 """, page_state())
     hq = ["PCFD Headquarters", "2", "PCFD Headquarters\n2 in quarters: E60, E61"]
-    assert o["z13"] == {"E60": "folded", "E61": "folded", "E62": "dot", "E63": "full", "L31": "full", "badges": [hq]}
+    # #1752: at a firehouse zoomed out every rig is folded: idle into the count, the dispatched one into its mark
+    mark = [["station:PCFD Headquarters", "E63"]]
+    folded = {"E60": "folded", "E61": "folded", "E62": "folded", "E63": "folded", "badges": [hq], "marks": mark}
+    assert o["z13"] == dict(folded, L31="full")
     assert o["act"] == [True, True, False]
-    assert o["z95"] == {"E60": "folded", "E61": "folded", "E62": "dot", "E63": "dot", "L31": "dot", "badges": [hq]}
-    assert o["z155"] == {"E60": "full", "E61": "full", "E62": "full", "E63": "full", "L31": "full", "badges": []}
-    assert o["z10"]["E63"] == "full" and o["z10"]["E60"] == "folded"                  # active_zoom itself: full
+    assert o["z95"] == dict(folded, L31="dot")
+    assert o["z155"].pop("badges")[0][1] == "2"                                   # #1752: the count at every zoom
+    assert o["z155"] == {"E60": "full", "E61": "full", "E62": "full", "E63": "full", "L31": "full", "marks": []}
+    assert o["z10"]["L31"] == "full" and o["z10"]["E60"] == "folded"                  # active_zoom itself: full
     assert o["reused"] is True                                                      # the same markers throughout
     assert "cm-badge" in o["badgeEl"] and o["pop"][:2] == [False, "PCFD Headquarters"]   # a click: its rigs (#384)
     assert o["badgeC"] is None                                                      # neutral, not one unit's status colour
-    assert o["off"]["E63"][1] > 0 and o["off"]["E62"][1] >= 0                       # #384: under, clear of the count chip
+    assert o["off"]["E63"] == [0, 0] and o["off"]["E62"] == [0, 0]                   # no fan-out (#1752)
 
 
 @needs_node
@@ -138,19 +144,22 @@ def test_followed_picked_transmitting_or_hovered_are_always_full(tmp_path):
 zoomTo(9.5);
 rm.followUnit("E60");                     // (zooms the stand-in to 15: back out, as a person would)
 zoomTo(9.5); out.followed = snap();
-rm.fol.stop(); L.draw(); out.picked = kind("E60");               // let go, still ringed (picked) for a while
-const real = Date.now; Date.now = () => real() + 13000; L.draw(); out.unpicked = kind("E60");
+rm.fol.stop(); L.draw(); out.picked = snap().marks;              // let go, still ringed (picked) for a while
+const real = Date.now; Date.now = () => real() + 13000; L.draw(); out.unpicked = snap().marks;
 CadMap.hoverUnits(["E63"]); out.hovered = snap(); CadMap.hoverUnits([]);
 talking.E62 = { rig: "E62", channel: "FG1", key: "k" }; setMap(IN.map); out.talking = snap(); delete talking.E62;
 setMap(IN.map); out.after = snap();
 Date.now = real;
 """, page_state())
-    assert o["followed"]["E60"] == "full" and o["followed"]["E61"] == "dot" and o["followed"]["badges"] == []   # one idle left: a dot
-    assert o["picked"] == "full" and o["unpicked"] == "folded"
-    assert o["hovered"]["E63"] == "full" and o["hovered"]["L31"] == "dot"
-    assert o["talking"]["E62"] == "full"
-    assert o["after"] == {"E60": "folded", "E61": "folded", "E62": "dot", "E63": "dot", "L31": "dot",
-                          "badges": [["PCFD Headquarters", "2", "PCFD Headquarters\n2 in quarters: E60, E61"]]}
+    # lit rigs at a firehouse zoomed out are in its mark, their code first (#1752)
+    st = "station:PCFD Headquarters"
+    assert o["followed"]["marks"] == [[st, "E60 · E63"]] and o["followed"]["badges"][0][1] == "2"   # still counted
+    assert o["picked"] == [[st, "E60 · E63"]] and o["unpicked"] == [[st, "E63"]]
+    assert o["hovered"]["marks"] == [[st, "E63"]] and o["hovered"]["L31"] == "dot"
+    assert o["talking"]["marks"] == [[st, "E62 · E63"]]
+    assert o["after"] == {"E60": "folded", "E61": "folded", "E62": "folded", "E63": "folded", "L31": "dot",
+                          "badges": [["PCFD Headquarters", "2", "PCFD Headquarters\n2 in quarters: E60, E61"]],
+                          "marks": [[st, "E63"]]}
 
 
 @needs_node
@@ -158,8 +167,8 @@ def test_the_zooms_come_from_the_state_and_the_wall_board_has_its_own(tmp_path):
     o = run(tmp_path, SNAP + r"""
 zoomTo(13); out.dflt = snap();
 setMap({ ...IN.map, display: { ...IN.map.display, detail_zoom: 12.5 } }); out.edited = snap();
-setMap({ ...IN.map, display: { ...IN.map.display, detail_zoom: 11, active_zoom: 12 } }); out.capped = [kind("E63"), CadMap.zoomsOf(cad.state.map)];
-setMap({ ...IN.map, display: { ...IN.map.display, detail_zoom: 18, active_zoom: 15 } }); out.max = [kind("E63"), CadMap.zoomsOf(cad.state.map)];
+setMap({ ...IN.map, display: { ...IN.map.display, detail_zoom: 14, active_zoom: 15 } }); out.capped = [kind("E63"), CadMap.zoomsOf(cad.state.map)];
+setMap({ ...IN.map, display: { ...IN.map.display, detail_zoom: 18, active_zoom: 15 } }); out.max = [kind("L31"), CadMap.zoomsOf(cad.state.map)];
 const bh = new El("div");
 const b = new CadMap.RigMap(bh, { scene: { home: { center: [-73.68, 41.02], zoom: 13 }, firehouses: [] }, pins: true,
                                   editable: () => false, onPick: () => {}, follow: false, board: true });
@@ -170,17 +179,18 @@ b.map.zoom = 15.5; b.map.emit("zoomend"); out.board155 = [bk("E60"), bk("E63")];
 b.map.zoom = 9.5; b.map.emit("zoomend"); out.board95 = [bk("E60"), bk("E63")];
 """, page_state())
     assert o["dflt"]["E60"] == "folded"
-    assert o["edited"]["E60"] == "full" and o["edited"]["badges"] == []
-    assert o["capped"] == ["full", {"detail": 11, "active": 11}]                     # active never later than idle
+    assert o["edited"]["E60"] == "full" and o["edited"]["badges"][0][1] == "2"
+    assert o["edited"]["marks"] == []
+    assert o["capped"] == ["folded", {"detail": 14, "active": 12}]                     # active never later than idle
     assert o["max"] == ["full", {"detail": 18, "active": 12}]                       # nor than ACTIVE_MAX (a stored 15)
-    assert o["board13"] == ["folded", "full", "full"]
-    assert o["board155"] == ["folded", "full"]
-    assert o["board95"] == ["folded", "dot"]
+    assert o["board13"] == ["folded", "folded", "full"]
+    assert o["board155"] == ["folded", "folded"]
+    assert o["board95"] == ["folded", "folded"]
 
 
 @needs_node
 def test_no_layout_on_the_frames_or_mid_zoom(tmp_path):
-    """A moving live fix runs the frame loop: the marks move, nothing is re-sized or re-fanned. A zoom in progress
+    """A moving live fix runs the frame loop: the marks move, nothing is re-sized or re-placed. A zoom in progress
     (zoom events) changes nothing until its zoomend."""
     data = page_state()
     for m in data["map"]["markers"]:
@@ -205,7 +215,7 @@ out.far = [kind("E60"), L.band.detail, rm.host.classList.contains("cm-far")];   
     assert o["frames"] == [0, True, True]
     assert o["midzoom"] == [0, "folded"]
     assert o["zoomend"] == [1, "full"]
-    assert o["sameband"] == 1                                                       # same band: nothing laid out
+    assert o["sameband"] == 2                                   # rows in view (#1752): placed again for the new scale
     assert o["far"] == ["folded", False, True]
 
 
@@ -253,10 +263,10 @@ host.find("cm-btn")[0].fire("click"); out.recenter = [rm.userMoved, kind("E63"),
 """, page_state(bbox=AREA_BBOX))
     for w, h, z, e63, l31, e60 in o["sizes"]:
         assert 10.5 <= z <= 13, (w, h, z)
-        assert (e63, l31) == ("full", "full"), (w, h, z)
+        assert (e63, l31) == ("folded", "full"), (w, h, z)                             # E63 still in quarters: its mark
         assert e60 == "folded", (w, h, z)                                            # idle: still the badge
-    assert o["moved"] == ["dot", "dot"]
-    assert o["recenter"] == [False, "full", "full"]
+    assert o["moved"] == ["folded", "dot"]
+    assert o["recenter"] == [False, "folded", "full"]
 
 
 @needs_node
@@ -318,11 +328,11 @@ let draws = 0; const draw0 = L.draw.bind(L); L.draw = () => { draws++; draw0(); 
 setMap({ ...IN.map, incidents: [...IN.map.incidents, { ...p0, id: p0.id + 1, number: "26-999999", lat: 41.012, lon: -73.672 }] });
 out.calls = [rm.userMoved, ...both(), draws];                 // drawn once, in the band of the new frame
 """, data)
-    assert 11 <= o["auto"][0] < 12 and o["auto"][1:] == ["full", "full", "folded"]
-    assert o["moved"] == [True, "dot", "dot"]
-    assert o["recenter"][0] is False and o["recenter"][1] < 12 and o["recenter"][2:] == ["full", "full"]
-    assert o["moved2"] == ["dot", "dot"]
-    assert o["calls"] == [False, "full", "full", 1]
+    assert 11 <= o["auto"][0] < 12 and o["auto"][1:] == ["folded", "full", "folded"]    # E63 in quarters: its mark
+    assert o["moved"] == [True, "folded", "dot"]
+    assert o["recenter"][0] is False and o["recenter"][1] < 12 and o["recenter"][2:] == ["folded", "full"]
+    assert o["moved2"] == ["folded", "dot"]
+    assert o["calls"] == [False, "folded", "full", 1]
 
 
 def test_a_marker_carries_its_status_time():
@@ -342,20 +352,19 @@ def test_a_marker_carries_its_status_time():
 
 @needs_node
 def test_a_rig_just_made_active_is_full_for_a_minute(tmp_path):
-    """Below active_zoom (moved by hand): E63's status set 10 s ago (just dispatched): a full chip, L31's an hour ago: a
-    dot; an idle rig just set (E60) stays in its badge. When E63's minute runs out it is laid out again: a dot."""
+    """Below active_zoom (moved by hand): L31's status set 10 s ago: a full chip; an idle rig just set (E60) stays in its badge. When L31's minute runs out it is laid out again: a dot."""
     data = page_state()
     import time as _t
     now = data["now"] = _t.time()                    # (the page's clock starts here: the 50 s below are 50 s)
     for m in data["map"]["markers"]:
-        m["status_at"] = {"E63": now - 10, "E60": now - 5}.get(m["unit"], now - 3600)
+        m["status_at"] = {"L31": now - 10, "E60": now - 5}.get(m["unit"], now - 3600)
     o = run(tmp_path, SNAP + r"""
 zoomTo(9.5); out.fresh = snap(); out.timer = L.freshT ? L.freshT._idleTimeout : null;
-out.ring = cls("E63").some((c) => ["hl", "hot", "followed"].includes(c));
+out.ring = cls("L31").some((c) => ["hl", "hot", "followed"].includes(c));
 const real = Date.now; Date.now = () => real() + 51000;
 L.freshT._onTimeout(); out.later = snap(); out.timer2 = L.freshT;
 Date.now = real;
 """, data)
-    assert o["fresh"]["E63"] == "full" and o["fresh"]["L31"] == "dot" and o["fresh"]["E60"] == "folded"
+    assert o["fresh"]["L31"] == "full" and o["fresh"]["E60"] == "folded"
     assert 49_000 <= o["timer"] <= 50_100 and o["ring"] is False                    # no ring: only its size
-    assert o["later"]["E63"] == "dot" and o["timer2"] == 0
+    assert o["later"]["L31"] == "dot" and o["timer2"] == 0

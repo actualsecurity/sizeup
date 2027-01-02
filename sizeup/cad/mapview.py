@@ -18,8 +18,8 @@ Placement, by the unit's status role (data/cad_lists.json unit_statuses) and whe
     oos (out of service, unmanned)   at its home station, greyed ("oos")
     dispatched / '' (acknowledged)   at its home station with a dashed line to the incident
     enroute (responding)             at its home station with a dashed line to the incident
-    onscene (on location)            at the incident, fanned out around the pin
-    on an event, no home station     at the incident in the outer ring (outlined: not there yet)
+    onscene (on location)            at the incident (the maps: on the street at it, streetspot.py)
+    on an event, no home station     at the incident, marked ring 1 (outlined: not there yet)
     no home station, not on a call   not drawn; a fire unit is listed in "Station not set"
 
 Fire units (PCFD's and Rye Brook's apparatus: kinds in FIRE_KINDS, not mutual aid) are drawn by
@@ -88,6 +88,7 @@ MAX_SPEED_MS = 100.0            # m/s; faster is no fire apparatus (360 km/h): i
 EPOCH_MIN, EPOCH_MAX = 1e9, 1e10   # plausible epoch seconds (2001-2286): milliseconds (1.7e12) are refused
 RECENT_S = 6 * 3600.0           # cleared calls looked at for a return trip (the longest window allowed)
 AT_HOME_KM = 0.15               # an AVL fix this close to its station: in quarters (turnout counts)
+QUARTERS_STILL_MS = 2.0         # m/s: a fix faster than this near its firehouse is not in quarters yet (#1752)
 QUARTERS_GRACE_S = 20.0         # the in-quarters status set this soon after clearing is the release itself (#453), not
                                 # "back in quarters": the rig is still on its way home
 LOOK = {"free": "available", "oos": "oos", "dispatched": "dispatched", "enroute": "responding", "onscene": "onscene"}
@@ -149,8 +150,8 @@ def look_of(role: str | None) -> str:
     """A status role -> the marker's look: available (idle) | oos | dispatched | responding | onscene (active)."""
     return LOOK.get(role or "", ACTIVE_LOOK)
 SNIPPET = 160
-# Rigs decluttered by zoom (#376; drawn by cadmap.js): below detail_zoom an idle rig is a dot (two or more idle at one
-# firehouse: one count chip on its icon, "6": #384), below active_zoom an active one (on a call) a strong dot. Settings >
+# Rigs decluttered by zoom (#376; drawn by cadmap.js): below detail_zoom an idle rig away from a firehouse is a dot (in
+# quarters none is drawn: its firehouse's count, and from detail_zoom its row on a tap, #1752), below active_zoom an active one (on a call) a strong dot. Settings >
 # App > Console > General > Map display; the wall board (/monitor, read from across the room, always showing the whole area) has its own
 # pair. A map on its automatic frame (the area or the call, not moved by hand) keeps every active rig a full chip whatever
 # its zoom.
@@ -382,12 +383,12 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
     clear:    its latest cleared call (locate()): a recent one draws it on its way home
 
     Returns None (not drawn) or {unit, id, kind, icon (icon_of: #384), status, status_at, look,
-    place: station|incident|position|returning, group, lon, lat, ring: 0 (inner) | 1 (outer, not there yet), incident_id, incident_number,
+    place: station|incident|position|returning, group, lon, lat, ring: 0 | 1 (not there yet), incident_id, incident_number,
     line_to: [lon, lat] | None, station, home_line (the line is to its station: thin)}; a "returning" one on its way home
     also has returning_from (the call's number), return_ll (the call's point) and cleared_at (routes.py: its way home
     by road, #453); a "position"
     one also has its fix's at, age (s), stale, and heading / speed / source when the fix has them, and run (true)
-    while responding or returning."""
+    while responding or returning, and quarters (true) when an available or out of service rig stands at its own firehouse."""
     if is_placeholder(unit, lists):
         return None                                  # a department placeholder (DPT239): not apparatus, never drawn
     fire = is_fire(unit) if fire is None else fire
@@ -413,6 +414,10 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
             extra["age"] = round(max(0.0, now - fix["at"]), 1)
         if look == "responding" or (look == "available" and loc["on_road"]):
             extra["run"] = True                          # #1661: responding or returning: fire engine red on the maps
+        # #1752: in quarters (not drawn there): an available or out of service rig standing at its own firehouse
+        # (AT_HOME_KM). A sent rig we see is always drawn, and one still moving near the firehouse isn't in yet
+        if not loc["on_road"] and look in ("available", "oos") and not (fix.get("speed") or 0) >= QUARTERS_STILL_MS:
+            extra["quarters"] = True
         return dict(spec, place="position", group=f"unit:{unit['name']}", lon=loc["ll"][0], lat=loc["ll"][1],
                     line_to=inc_ll if going else None, at=fix["at"], stale=stale_position(fix, now), **extra)
     if incident is not None and inc_ll is not None and not held and (role == "onscene" or station is None or not fire):
@@ -492,15 +497,6 @@ def map_slice(units: list[dict], incidents: list[dict], role, firehouses: list[d
         ids = [m["incident_id"]] + [i for i in (u.get("incident_ids") or []) if i != m["incident_id"]]
         m["incident_numbers"] = [open_incs[i].get("number") or "" for i in ids if i in open_incs and open_incs[i].get("number")]
         markers.append(m)
-    # each group's members, in board order, numbered for fanning out around the anchor
-    groups: dict[str, list[dict]] = {}
-    for m in markers:
-        groups.setdefault(m["group"], []).append(m)
-    for g in groups.values():
-        for ring in (0, 1):
-            members = [m for m in g if m["ring"] == ring]
-            for k, m in enumerate(members):
-                m["slot"], m["of"] = k, len(members)
     pins = [{"id": i["id"], "number": i.get("number") or "", "status": i["status"], "emergency": bool(i.get("emergency")),
              "type": i.get("type") or "", "subtype": i.get("subtype") or "", "address": addrunit.shown(i.get("address") or "", i.get("unit") or ""),
              "lat": i["lat"], "lon": i["lon"]}

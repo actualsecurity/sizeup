@@ -22,7 +22,7 @@
     background: color-mix(in srgb, var(--bg) 90%, transparent); border: var(--bw) solid var(--warn); border-radius: var(--radius);
   }
 
-  /* rigs: a small chip in its status color, fanned out around the firehouse or the call */
+  /* rigs: a small chip in its status color (the station box's; on the map each is its vehicle, .rv) */
   .cm-rig {
     z-index: 3; min-block-size: 0; padding: var(--s-0) var(--s-1); font: 700 var(--fs-2xs)/var(--lh-2xs) var(--mono);
     border-radius: var(--radius-s); color: #fff; background: var(--c, var(--dim)); border: var(--bw) solid rgba(255, 255, 255, 0.8);
@@ -32,7 +32,7 @@
   .cm-rig .tag { font-size: calc(var(--fs-2xs) - 3px); margin-inline-start: var(--s-0); vertical-align: 2px; opacity: 0.9; }
   .cm-rig.look-oos { background: var(--line-strong); color: var(--text-2); border-color: rgba(255, 255, 255, 0.35); opacity: 0.75; }
   .cm-rig.look-oos .n { text-decoration: line-through; }
-  .cm-rig.outer { background: rgba(17, 19, 21, 0.88); color: color-mix(in srgb, var(--c) 55%, #fff); border: 2px dashed var(--c); }   /* dashed: not there yet */
+  .cm-rig.notyet { background: rgba(17, 19, 21, 0.88); color: color-mix(in srgb, var(--c) 55%, #fff); border: 2px dashed var(--c); }   /* dashed: not there yet */
   .cm-rig.at-position { border-radius: var(--s-2); box-shadow: 0 0 0 2px rgba(17, 19, 21, 0.85), 0 1px 6px rgba(0, 0, 0, 0.7); }
   .cm-rig.at-position::before { content: "◆ "; font-size: calc(var(--fs-2xs) - 3px); vertical-align: 1px; }
   .cm-rig.other { opacity: 0.55; }
@@ -58,16 +58,17 @@
      status color (active: larger, ringed; out of service: smallest, faint, a thin light ring), opening to its chip under the pointer;
      a firehouse's idle rigs one badge ("HQ · 6"); a rig in a badge hidden (its marker kept) */
   .cm-rig.act:not(.hl, .hot, .talking) { z-index: 4; }
+  .cm-rig.rv.at-position:not(.stale, .hl, .hot, .talking) { z-index: 5; }   /* #1752: a rig really seen is over a mark */
   .cm-rig.folded { display: none; }
   .cm-rig.rig-dot { padding: 0; inline-size: var(--s-2); block-size: var(--s-2); border-radius: 50%; font-size: 0; line-height: 0;
                     border-color: rgba(17, 19, 21, 0.85); box-shadow: 0 0 2px rgba(0, 0, 0, 0.7); }
   .cm-rig.rig-dot > *, .cm-rig.rig-dot::before { display: none; }
-  /* a dot on its own (on the road: a live fix, an estimate, on its way home; not fanned round a firehouse or a call,
-     whose icons and pins keep their taps) is a full target (#473): --ctl-sm across (24 px; 44 px on a coarse pointer) */
+  /* a dot on its own (on the road: a live fix, an estimate, on its way home; or on its spot at a call; one at a call's
+     point leaves the pin its taps) is a full target (#473): --ctl-sm across (24 px; 44 px on a coarse pointer) */
   .cm-rig.rig-dot.solo::after { content: ""; position: absolute; inset-block-start: 50%; inset-inline-start: 50%;
     inline-size: var(--ctl-sm); block-size: var(--ctl-sm); transform: translate(-50%, -50%); border-radius: 50%; }
   .cm-rig.rig-dot.act { inline-size: var(--s-3); block-size: var(--s-3); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(17, 19, 21, 0.85), 0 1px 4px rgba(0, 0, 0, 0.7); }
-  .cm-rig.rig-dot.act.outer { border: 2px dashed var(--c); }
+  .cm-rig.rig-dot.act.notyet { border: 2px dashed var(--c); }
   /* out of service: smaller and fainter than an idle dot, but a thin light ring keeps it findable on dark tiles */
   .cm-rig.rig-dot.look-oos { inline-size: calc(var(--s-1) * 1.5); block-size: calc(var(--s-1) * 1.5); opacity: 0.7;
                              border: 1px solid rgba(255, 255, 255, 0.55); box-shadow: 0 0 2px rgba(0, 0, 0, 0.8); }
@@ -86,6 +87,8 @@
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.7); cursor: pointer;
   }
   .cm-badge:hover { background: var(--panel); border-color: #fff; }
+  .cm-badge.none { min-inline-size: var(--s-5); block-size: var(--s-5); opacity: 0; }   /* #1752: none to send: for the keyboard */
+  .cm-badge.none:focus-visible { opacity: 0.6; }
   @media (pointer: coarse) { .cm-badge::after { content: ""; position: absolute; inset: calc(-1 * var(--s-2)); } }   /* a finger's target */
 
   /* #427: a rig drawn as the vehicle from overhead (cadmap.js V), the marker itself: a circle the vehicle's length
@@ -129,7 +132,7 @@
   :is(.cm-veh, .cm-vs) :is(.ln, .rg) { fill: none; stroke: rgba(0, 0, 0, 0.35); stroke-width: 0.6px; vector-effect: non-scaling-stroke; }
   :is(.cm-veh, .cm-vs) .rg { stroke: #D5DBE2; stroke-width: 0.8px; }
   /* not there yet (dispatched, responding): a dashed light edge; out of service: grey; a stale fix: hollow */
-  .cm-rig.rv:is(.outer, .enroute) .cm-veh .b { stroke: #fff; stroke-width: 2.5px; stroke-dasharray: 4 3; }
+  .cm-rig.rv:is(.notyet, .enroute) .cm-veh .b { stroke: #fff; stroke-width: 2.5px; stroke-dasharray: 4 3; }
   /* the aerial: a thin line until the map is close in (cadmap.js cm-near), then its rails, rungs and boom */
   :is(.cm-veh, .cm-vs) .hi, .cm-near .cm-veh .lo { display: none; }
   .cm-near .cm-veh .hi { display: inline; }
@@ -172,6 +175,29 @@
   .cm-rig.rv.at-position.run:not(.stale) .cm-veh .b { fill: #E8101C; stroke: #fff; stroke-width: 2px; }
   .cm-rig.rv.rig-dot.run { background: #E8101C; }
   .cm-rig.rv.rig-dot:hover > .lbl { display: block; }
+  /* #1752: in quarters, side by side: a narrow vehicle is the target (not the round one its neighbours would share), its
+     code written along it, turned --lr and ahead or behind by --side; out of service paler */
+  .cm-rig.rv.row { pointer-events: none; }
+  .cm-rig.rv.row .cm-veh { pointer-events: auto; }
+  .cm-rig.rv.row.look-oos { opacity: 0.55; }
+  .cm-rig.rv .lbl-row { inset-block-start: 50%; inset-inline-start: 50%;
+    transform: translate(-50%, -50%) rotate(var(--lr, 0deg)) translateX(calc(var(--side, 1) * (var(--L) / 2 + 2px + 50%))); }
+  .cm-rig.rv .lbl-row.lbl-back { border-inline-start: 0; border-inline-end: 2px solid var(--c, var(--dim)); }
+  /* #1752: one mark for rigs on top of one another, or dispatched and still in quarters: their codes, edged in the most
+     urgent status' color; lit up as a rig is */
+  .cm-group { z-index: 4; min-block-size: 0; padding: var(--s-0) var(--s-1); font: 700 var(--fs-2xs)/var(--lh-2xs) var(--mono);
+    color: #fff; background: rgba(17, 19, 21, 0.92); border: 2px solid var(--c, var(--dim));
+    border-radius: var(--radius-s); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7); cursor: pointer; white-space: nowrap; }
+  .cm-group:hover { background: var(--panel); border-color: var(--c, var(--dim)); filter: brightness(1.15); }
+  .cm-group .code { white-space: pre; }
+  .cm-group.other { opacity: 0.55; }
+  .cm-group.followed { outline: 2px solid var(--text); outline-offset: 2px; }
+  .cm-group.hl { z-index: 5; outline: 3px solid var(--text); outline-offset: 3px; }
+  .cm-group.hot { z-index: 5; outline: 4px solid var(--text); outline-offset: 5px; }
+  .cm-group.talking { z-index: 5; outline: 2px solid var(--ok); outline-offset: 1px; animation: cmtalk var(--pulse) ease-in-out infinite; }
+  .cm-group.talked { outline: 1px dashed var(--ok); outline-offset: 1px; }
+  @media (pointer: coarse) { .cm-group::after { content: ""; position: absolute; inset: calc(-1 * var(--s-2)); } }
+
   /* #1405: a person on the way to the firehouse in their own car: a figure (no vehicle, no status color), the rig they
      said beside it on the side placeLabels picked; an old place: hollow and faded, as a rig's */
   .cm-onway { z-index: 3; inline-size: var(--ctl-sm); block-size: var(--ctl-sm); min-block-size: 0; padding: 0; border: 0;
