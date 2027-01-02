@@ -146,3 +146,38 @@ def test_the_hubs_server_gives_its_own_data_to_a_signed_in_phone(tmp_path, monke
         assert status == 200 and [p["label"] for p in layer["points"]] == ["9", "243A"]
     finally:
         real.stop()
+
+
+TICK = [[20.0, 10.0], [20.0, 10.0001234567]]          # [[lon, lat] x2], as railassets.RailRef.ticks has them
+
+
+def with_line(trains, ticks):
+    trains.model = SimpleNamespace(ref=SimpleNamespace(ticks=ticks))
+
+
+def test_a_structure_has_its_line_across_the_tracks_where_the_hub_has_one():
+    v1, trains, _ = hub()
+    bare = listed(v1)
+    with_line(trains, {"243A": TICK})                   # the line loaded: "9" is away from it
+    status, _, _, _ = v1.respond("GET", f"{LIST}/rail-poles", "", {"Authorization": "x"})
+    body = get(v1, f"{LIST}/rail-poles")[1]
+    fits("LayerPoints", body)
+    nine, other = body["points"]
+    assert status == 200 and "tick" not in nine
+    assert other["tick"] == [{"lat": 10.0, "lon": 20.0}, {"lat": 10.000123, "lon": 20.0}]
+    now = listed(v1)
+    assert now["rail-poles"]["version"] != bare["rail-poles"]["version"]
+    assert now["rail-mileposts"]["version"] == bare["rail-mileposts"]["version"]
+    with_line(trains, {"243A": TICK})                   # built again from the same data: the same version
+    assert listed(v1) == now
+    with_line(trains, {"243A": [TICK[0], [20.0, 10.0002]]})
+    assert listed(v1)["rail-poles"]["version"] != now["rail-poles"]["version"]
+
+
+@pytest.mark.parametrize("bad", [[[20.0, 10.0]], [[20.0, 10.0], [20.0]], [[20.0, 10.0], ["x", 10.0]],
+                                 [[20.0, 10.0], [20.0, float("nan")]], [[20.0, 10.0], [200.0, 95.0]], None])
+def test_a_line_that_cant_be_read_leaves_the_point(bad):
+    v1, trains, _ = hub()
+    with_line(trains, {"243A": bad, "9": TICK})
+    nine, other = get(v1, f"{LIST}/rail-poles")[1]["points"]
+    assert "tick" in nine and "tick" not in other and other["label"] == "243A"

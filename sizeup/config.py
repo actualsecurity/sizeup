@@ -618,8 +618,8 @@ def _mobile(data: dict, role: str) -> dict:
         return {}
     if role == "station":
         raise ConfigError("[mobile]: the hub's section, not a station's")
-    mo = _take(data["mobile"], "mobile", {"enabled", "features", "max_requests", "max_streams", "critical_alerts", "clients", "apple_team_id",
-                                          "apple_bundle_ids", "android_package", "android_sha256", "map_box"})
+    mo = _take(data["mobile"], "mobile", {"enabled", "features", "features_on", "max_requests", "max_streams", "critical_alerts", "clients",
+                                          "apple_team_id", "apple_bundle_ids", "android_package", "android_sha256", "map_box"})
     enabled = mo.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("mobile.enabled: true or false")
@@ -636,6 +636,9 @@ def _mobile(data: dict, role: str) -> dict:
     features = mo.get("features", [])
     if not isinstance(features, list) or not all(f in MOBILE_FEATURES for f in features):
         raise ConfigError(f"mobile.features: a list of {', '.join(MOBILE_FEATURES)}")
+    also = mo.get("features_on", [])                       # (joined to the list in _mobile_with_env)
+    if not isinstance(also, list) or not all(f in MOBILE_FEATURES for f in also):
+        raise ConfigError(f"mobile.features_on: a list of {', '.join(MOBILE_FEATURES)}")
     if "media" in features and "auth" not in features:
         raise ConfigError('mobile.features: "media" (recordings) needs "auth", the app\'s sign-in')
     if "listen" in features and "media" not in features:
@@ -716,6 +719,18 @@ def _mobile_env() -> dict:
     return out
 
 
+def _joined(named: list, also: list) -> list:
+    """The features to run: `named` (the environment's list, else the file's) with those this version switches on itself
+    (`also`, [mobile] features_on), so a feature goes on by merging it, no parameter to change. "-name" in `named` takes
+    one out, wherever it came from: the way to stop a feature without a release. Without "auth" in `named` the app is not
+    in use, and nothing is added."""
+    out = {x[1:] for x in named if x.startswith("-") and x[1:] in MOBILE_FEATURES}
+    on = [x for x in named if x[1:] not in out or not x.startswith("-")]        # (an unknown "-name" stays, and is said)
+    if "auth" in on and "auth" not in out:
+        on += [x for x in also if x not in on]
+    return [x for x in on if x not in out]
+
+
 def _runnable(named: list, check) -> tuple[list, list]:
     """(the features of `named` that can run together, in its order; why each other one is left out). A name this version
     doesn't know (a later version's, after going back one) or one whose needed partner is not on costs that feature
@@ -776,6 +791,11 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
         if "site_info" in features and "documents" not in features:
             raise ConfigError('mobile.features "site_info" needs "documents" there')
         return mobile
+    section = data.get("mobile", {})
+    also = section.get("features_on", []) if isinstance(section, dict) else []
+    if also:
+        _mobile(data, role)                                # the file's own values first: a bad one is said as it stands
+        data = {**data, "mobile": {**section, "features": _joined(section.get("features", []), also)}}
     mobile = checked(data)
     if role != "hub":
         return mobile
@@ -798,7 +818,7 @@ def _mobile_with_env(data: dict, role: str, prealert_on: bool) -> dict:
             return checked({**data, "mobile": {**data.get("mobile", {}), **over}})
         left: list = []
         if "features" in env:
-            on, left = _runnable(env["features"], with_env)
+            on, left = _runnable(_joined(env["features"], also), with_env)
             merged = with_env(on)
         else:
             merged = with_env()
