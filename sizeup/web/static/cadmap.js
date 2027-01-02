@@ -198,8 +198,10 @@ window.CadMap = (() => {
     const incs = (typeof cad !== "undefined" && cad && cad.state && cad.state.incidents) || [];
     return incs.some((i) => i.id === m.incident_id && (i.assignments || []).some((a) => a.name === m.unit && !a.cleared_at && a.unconfirmed));
   }
-  // a rig drawn on the move: a live fix with speed, an estimate on its way (never pushes a mark: it passes)
-  const moving = (rec) => (rec.m.place === "position" ? rec.m.speed >= STILL_MS : !!(rec.m.est && rec.moving));
+  // a rig drawn on the move: a live fix with speed (an old one stands still, whatever its last speed), an estimate on
+  // its way (never pushes a mark: it passes)
+  const moving = (rec) => (rec.m.place === "position" ? rec.m.speed >= STILL_MS && !rec.el.classList.contains("stale")
+    : !!(rec.m.est && rec.moving));
   // the words of a mark for these codes, the first the one to show: "E1", "E1 · L1", from three "E1 +2"
   const markWords = (codes) => (codes.length < 3 ? codes.join(" · ") : `${codes[0]} +${codes.length - 1}`);
   // s left of an active rig's FRESH_S since its status changed (0: not fresh); the hub's status_at, on the hub's clock

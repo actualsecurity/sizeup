@@ -86,7 +86,8 @@ def server(live, stale):
     for name in RIGS:
         c.unit_status(ids[name], {"status": "OL", **OP})
     for name in (*live, *stale):
-        c._feed_position({"unit": name, "lat": pin[1], "lon": pin[0], "speed": 0.0, "source": "test",
+        c._feed_position({"unit": name, "lat": pin[1], "lon": pin[0], "source": "test",
+                          "speed": 12.0 if name in stale else 0.0,      # (its signal lost on the move: drawn standing)
                           "at": c.clock() - (POSITION_STALE_S + 200 if name in stale else 0)})
     scene = {"timezone": "America/New_York", "home": {"center": [pin[1], pin[0]], "zoom": 16.3},
              "glyphs": "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"}
