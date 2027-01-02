@@ -30,6 +30,12 @@
       "asOf": 1798003600
     },
     "test": {
+      "calls": [{"id": "412", "type": "TEST · Structure fire", "address": "100 Example Ave", "isEmergency": true,
+                 "opened": 1798000000, "answer": "To station", "coming": 4, "isGoing": true}],
+      "more": 0,
+      "asOf": 1798000060
+    },
+    "test_no_call": {
       "calls": [{"id": "", "type": "TEST", "address": "", "isEmergency": false, "opened": 0, "answer": "",
                  "isGoing": false}],
       "more": 0,

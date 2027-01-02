@@ -272,7 +272,7 @@ CARD_STATES = json.loads((V1 / "examples" / "LockScreenCard.json").read_text(enc
 
 def test_the_cards_examples_are_the_states_schema_and_fit_apples_limit():
     schema = load("schemas/CardState.yaml")
-    assert set(CARD_STATES["states"]) == {"one_call", "two_calls", "mayday", "closed", "test"}
+    assert set(CARD_STATES["states"]) == {"one_call", "two_calls", "mayday", "closed", "test", "test_no_call"}
     for name, state in CARD_STATES["states"].items():
         assert not errors(schema, state), name
         assert len(json.dumps({**state, **CARD_STATES["attributes"]}, ensure_ascii=False).encode()) < 1024, name

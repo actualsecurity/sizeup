@@ -1080,7 +1080,11 @@ two calls, a mayday, closed and TEST, and is read by the hub's tests and (vendor
   a field it doesn't know, so an older app shows a newer state without it. A missing needed field or a changed type
   makes iOS drop the whole update: never remove or retype one.
 - Only an app that registers a token is sent anything, and the first such version already reads all of the above.
-- `closed`: `event` `end` with no calls, `dismissal-date` past. TEST: as the example; keep `alarm` if one stands.
+- `closed`: `event` `end` with no calls, `dismissal-date` past.
+- TEST (card-test): the card's real content with `TEST · ` in front of each call's `type` (the whole cut to 60); a
+  standing `alarm` stays. With no call open, one line of `type` `TEST`, no address, `opened` 0 (`test_no_call`). The
+  real state follows after 20 s; the TEST one goes stale after 60 s. The app takes either for a test and replaces it at
+  once on real news (address, mayday, a second call, all clear, closed).
 - The app's own updates keep the last `rigs` it was sent. The rigs line shows when one call is open.
 
 **Limits.** iOS ends a Live Activity after 8 h (gone from the lock screen within 12); opening the app starts a new one.
