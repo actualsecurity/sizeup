@@ -25,7 +25,9 @@ import re
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -71,6 +73,8 @@ class Sns:
         self.endpoint = (endpoint or f"https://sns.{self.region}.amazonaws.com").rstrip("/") + "/"
         self._idle: list[tuple[float, http.client.HTTPConnection]] = []      # (since when, the connection)
         self._idle_lock = threading.Lock()
+        u = urllib.parse.urlsplit(self.endpoint)
+        self._proxied = bool(urllib.request.getproxies().get(u.scheme)) and not urllib.request.proxy_bypass(u.hostname)
 
     def _new(self) -> http.client.HTTPConnection:
         u = urllib.parse.urlsplit(self.endpoint)
@@ -90,11 +94,12 @@ class Sns:
             pass
         return False
 
-    def _take(self) -> http.client.HTTPConnection:
+    def _take(self) -> http.client.HTTPConnection | None:
+        """An idle connection SNS has not closed; None: there is none."""
         while True:
             with self._idle_lock:
                 if not self._idle:
-                    return self._new()
+                    return None
                 at, conn = self._idle.pop()
             if time.monotonic() - at < KEPT_S and self._open(conn):
                 return conn
@@ -110,6 +115,8 @@ class Sns:
     def warm(self, n: int, every_s: float) -> None:
         """Called every every_s: n connections stay open, each replaced before it is too old to use. Asks SNS nothing."""
         aws._outbound("sns", self.endpoint)
+        if self._proxied:
+            return
         with self._idle_lock:
             old = [x for x in self._idle if time.monotonic() - x[0] >= KEPT_S - every_s]
             missing = n - len(self._idle) + len(old)
@@ -124,14 +131,35 @@ class Sns:
             conn.close()
 
     def _ask(self, data: bytes, headers: dict) -> tuple[int, bytes]:
-        """One request, one answer. Never sent again here: no answer may mean it was taken (the caller's to decide)."""
-        conn = self._take()
+        """One request, one answer. A kept connection that breaks while the request is being written: SNS can't have all
+        of it, so it goes again on a new one. Once it is written, no answer may mean it was taken: never again here (the
+        caller decides, and knows about the sound)."""
+        if self._proxied:                              # (as ever: a connection of its own, by urllib)
+            try:
+                with urllib.request.urlopen(urllib.request.Request(self.endpoint, data, headers, method="POST"),
+                                            timeout=self.timeout) as r:
+                    return r.status, r.read(1 << 20)
+            except urllib.error.HTTPError as e:
+                return e.code, e.read(8192)
+        path, conn = urllib.parse.urlsplit(self.endpoint).path, self._take()
+        if conn is not None:
+            try:
+                conn.request("POST", path, data, headers)
+            except (ConnectionError, ssl.SSLError):
+                conn.close()
+                conn = None
+            except BaseException:
+                conn.close()
+                raise
         try:
-            conn.request("POST", urllib.parse.urlsplit(self.endpoint).path, data, headers)
+            if conn is None:
+                conn = self._new()
+                conn.request("POST", path, data, headers)
             r = conn.getresponse()
             raw = r.read(1 << 20)
         except BaseException:
-            conn.close()
+            if conn is not None:
+                conn.close()
             raise
         if r.will_close or not r.isclosed():
             conn.close()

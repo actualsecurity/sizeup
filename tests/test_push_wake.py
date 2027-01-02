@@ -160,7 +160,8 @@ def test_wakes_during_a_look_are_one_more_look_and_none_is_lost(hub):
 
 
 def test_the_changes_of_one_step_are_read_as_one(hub, timing):
-    """(A new alert waits for nothing: tests/test_push_first.py.) The test says when the quiet has passed, so it does not matter how long the machine takes between the commits."""
+    """(A new alert waits for nothing: tests/test_push_first.py.) The test says when the quiet has passed, so it does
+    not matter how long the machine takes between the commits."""
     timing(settle=1234.5, at_most=7200.0)
     settling, quiet = threading.Event(), threading.Event()
 

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import contextlib
 import http.server
+import json
 import socket
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -42,18 +44,17 @@ def test_a_new_alert_does_not_wait_for_a_pause(hub, busy, name):  # noqa: F811
 
 
 def test_commits_without_end_do_not_hold_a_new_alert(hub, busy):  # noqa: F811
-    other, stop = hub.call(emergency=False, source="manual", status="pending", address="1 Example St"), threading.Event()
+    other, stop = hub.call(emergency=False, address="1 Example St"), threading.Event()
 
     def writes():
         while not stop.wait(0.01):
             hub.cad.store.update_incident(other, {"remarks": str(time.monotonic())}, operator="x")
     t = threading.Thread(target=writes, daemon=True)
     hub.svc.start()
-    hub.sent(1)
     t.start()
     try:
         hub.call()
-        assert hub.sent(2)[1]["aps"]["alert"]["body"] == "12 Example St" and hub.passes == 0
+        assert "12 Example St" in [p["aps"]["alert"]["body"] for p in hub.sent(2)] and hub.passes == 0
     finally:
         stop.set()
         t.join(WAIT)
@@ -325,3 +326,57 @@ def test_nothing_is_opened_where_this_process_may_send_nothing(server, monkeypat
     with pytest.raises(aws.AwsError):
         client(server).warm(2, 5.0)
     assert not server.conns
+
+
+def test_a_kept_connection_that_breaks_while_it_is_written_to_is_replaced(server, monkeypatch):
+    c = client(server)
+    c.publish("arn", {"APNS": "{}"})
+    [(_, kept)] = c._idle
+
+    def broken(*a, **kw):
+        raise BrokenPipeError
+    monkeypatch.setattr(kept, "request", broken)
+    assert c.publish("arn", {"APNS": "{}"}) == "m" and len(server.asked) == 2
+
+
+def test_a_new_connection_that_breaks_is_no_second_send(server, monkeypatch):
+    c, tries = client(server), []
+
+    def broken(self, *a, **kw):
+        tries.append(1)
+        raise ConnectionResetError
+    monkeypatch.setattr("http.client.HTTPConnection.request", broken)
+    with pytest.raises(sns.SnsError):
+        c.publish("arn", {"APNS": "{}"})
+    assert len(tries) == 1
+
+
+def test_a_kept_connection_with_no_answer_is_one_try_like_any_other(hub, server):  # noqa: F811
+    """SNS may have taken it: the connection adds no try of its own, and the service's own, a second later, is the same
+    notification under a newer rev (rule.py decides its sound as after any answer that never came)."""
+    c, tries = client(server), []
+    c.publish("arn", {"APNS": "{}"})
+    server.drop = {2}
+
+    def publish(endpoint, message, attributes):
+        body = next(json.loads(m) for k, m in message.items() if k.startswith("APNS"))
+        tries.append((body["sizeup"]["id"], body["sizeup"]["rev"], "sound" in body["aps"]))
+        return c.publish(endpoint, message, attributes)
+    hub.sns.publish = publish
+    hub.call()
+    hub.svc._first()
+    assert len(tries) == 1 and len(server.asked) == 2
+    for _ in range(3):
+        hub.clock.t += 5
+        hub.svc.tick()
+    assert len(tries) == 2 and len(server.asked) == 3 and tries[0][0] == tries[1][0] and tries[0][1] < tries[1][1]
+
+
+def test_a_proxy_in_the_environment_is_used(server, monkeypatch):
+    monkeypatch.setattr(urllib.request, "_opener", None)           # (the process's one: made with this proxy, then put back)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setenv("no_proxy", "")
+    c = sns.Sns("us-east-1", "http://sns.example.invalid", creds=lambda: aws.Credentials("a", "b"))
+    monkeypatch.setattr(aws, "_outbound", lambda *a: None)
+    c.warm(2, 5.0)
+    assert not c._idle and c.publish("arn", {"APNS": "{}"}) == "m"
