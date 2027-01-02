@@ -1240,7 +1240,7 @@ class Copies:
             if over < 0:
                 self._lead.pop(key, None)
                 if not have:
-                    return say(None, f"about the same: {lead:.1f} {unit} apart, {n} transmissions")
+                    return say(None, f"about the same: {abs(lead):.1f} {unit} apart, {n} transmissions")
                 if lead <= 0:
                     back = _versus(win, have, top, path)[0]
                     return say(have, (f"{back:.1f} {unit} ahead" if back > 0 else f"about the same as {top}")
