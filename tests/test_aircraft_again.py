@@ -171,3 +171,159 @@ def test_past_the_realarm_time_it_is_a_new_alarm(hub):
     hub.clock.t += A.REALARM_S
     sky.heard()
     assert len(hub.cad.alarms.history()) == 2
+
+
+# -- ntfy: one word in ten minutes, and the last one is right -----------------------------------------------------------
+
+class Push:
+    """The alarm's notifier, kept: (when, title, priority)."""
+    enabled = True
+
+    def __init__(self, clock):
+        self.clock, self.got = clock, []
+
+    def send(self, title, body, priority=3, tags=(), click="", who=None, actions=(), done=None):
+        self.got.append((self.clock.t, title, priority, body, who))
+        return True
+
+
+class Loud(Sky):
+    """The watch with ntfy's alarm push on, and what was held back looked at each time."""
+
+    def __init__(self, hub, push=None):
+        super().__init__(hub)
+        self.push = push or Push(hub.clock)
+        cad = hub.cad
+        cad.alarms.notifier = self.push
+        self.ly.on_emergency = cad.alarms.on_aircraft
+        self.ly.on_clear = cad.alarms.aircraft_cleared
+
+    def feed(self, planes, s):
+        for _ in range(int(s // 5)):
+            super().feed(planes, 5)
+            self.hub.cad.alarms.aircraft_due()
+
+    def words(self):
+        """(ntfy's first word of each title, priority)."""
+        return [(t.split(":")[0], p) for _, t, p, _, _ in self.push.got]
+
+
+ON, AGAIN, LOST = ("AIRCRAFT EMERGENCY", 5), ("Heard again", 5), ("No longer heard", 2)
+
+
+def test_ntfy_says_heard_again_ten_minutes_on_with_sound_and_the_same_aircraft(hub):
+    sky = Loud(hub)
+    sky.heard()
+    sky.silent()
+    assert sky.words() == [ON, LOST]
+    sky.heard(30)                                                 # just told it was lost: held
+    assert sky.words() == [ON, LOST]
+    sky.heard(rule.RESOUND_S)
+    assert sky.words() == [ON, LOST, AGAIN]
+    (_, first, _, _, who), (_, again, _, body, who2) = sky.push.got[0], sky.push.got[-1]
+    assert again == f"Heard again: {first}" and who2["units"] == who["units"] and body.startswith("heard again, as of ")
+
+
+def test_ntfy_what_was_held_and_is_no_longer_true_is_never_said(hub):
+    sky = Loud(hub)
+    sky.heard()
+    sky.silent()
+    sky.heard(rule.RESOUND_S)                                     # ... "heard again" said: the clock starts over
+    sky.silent(90)
+    sky.heard(rule.RESOUND_S)
+    assert sky.words() == [ON, LOST, AGAIN]
+
+
+def test_ntfy_the_last_word_is_right_when_it_stays_lost(hub):
+    sky = Loud(hub)
+    sky.heard()
+    sky.silent()
+    sky.heard(rule.RESOUND_S)
+    sky.silent(90)
+    assert sky.words() == [ON, LOST, AGAIN]
+    sky.silent(rule.RESOUND_S)
+    assert sky.words() == [ON, LOST, AGAIN, LOST]
+
+
+def test_ntfy_over_thirty_minutes_of_a_two_minute_cycle(hub):
+    hub.phone()
+    sky = Loud(hub)
+    start = hub.clock.t
+    while hub.clock.t - start < 1800:                             # (lost takes 120 s of silence)
+        sky.heard(15)
+        sky.silent(125)
+    got = [(t - start, w) for (t, *_), w in zip(sky.push.got, sky.words())]
+    assert len(got) <= 4 and [w for _, w in got][:2] == [ON, LOST]
+    assert all(b - a >= rule.RESOUND_S for (a, _), (b, _) in zip(got[1:], got[2:]))
+    assert sum(sounds(hub)) <= 3                                  # the app's: one in ten minutes
+    print("ntfy", got, "app", len(hub.sns.sent), "sounds", sum(sounds(hub)))
+    sky.silent(rule.RESOUND_S + 60)
+    assert sky.words()[-1] == LOST
+
+
+def test_ntfy_restart_between_lost_and_heard_again(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    sky.silent()
+    hub.svc.store.close()
+    hub.svc = hub.make()
+    after = Loud(hub, sky.push)
+    after.heard(30)
+    assert after.words() == [ON, LOST]                            # still held, across the restart
+    after.heard(rule.RESOUND_S)
+    assert after.words() == [ON, LOST, AGAIN] and len(hub.cad.alarms.history()) == 1
+
+
+def test_a_restart_while_it_is_still_on_raises_no_second_alarm(hub):
+    sky = Loud(hub)
+    sky.heard()
+    after = Loud(hub, sky.push)
+    after.heard()
+    assert after.words() == [ON] and alarm(hub)["ended_at"] is None
+
+
+def test_a_failing_ntfy_holds_nothing_up(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    sky.push.send = lambda *a, **kw: (_ for _ in ()).throw(OSError("down"))
+    sky.silent()
+    assert alarm(hub)["ended_at"] and last(hub)[0] == GONE
+    sky.heard()
+    assert alarm(hub)["ended_at"] is None and last(hub)[0] == NEAR
+
+
+def test_out_of_the_area_and_still_squawking_is_never_ended(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    for _ in range(30):
+        sky.feed(squawking(lat=41.35, t=hub.clock.t + 5).planes, 5)
+    a = alarm(hub)
+    assert a["ended_why"].startswith("ADS-B: left the area, still squawking 7700 · ") and "900 ft" in a["ended_why"]
+    assert sky.words()[-1] == ("Left the area, still squawking 7700", 2)
+    assert alert_of(hub)[0] == "Aircraft emergency: left the area" and alert_of(hub)[1].startswith("Still squawking 7700 · ")
+    said = " ".join([*sky.push.got[-1][1:4:2], *alert_of(hub), prealert(hub)["status"] and ""])
+    assert "ended" not in said.lower()
+    sky.heard(rule.RESOUND_S)
+    assert alarm(hub)["ended_at"] is None and sky.words()[-1] == AGAIN and len(sky.words()) == 3
+
+
+def test_a_squawk_changed_is_said_at_once_even_just_after_lost_and_heard_again(hub):
+    sky = Loud(hub)
+    sky.heard()
+    sky.silent()
+    sky.heard(rule.RESOUND_S)
+    for _ in range(20):
+        sky.feed(squawking(squawk="1200", t=hub.clock.t + 5).planes, 5)
+    assert sky.words()[-1] == ("Ended", 3)
+
+
+def test_back_above_the_push_ceiling_is_on_again(hub):
+    sky = Loud(hub)
+    sky.heard()
+    sky.silent()
+    sky.ly.watch_ceiling_ft = 10000
+    sky.heard(30, alt=30000)
+    assert alarm(hub)["ended_at"] is None

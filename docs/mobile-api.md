@@ -1174,6 +1174,10 @@ Only a squawk changed or a landing is said as ended; an ending for want of heari
 and altitude last heard. The same emergency heard again within 30 minutes of that, a restart in between or not, is the
 same alarm on again: `ended_at` is gone, an acknowledgement its ending made is taken back (never a person's), and the
 app's alert is rewritten, with its sound only when the phone last heard it 10 minutes ago or more (as a call reopened).
+An aircraft still showing an emergency code outside the watched area is never "ended": "left the area, still squawking
+7700", with its place, altitude and time, and on again when heard inside. ntfy follows along: a real end at once; "No
+longer heard", "Left the area" (both silent) and "Heard again" together at most one message in 10 minutes per alarm,
+and what was held back is said when that is over if it still differs from the last message.
 
 ## 5. Audio, video and maps
 

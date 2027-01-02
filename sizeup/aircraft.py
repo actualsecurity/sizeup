@@ -2069,6 +2069,7 @@ class AircraftLayer:
         self.watch = bool(watch)
         self.on_emergency: Callable[[dict], object] | None = None
         self.on_clear: Callable[[dict, object, str], None] | None = None
+        self.on_tick: Callable[[], None] | None = None          # each turn, feeds or none: what was held back (#1467)
         self.on_again: Callable[[dict, float], object] | None = None      # (event, within s) -> the alarm reopened
         self.emerg: dict[str, dict] = {}            # key (hex:code) -> {event, alarm, since, seen}
         self.ended: dict[str, float] = {}           # key -> when it ended (no re-alarm within REALARM_S)
@@ -2349,6 +2350,11 @@ class AircraftLayer:
         feeds nor our receiver nor the map; its answer is combined on the next turn (it wakes the loop)."""
         try:
             self._tick(parallel)
+            if self.on_tick is not None:
+                try:
+                    self.on_tick()
+                except Exception as e:  # noqa: BLE001 - the layer goes on
+                    self.log(f"aircraft: tick: {type(e).__name__}: {e}")
         finally:
             with self._fresh:
                 self._ticks += 1
@@ -2723,7 +2729,8 @@ class AircraftLayer:
             key = f"{ac.hex}:{code}"
             if key not in self.emerg and key not in self.shown and not self._confirmed(key, t, code, meaning, now):
                 continue                         # one message so far: never an alarm on one garbled decode (#1070)
-            if self._above(ac.altitude_ft) and key not in self.emerg:
+            if self._above(ac.altitude_ft) and key not in self.emerg \
+                    and now - self.ended.get(key, -1e18) >= REALARM_S:      # (one alarmed and back up there: on again)
                 above[key] = (t, code, meaning)  # above the push ceiling: shown (the map, the Intel page), never pushed
                 continue
             seen[key] = (t, code, meaning)       # (one alarmed that climbs over the ceiling stays alarmed: never ended
@@ -2811,8 +2818,15 @@ class AircraftLayer:
             self.ended[key] = now
             t = self.tracks.tracks.get(cur["event"]["hex"])
             if t is not None and t.plane.seen <= STALE_S:
-                sq = t.plane.squawk
-                why = f"squawk ended (now {sq})" if sq else "emergency ended"
+                sq, last = t.plane.squawk, cur["event"]
+                if t.plane.emergency_text and nm(ARP[0], ARP[1], t.plane.lat, t.plane.lon) > self.radius_nm:
+                    # still an emergency, only out of the area watched: never "ended"
+                    code = sq if sq in EMERGENCY_SQUAWKS else t.plane.emergency
+                    why = "left the area, still " + (f"squawking {sq}" if sq in EMERGENCY_SQUAWKS else "reporting an emergency")
+                    cur["event"] = {**self._event(t, code, t.plane.emergency_text), "code": last.get("code"),
+                                    "key": last.get("key")}
+                else:
+                    why = f"squawk ended (now {sq})" if sq else "emergency ended"
             else:
                 why = "landed" if cur["event"].get("alt") == "ground" else "no longer reported"
             if cur["alarm"] is not None and self.on_clear is not None:

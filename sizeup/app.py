@@ -1148,7 +1148,6 @@ class App:
         # squawk_topic "intel"), else the alarm's (the alerts topic, as before); its end the same way
         from sizeup.intel.airport import wire_squawks
         wire_squawks(self.aircraft, self.cad.alarms, self.cad.intel, forwarding=self.forwarding)
-        self.aircraft.on_again = lambda ev, within: None if self.forwarding() else self.cad.alarms.aircraft_again(ev, within)
         # ... and an airport pre-alert in the queue with everything known about the aircraft (#235): HPN ATC's kind
         # (#233, sizeup/cad/airport_alerts.py, source "adsb"), one per emergency, beside its alarm. The API feeds are
         # read for the watch only on the CAD of record: a station forwarding to the hub leaves that to the hub.

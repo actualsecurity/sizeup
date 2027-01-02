@@ -429,6 +429,7 @@ def ended(a: dict) -> dict | None:
         note = str(a.get("note") or "")
         if code == "ended" and a.get("category") == "squawk":     # (intel/airport.py end_words: never "cleared" unsaid)
             code = "lost" if "no longer reported" in note.lower() else \
+                "left" if note.lower().startswith("left the area") else \
                 "cleared" if note.lower().startswith(("squawk cleared", "emergency cleared")) else "ended"
         elif code == "ended" and note in ("", "possibly cancelled"):   # ("disregard", "unfounded": intel/engine.py)
             code = "called_off"

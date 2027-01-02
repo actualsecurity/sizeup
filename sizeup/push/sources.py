@@ -435,12 +435,17 @@ def _squawk(r: dict, out: Read) -> Alert:
     at, ended = float(r["created_at"]), ended_at is not None
     # not heard any more is not known to be over: the words say no more than that
     lost = ended and note.startswith("ADS-B: no longer reported")
+    left = ended and note.startswith("ADS-B: left the area")         # (still an emergency: never "ended")
     title = ("DRILL: " if r["drill"] else "") + ("Aircraft emergency: no longer heard" if lost else
+                                                 "Aircraft emergency: left the area" if left else
                                                  "Aircraft emergency ended" if ended else "Aircraft emergency near HPN")
     try:
         if lost:
             last = note.partition(" · ")[2]
             how = last[:1].upper() + last[1:] if last else f"Not heard as of {_hm(ended_at)}"
+        elif left:
+            still = note.partition(", ")[2]
+            how = still[:1].upper() + still[1:]
         else:
             how = how_ended({"status": "ended", "note": note, "outcome_at": ended_at}) if ended else ""
         body = _cut(" · ".join(x for x in (how, _line(r["text"], 600) or str(r["subject"]).capitalize()) if x), BODY_MAX)

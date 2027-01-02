@@ -19,4 +19,4 @@ aircraft:
   fix_at: 1789999999.1
   trail: [[-73.67, 41.01], [-73.68, 41.03]]
 credits:
-  - {text: "adsb.fi open data", url: "https://adsb.fi", licence: "personal, non-commercial use only", licence_url: "https://github.com/adsbfi/opendata"}
+  - {text: "adsb.fi open data", url: "https://data.example.org", licence: "personal, non-commercial use only", licence_url: "https://data.example.org/licence"}

@@ -388,10 +388,13 @@ def end_words(why: str) -> str:
         return "Squawk cleared" + why[len("squawk ended"):]          # "Squawk cleared (now 1200)"
     if why == "emergency ended":
         return "Emergency cleared"
+    if why.startswith("left the area"):
+        return "L" + why[1:]                                          # (still an emergency: never "ended")
     return f"Ended: {why}"
 
 
-def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: bool = False, ended: str = "") -> dict:
+def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: bool = False, ended: str = "",
+                   again: bool = False) -> dict:
     """An emergency squawk's push (#1070, engine.squawk), the PD layout: the title says what (the squawk's meaning) and
     who; line 1 where (its fix from HPN), line 2 the time and level, line 3 the aircraft: callsign (type) · altitude ·
     speed · distance from HPN · phase and runway. Changed: "now <code>" (re-pushed once per change); ended (the watch's
@@ -402,7 +405,9 @@ def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: b
     ac = e.aircraft or {}
     who = str(ac.get("callsign") or ac.get("reg") or ac.get("hex") or "aircraft")
     meaning = str(ac.get("meaning") or "emergency")
-    what = (end_words(ended) if cleared else ("now " if changed else "") + meaning)
+    lost, left = ended == "no longer reported", ended.startswith("left the area")      # (silent, never "ended")
+    what = ("No longer heard" if lost else end_words(ended) if cleared else
+            f"Heard again: {meaning}" if again else ("now " if changed else "") + meaning)
     title = " · ".join(x for x in (pack_label, what[:1].upper() + what[1:], who) if x)
     bits = [who + (f" ({ac['type']})" if ac.get("type") else "")]
     if isinstance(ac.get("alt"), (int, float)):
@@ -415,10 +420,11 @@ def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: b
         bits.append(str(ac["phase"]) + (f" {ac['rwy']}" if ac.get("rwy") else ""))
     when = datetime.fromtimestamp(e.first_at, tz).strftime("%H:%M") if e.first_at else ""
     where = e.label_full or AIRPORT_LABEL
-    body = "\n".join(x for x in (where, " · ".join(x for x in (when, "ended" if cleared else e.level) if x),
+    body = "\n".join(x for x in (where, " · ".join(x for x in (when, "not heard" if lost else "left the area" if left else
+                                                        "ended" if cleared else e.level) if x),
                                  " · ".join(bits)) if x)
     click = f"{public_url.rstrip('/')}/radio?view=all&intel={quote(str(e.id))}" if public_url and e.id is not None else ""
-    return {"title": title, "body": body, "tags": ["rotating_light", "airplane"], "priority": 3 if cleared else 5,
+    return {"title": title, "body": body, "tags": ["rotating_light", "airplane"], "priority": 2 if lost or left else 3 if cleared else 5,
             "click": click}
 
 
@@ -430,7 +436,8 @@ def wire_squawks(layer, alarms, intel, forwarding=lambda: False) -> None:
       - the alarm pushes (the alerts topic) unless that intel push went out (engine.squawk_paged): intel off, its pack,
         category or rule off, no intel topic, not the leader, the kill switch, "legacy" mode: the alarm pages;
       - an intel push whose delivery failed later: the alarm pushes then (engine.on_squawk_unsent);
-      - the end goes through the path that paged the start, once.
+      - the end, and "heard again" after it, go through the path that paged the start (alarms._aircraft_word holds
+        back what would repeat).
     forwarding(): a station forwarding to the hub raises nothing (the hub does)."""
     def on_squawk(what, ev, push, why):
         if forwarding():
@@ -447,7 +454,16 @@ def wire_squawks(layer, alarms, intel, forwarding=lambda: False) -> None:
         return aid
 
     def on_clear(ev, aid, why):
-        return alarms.aircraft_cleared(ev, aid, why, push=not intel.squawk_paged(ev))
+        intel.squawk_take_end(ev)              # (paged by intel: the alarm decides when its end is said there)
+        return alarms.aircraft_cleared(ev, aid, why)
+
+    def on_again(ev, within):
+        if forwarding():
+            return None
+        aid = alarms.aircraft_again(ev, within)
+        if aid is not None:
+            intel.squawk_heard(ev)             # (no second intel push of it)
+        return aid
 
     def unsent(ev):
         cur = (getattr(layer, "emerg", None) or {}).get(ev.get("key") or "")
@@ -457,4 +473,7 @@ def wire_squawks(layer, alarms, intel, forwarding=lambda: False) -> None:
             intel.squawk_alarm_paged(ev)
 
     layer.on_squawk, layer.on_emergency, layer.on_clear = on_squawk, on_emergency, on_clear
+    layer.on_again = on_again
+    layer.on_tick = lambda: None if forwarding() else alarms.aircraft_due()
+    alarms.aircraft_say = lambda ev, again, why: intel.squawk_say(ev, again, why)
     intel.on_squawk_unsent = unsent
