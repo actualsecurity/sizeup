@@ -11,7 +11,7 @@ import time
 import numpy as np
 import pytest
 
-from sizeup import pagepick
+from sizeup import pagepick, sttpool
 from sizeup.cad.dispatcher import wav_bytes
 from sizeup.radio.page import Page
 from sizeup.radio.tones import ToneEvent
@@ -414,3 +414,18 @@ def test_review_an_old_page_from_a_backlog_is_not_read_twice(hubs, monkeypatch):
     h.page()
     time.sleep(0.5)
     assert h.fake.handshakes == 0 and not getattr(h.the_page(), "second", None)
+
+
+def test_a_gpu_second_reading_without_the_prompt_says_no_term_list():
+    """(#1730) the worker's whisper never got the prompt: the reading is not recorded as made with its terms."""
+    from types import SimpleNamespace as NS
+
+    from sizeup.cloud.secondread import SecondReading
+    got = []
+    me = NS(_second_got=lambda *a: got.append(a), sync=lambda: None)
+    for ctx, v in (("none", ""), ("prompt", "fire-1")):
+        job = sttpool.Job("P1~2", sttpool.URGENT, "FG1", "page", 4.0, audio=b"", on_done=None, on_fallback=None,
+                          prompt="60 Control.", extra={"clip": "P1", "vocab_v": "fire-1"})
+        job.worker = "gpu-1"
+        SecondReading._second_pool_done(me, job, {"text": "Engine 61 on location.", "context": ctx, "model": "large-v3-turbo-q5_0"})
+        assert got[-1][0] == "P1" and got[-1][1] and got[-1][-1] == v, ctx
