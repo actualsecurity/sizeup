@@ -177,9 +177,24 @@ def test_an_eta_that_has_passed_changes_nothing():
 
 
 @pytest.mark.parametrize("place", [H1, H2], ids=["the rig's own firehouse", "their company's home"])
-def test_to_a_firehouse_with_no_rig_counts_for_their_unit_there_and_nothing_else(place):
-    got = run({"a": AVA}, answers={"a": answer(place=place)})
-    assert got == {"E99": {"state": "coming", "coming": [{"person": "a", "at": 100.0}]}}
+def test_to_a_firehouse_with_no_rig_counts_for_nothing_on_the_way(place):
+    assert run({"a": AVA}, answers={"a": answer(place=place)}) == {}           # no rig taken: nothing is "coming"
+
+
+@pytest.mark.parametrize("how", [{"status": "arrived"}, {"seen": True}, "duty"],
+                         ids=["said arrived", "their phone seen there", "on duty there"])
+def test_there_with_no_rig_they_man_their_unit_as_anybody_present(how):
+    said = answer(place=H1, **({} if how == "duty" else how))
+    got = run({"a": AVA}, duty={"a": H1} if how == "duty" else {}, answers={"a": said})
+    assert got["E99"] == {"state": "manned", "by": ["a"]}
+
+
+@pytest.mark.parametrize("duty,area", [({}, ()), ({"a": H1}, ()), ({"a": H3}, ()), ({}, ("a",))],
+                         ids=["nothing else known", "on duty at the rig", "on duty elsewhere", "in the area"])
+def test_a_station_picked_on_the_way_changes_nothing(duty, area):
+    said = answer(place=H2)
+    assert run({"a": AVA}, duty=duty, area=area, answers={"a": said}) == \
+        run({"a": AVA}, duty=duty, area=area, answers={"a": answer()})
 
 
 @pytest.mark.parametrize("person,place", [(AVA, H3), (who("E99", ["E98"]), H1), (who(None, ["E99"]), H1)],
@@ -196,8 +211,7 @@ def test_the_companys_rig_out_of_service_and_its_backup_kept_elsewhere():
     """The user's case: E99 is out, the spare E98 is kept at another firehouse, "to station" there with no rig."""
     units = [unit("E99", H1, oos=True), unit("E98", H2)]
     ava = who("E98", ["E99", "E98"], home=H1)                   # what she counts for is the backup now
-    got = run({"a": ava}, units, answers={"a": answer(place=H2)})
-    assert got == {"E98": {"state": "coming", "coming": [{"person": "a", "at": 100.0}]}}
+    assert run({"a": ava}, units, answers={"a": answer(place=H2)}) == {}
     there = run({"a": ava}, units, answers={"a": answer(place=H2, status="arrived")})
     assert there == {"E98": {"state": "manned", "by": ["a"]}}
 
@@ -282,7 +296,7 @@ def test_their_companys_home_is_not_where_another_rig_is_kept():
 
 
 def test_somebody_coming_is_not_in_the_area_or_could_be_as_well():
-    got = run({"a": AVA}, area={"a"}, answers={"a": answer(place=H1)})
+    got = run({"a": AVA}, area={"a"}, answers={"a": answer(rig="E99", place=H1)})
     assert got == {"E99": {"state": "coming", "coming": [{"person": "a", "at": 100.0}]}}
 
 

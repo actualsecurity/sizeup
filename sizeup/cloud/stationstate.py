@@ -79,6 +79,7 @@ class StationState:
         self.old = 0                             # events from before it was the primary, dropped (Hub._events)
         self.clock_said: tuple | None = None     # (skew, boot_id, wall_steps) of its last state post
         self.unheard_since: float | None = None  # its events first waited for a state post (Hub._events)
+        self.clock = None                        # its clock report, as its last post said (clockreport.py)
         self.skew_known = False                  # ... said by a post to this process (else 0.0 is a guess)
         self.boot_id = ""                        # its machine's boot, as its last state post said (#795, #927)
         self.proc = ""                           # its sizeup process (#927: a new one = sizeup started again)

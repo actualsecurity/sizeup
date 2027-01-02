@@ -984,6 +984,15 @@ audio. After a Revoke of the primary its events are refused (409) and it holds t
 incident adapter runs, its reports are dropped and Health raises a critical alert. Kept in `hub.sqlite` meta
 `station_listen` (`{id: {at, by}}`, none by default); a revoke or a delete ends it, and so does becoming the primary.
 
+**Which hears better.** While one listens, the hub pairs both stations' copies of each transmission and counts, per
+channel, what each heard, missed and received better (`sizeup/cloud/copies.py`, made and ended by
+`sizeup/cloud/compare.py`; nothing with one station). It only measures: nothing acts on it. A miss counts only when the
+station is known to have run the channel then (its status under 15 s old, the channel's Record on, its outbox under 30 s
+behind, its clock good) and the transmission was real (text, page tones or a radio id); anything else is "unsure". A
+channel without speech-to-text or radio ids therefore shows no misses ("no text" in Best's hover). The table is on
+Settings > Platform > Stations (`GET /api/cad/health/copies`, admins); counts are kept 7 days in `hub.sqlite`
+`station_copies`, without ids, words or radio ids.
+
 `Hub.station(id).turn()` says what a restart of that station would mean now: what each channel and dongle does (the
 coverage alerts' own decision), its update, and what it is busy with (`status.hold`, its live talkers and pages). What isn't known is null, never
 "working" or "idle".

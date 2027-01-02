@@ -122,6 +122,7 @@ from sizeup.audiostore import STT_SRC
 from sizeup.cloud.buildspass import BuildsPass
 from sizeup.cloud import client as wire, liveaudio, statusshape, sttinput
 from sizeup.cloud.autoupdate import describe
+from sizeup.cloud.compare import Compare
 from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
@@ -430,6 +431,8 @@ class Hub:
         self._taking = threading.Lock()          # another station becoming the primary, one at a time
         self.listen = Listen(self)               # the stations let in to listen (#1071 H3b, sizeup/cloud/listen.py)
         self.copies = None                       # ... what compares their copies with the primary's: note(...)
+        self.comparing = Compare(self, log)      # ... made while one listens (sizeup/cloud/compare.py)
+        self.stations.on_listen = self.comparing.check
         self._restore_talkgroups()
         self._wrong_results: set[tuple[str, str]] = set()     # (job, key) said once (_wrong_result)
         # live audio from the key-up (#986): who wants what, the ring; off with SIZEUP_LIVE_AUDIO=0 (no cap, no route)
@@ -525,15 +528,16 @@ class Hub:
 
     def compare(self, me: StationState, kind: str, data: dict, audio: bytes | None) -> None:
         """A copy of a transmission or page, for self.copies: a listening station's, and the primary's while one listens.
-        On a thread of its own (listen.py Lane): never in the way of the ingest."""
+        note() only queues (copies.py has the thread): never in the way of the ingest."""
         c = self.copies
         if c is None or kind not in COMPARED:
             return
         try:
             mine = self.is_primary(me)
             if not mine or self.stations.listening():
-                self.listen.lane.put(c.note, {"station": me.id, "primary": mine, "kind": kind, "data": dict(data),
-                                              "audio": audio, "skew": me.skew, "now": time.time()})
+                c.note(me.id, mine, kind, data, audio, me.skew, time.time())
+            else:
+                self.comparing.check()           # (stopped from another process)
         except Exception as e:  # noqa: BLE001 - the event is applied: never counted as failed for this
             self.log(f"hub: copies: an event not handed on: {type(e).__name__}")
 
@@ -1185,6 +1189,7 @@ class Hub:
         was, said = self._clock_said(me, d)
         if mine and me.id:
             self.stations.primary_clock(me.id, was, said)
+        me.clock = d.get("clock")                # (compare.py reads it)
         try:
             me.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post
@@ -3769,6 +3774,8 @@ class HubApp(SecondReading, App):
             elif status == "done" and text and stt_quality.assess(text, App._clip_seconds(item) if item is not None
                                                                    else None, language):
                 status = stt_quality.UNCLEAR                    # (a loop, noise: the run says so, with its engine)
+            if (copies := self.hub.copies) is not None:       # (did it have words: sizeup/cloud/copies.py, only queued)
+                copies.texted(cid, status, bool(text and text.strip()))
             if not key and item is not None:
                 key = traffic_key(item) if isinstance(item, Traffic) else str(getattr(item, "label", "") or "")
             if clip_end is None and item is not None:
@@ -5534,7 +5541,8 @@ class HubApp(SecondReading, App):
         # given): the address history's thread, left running, kept the whole hub alive after its stop (#984: a test
         # worker kept every hub it had made, GBs, and CI's runner ran out of memory)
         steps += [("sources", self.cad.sources.stop), ("layers", self.stop_layers),
-                  ("radio log", self.cad.radiolog.stop), ("address history", self.cad.addrs.stop)]
+                  ("radio log", self.cad.radiolog.stop), ("address history", self.cad.addrs.stop),
+                  ("copies", self.hub.comparing.stop)]       # (last: only a measurement)
         late = _bounded(steps, STOP_LAYERS_S, self.hub.log)
         # the writers to cad.sqlite that App.stop() stops too, with a budget of their own (they don't eat the layers'):
         # the radio log's worker and backfills joined (up to WRITERS_STOP_S), the address history's thread joined and its
