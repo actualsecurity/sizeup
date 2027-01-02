@@ -355,6 +355,47 @@ def test_two_pages_within_five_seconds(real, tmp_path, first):
     assert on() == {"South2-1", "South2-2"}
 
 
+BAD = {"none": "", "number": "20 West Chester Avenue"}      # how the old one read 200 West Chester Avenue
+
+
+@pytest.mark.parametrize("read", BAD)
+@pytest.mark.parametrize("stt", ["", "aws"])
+def test_a_page_the_old_one_misread(real, tmp_path, read, stt):
+    """The new one's good reading is applied, with its clip. stt aws: the hub reads the new one's, so its page stays."""
+    evs, now = heard_page(tmp_path, real.url), time.time()
+    old = page_of(evs, "South2-1", now - 20, "Port Chester FD", BAD[read])
+    new = page_of(evs, "South2-2", now - 19.6, "Port Chester FD", "200 West Chester Avenue")
+    new[0]["audio"] = base64.b64encode(evs[0]["audio"]).decode()
+    post(real, [{**e, "seq": k + 1} for k, e in enumerate(old)], token=T)
+    assert real.app.store.incidents[0].pages == ["South2-1"]
+    swap(real)
+    post_state(real)
+    if stt:
+        new = new[:1]
+        new[0]["data"]["stt"], new[0]["data"]["status"] = "aws", "remote"
+    for k, e in enumerate(new):
+        assert post(real, [{**e, "seq": k + 1}])[0] == 200
+    assert real.app.audio.has("South2-2")
+    assert any(p.id == "South2-2" for p in real.app.pages)
+    if not stt:
+        cards = real.app.store.incidents
+        assert {p for i in cards for p in i.pages} == {"South2-1", "South2-2"}
+        assert any("200 West Chester Avenue" in t for i in cards for t in i.page_text)
+
+
+@pytest.mark.parametrize("first, cards", [("", 1), ("4 Dummerford Avenue", 1)])
+def test_phones_after_a_misread_page_read_right(tmp_path, first, cards):
+    """No address, or a wrong number, and then the right one."""
+    n = Nest(tmp_path)
+    store = IncidentStore({"Port Chester FD"}, geocode=lambda d: None, clock=n.rig.clock)
+    at = n.rig.clock.t
+    for k, where in enumerate((first, WHERE)):
+        n.rig.cad.from_monitor(store.on_page(f"p{k}", ["Port Chester FD"], parse(say(where)), at=at + 0.4 * k))
+        for _ in range(3):
+            n.look()
+    assert len(store.incidents) == cards and sounds(n.hub).count(True) == cards, (store.incidents, sounds(n.hub))
+
+
 @pytest.fixture(scope="module")
 def page_events(tmp_path_factory):
     return heard_page(tmp_path_factory.mktemp("page"), "http://127.0.0.1:9")
@@ -366,7 +407,7 @@ def test_nothing_anyone_heard_is_missing(real, page_events, seed):
     the old one or not (its button may be in and its words refused). Repeats are only counted, but never of a page that the
     old one delivered."""
     rng, until = random.Random(seed), time.time()
-    olds, news, heard, last = [], [], [], {}
+    olds, news, heard, last, bad = [], [], [], {}, set()
     t = until - 90
     while t < until - 12:
         t += rng.choice([0.3, 1.1, 3.0, 6.0])
@@ -388,6 +429,10 @@ def test_nothing_anyone_heard_is_missing(real, page_events, seed):
                 text = f"{MAYDAY} {word}" if what != "button" else f"Command {word}"
                 evs = [tx(0, "alarm", f"FG1-{n}{who}", at, rid)] if what != "mayday" else []
                 evs.append(tx(0, "traffic", f"FG1-{n}{who}", at, rid, text, what != "mayday"))
+            if what == "page" and who == "o" and rng.random() < 0.3:       # (misread)
+                bad.add(n)
+                wrong = rng.choice(["", f"{30 + n} West Chester Avenue"])
+                evs = page_of(page_events, f"South2-{n}o", at, dept, wrong)
             got = evs if who == "n" else evs[:rng.choice([0, 1, 2, 2])]
             box.extend(got)
             arrived.append((who, rid, got, len(got) == len(evs)))
@@ -409,6 +454,9 @@ def test_nothing_anyone_heard_is_missing(real, page_events, seed):
             continue
         if what == "page":
             mine = [p for p in pages if p in (f"South2-{n}o", f"South2-{n}n")]
+            if n in bad and any(who == "n" for who, *_ in sent):
+                assert f"South2-{n}n" in mine, (n, sent)
+                continue
             whole = any(who == "o" and every for who, _, _, every in sent)
             assert mine == [f"South2-{n}o"] if whole else mine or not any(every for *_, every in sent), (n, sent)
             continue

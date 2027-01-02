@@ -135,6 +135,7 @@ from sizeup.cloud import sttworkers as sttworkers_mod
 from sizeup.cloud.tapout import API as TAPOUT_API, TapoutApi, TapoutKeys
 from sizeup.cloud.sttworkers import API as STT_API, STATION_PREFIX, WorkerApi, WorkerRegistry
 from sizeup.incidents import Traffic
+from sizeup.pagepick import real_address
 from sizeup.radio.page import page_from_dict
 from sizeup.sources import SourceError
 from sizeup import stt_time, sttmodels, sttpool, sttroute, sttruns, sttscore
@@ -1609,6 +1610,8 @@ class Hub:
                 return False
             old, drop = got
             if drop:
+                if ev.get("type") == "page":
+                    self.app.keep_page_clip(d, ev.get("audio"))
                 self.stations.primary_copy(me.id, old, str(d.get("id") or ""))
             else:
                 ev["data"] = {**d, "alarm_key": old}
@@ -2117,7 +2120,8 @@ class HubApp(SecondReading, App):
         """A new primary's event (start: on the old one's clock) is its copy of one the OLD one sent: (that one's id, drop
         it). Only when that is sure, as a repeat is better than a loss: the same channel and moment, never an id the new
         one sent (before: StationRegistry._before), one copy for each. None: apply it as it is.
-        A page: to the same departments, and the old one's is on a call.
+        A page: to the same departments, the old one's is on a call, and both texts give the same address: the old one may
+        have misread it. The page comes before its text, which is looked at by itself (_apply_page_text makes the page).
         A button or a transmission: from the same known radio, and the old one's raised an alarm before the Delete.
         Dropped when that alarm has all it says; else (False) its button or words go to that alarm."""
         cid, sent, copies = str(d.get("id") or ""), set(before.get("sent") or []), before.get("copies") or {}
@@ -2133,9 +2137,15 @@ class HubApp(SecondReading, App):
                 pages = list(self.pages)
             if not to or any(p.id == cid for p in pages):
                 return None
-            near = [(abs(p.start - start), p.id) for p in pages if p.id in on and olds(p.id) and p.label == d.get("label")
-                    and abs(p.start - start) <= COPY_S and set(p.departments) == to]
-            return (min(near)[1], True) if near else None
+            near = [(abs(p.start - start), p.id, p.raw) for p in pages if p.id in on and olds(p.id)
+                    and p.label == d.get("label") and abs(p.start - start) <= COPY_S and set(p.departments) == to]
+            _, old, said = min(near) if near else (0.0, "", "")
+            where, raw = self._address(said), str(d.get("raw") or "")
+            if kind == "page" and not raw.strip():       # (its text comes next; the hub's own reading needs the page)
+                same = d.get("status") == "pending" and d.get("stt") not in ("aws", "pool")
+            else:
+                same = self._address(raw) == where
+            return (old, True) if where and same else None
         radios = _radio_ids(d.get("radio_id"))
         if kind not in ("traffic", "alarm") or not radios:
             return None
@@ -2161,6 +2171,17 @@ class HubApp(SecondReading, App):
                     and row["end"] - a["at"] >= length - COPY_TX_S
                     and set(words) <= set(json.loads(a["keywords"] or "[]")))
         return (a["traffic_id"], drop) if drop or a["clear_at"] is None else None
+
+    def _address(self, text: str) -> tuple[str, str] | None:
+        """The (address, town) a page's text gives; None for none."""
+        d = self._dispatch(text) if text.strip() else None
+        return (d.location.lower(), d.town) if d is not None and real_address(d.location, None) else None
+
+    def keep_page_clip(self, d: dict, audio: str | None) -> None:
+        """A page dropped as a copy, its text still to come: if that is applied, the page is made from it, with this."""
+        if audio:
+            self.audio.put(self._id(d), base64.b64decode(audio), "clip", at=float(d.get("end") or time.time()),
+                           channel=str(d.get("label") or ""))
 
     def _apply_page(self, d: dict, audio: bytes | None) -> None:
         pid = self._id(d)
