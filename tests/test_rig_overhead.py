@@ -46,6 +46,7 @@ def page_state(same=False, **kw):
 
 
 PRE = r"""
+rm.layer.opts.quarters = "always";      // (these are about the rows drawn close in; on a tap: test_no_rig_ring.py)
 const zoomTo = (z) => { rm.userMoved = true; rm.map.zoom = z; rm.map.emit("zoom"); rm.map.emit("zoomend"); };
 const kind = (u) => { const c = cls(u); return c.includes("folded") ? "folded" : c.includes("rig-dot") ? "dot" : "full"; };
 const rot = (u) => chip(u).el.style["--rot"];
@@ -111,16 +112,17 @@ out.parts = [chip("E63").el.style["--as"], chip("E63").el.style["--ac"]];
 
 
 @needs_node
-def test_without_a_heading_nose_out_of_the_firehouse_and_to_the_call(tmp_path):
+def test_without_a_heading_the_way_out_in_quarters_and_north_elsewhere(tmp_path):
+    data = with_now(page_state())
+    for f in data["map"]["stations"]:
+        if f["name"] == data["hq"]:
+            f["out"] = 137.0
     o = run(tmp_path, PRE + r"""
 zoomTo(15.5);
-out.rigs = ["E60", "TL2", "R40", "L31"].map((u) => [u, rot(u), chip(u).marker.off, chip(u).m.place]);
-""", with_now(page_state()))
-    for u, r, (x, y), place in o["rigs"]:
-        bearing = math.degrees(math.atan2(x, -y)) % 360                       # the offset's bearing on screen
-        want = bearing if place == "station" else (bearing + 180) % 360
-        assert (x, y) != (0, 0), u
-        assert abs((float(r[:-3]) - want + 180) % 360 - 180) <= 1, (u, r, want)
+out.rigs = Object.fromEntries(["E60", "TL2", "R40", "L31"].map((u) => [u, [rot(u), chip(u).marker.off]]));
+""", data)
+    assert [o["rigs"][u][0] for u in ("E60", "TL2", "R40")] == ["137deg"] * 3
+    assert o["rigs"]["L31"] == ["0deg", [0, 0]]                                  # at a call: no offset, no made-up way
 
 
 @needs_node
@@ -137,7 +139,7 @@ out.lbl = chip("E62").el.children[1].children[0].className;
     assert "look-oos" in c["E62"][1] and "rv" in c["E62"][1]
     css = (STATIC / "cadmap.css").read_text()
     assert ".cm-rig.rv.look-oos .cm-veh .b { fill: #59616B; }" in css         # out of service: grey
-    assert ".cm-rig.rv:is(.outer, .enroute) .cm-veh .b { stroke: #fff; stroke-width: 2.5px; stroke-dasharray: 4 3; }" in css
+    assert ".cm-rig.rv:is(.notyet, .enroute) .cm-veh .b { stroke: #fff; stroke-width: 2.5px; stroke-dasharray: 4 3; }" in css
     assert ".cm-rig.rv.stale .cm-veh .b { fill: color-mix(" in css            # a stale fix: hollow
     assert "border-inline-start: 2px solid var(--c, var(--dim))" in css        # the code's edge: the status colour too
 
@@ -146,18 +148,17 @@ out.lbl = chip("E62").el.children[1].children[0].className;
 def test_close_in_it_is_drawn_to_scale(tmp_path):
     o = run(tmp_path, PRE + r"""
 const ppm = () => rm.map.getContainer().style["--ppm"];
-zoomTo(15.5); out.z15 = [ppm(), L.grow, chip("E60").marker.off];
-zoomTo(19); out.z19 = [ppm(), L.grow, chip("E60").marker.off];
-zoomTo(13); out.z13 = [ppm(), L.grow];
+zoomTo(15.5); out.z15 = [ppm(), chip("E60").marker.off];
+zoomTo(19); out.z19 = [ppm(), chip("E60").marker.off];
+zoomTo(13); out.z13 = [ppm(), chip("E60").marker.off];
 """, with_now(page_state()))
     lat = 41.02
     ppm19 = 512 * 2 ** 19 / (40075016.686 * math.cos(math.radians(lat)))
-    assert o["z15"][0] in (None, "0") and o["z15"][1] == 1                    # far out: the least size, no restyle
+    assert o["z15"][0] in (None, "0")                                        # far out: the least size, no restyle
     assert math.isclose(float(o["z19"][0]), ppm19, rel_tol=0.01)             # px a metre: the CSS draws it real size
     assert 10.5 * ppm19 > 2 * 32                                              # an engine is real length there, not 28 px
-    assert o["z19"][1] > 1                                                    # the fan-out widens with it ...
-    assert math.hypot(*o["z19"][2]) > math.hypot(*o["z15"][2])
-    assert o["z13"] == ["0", 1]                                               # ... and back
+    assert math.hypot(*o["z19"][1]) > math.hypot(*o["z15"][1])               # the row spreads with it ...
+    assert o["z13"] == ["0", [0, 0]]                                          # ... and zoomed out there is none
     css = (STATIC / "cadmap.css").read_text()
     assert "--L: max(calc(var(--minl) * var(--k, 1) * 1px), calc(var(--len) * var(--ppm, 0) * 1px));" in css
 
@@ -195,12 +196,12 @@ out.dpt = L.chips.has("DPT239");
 """, with_now(page_state()))
     for z, auto, rigs in o["z"]:
         for u, (k, look, lb) in rigs.items():
-            if look not in ("available", "oos"):
+            if look not in ("available", "oos") and u not in ("E62", "E63", "E64", "L31", "AP7"):
                 assert k != "folded", (u, z)
                 if auto:
                     assert k == "full" and "lbl-none" not in lb, (u, z)
-            if look == "oos":
-                assert k != "folded", (u, z)
+            if look == "oos":                              # (in quarters: in the row close in, else in the list alone)
+                assert (k == "folded") == (z < 15), (u, z)
     assert o["dpt"] is False
 
 

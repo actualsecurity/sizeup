@@ -7036,6 +7036,9 @@ class App:
     def scene(self) -> dict:
         from sizeup.roads import AREA_BBOX
         fh = json.loads((ROOT / "data" / "firehouses.json").read_text())["firehouses"]
+        cad = getattr(self, "cad", None)
+        ways = {f["name"]: f["out"] for f in (cad.firehouses_out() if cad else ()) if "out" in f}
+        fh = [dict(f, out=ways[f["name"]]) if f["name"] in ways else f for f in fh]
         lon, lat, zoom = self.cfg.home
         # home.bounds [w, s, e, n]: our area, Port Chester and Rye Brook; the Overview frames it and the open calls in
         # it (cadmap.js areaBounds, #218)

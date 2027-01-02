@@ -6,6 +6,7 @@ Synthetic street grids with made-up names and points (test_rig_routes.py's build
 import json
 import math
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -59,7 +60,7 @@ def test_the_nearest_road_when_the_address_street_is_not_there():
     assert sp.find_lines(g, call("@SAMPLE PLAZA", 2, 0.2))[0]["pts"] == ln["pts"]
 
 
-def test_no_road_near_keeps_the_ring():
+def test_no_road_near_has_no_lines():
     g = town().graph()
     assert sp.find_lines(g, call("1 Far Field Way", 1, 3)) == []          # 260 m from the street
     assert sp.find_lines(g, {"address": "12 Sample St", "lat": None, "lon": None}) == []
@@ -216,7 +217,7 @@ def test_a_restarted_hub_draws_a_call_the_same(tmp_path):
     assert seen(cad()) == before and before[0] == {"2391": 0, "TL2": 2, "E60": 3}
 
 
-def test_a_real_position_wins_and_the_ring_stays_for_the_rest():
+def test_a_real_position_wins_and_a_rig_not_there_yet_takes_no_slot():
     g, p = town().graph(), sp.Parking()
     fix = rig("E61", place="position", lon=at(6, 2)[0], lat=at(6, 2)[1])
     waiting = rig("E62", ring=1)
@@ -297,8 +298,8 @@ const IN = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const SIZE = { engine: [10.5, 2.5, 32, 12], tower: [14.2, 2.5, 38, 12], rescue: [11.5, 2.5, 34, 13], suv: [5.3, 2.05, 20, 10], ladder: [15, 2.5, 40, 12] };
 const state = {};
 const out = IN.runs.map(([ppm, markers]) => {
-  const size = (i) => [Math.max(SIZE[i][2], SIZE[i][0] * ppm), Math.max(SIZE[i][3], SIZE[i][1] * ppm)];
-  return { on: null, markers: StreetPark.park(markers, IN.M, ppm, size, state), stale: StreetPark.stale(state, ppm * 1.5), ...{ on: state.on } };
+  const size = (i, p) => [Math.max(SIZE[i][2], SIZE[i][0] * p), Math.max(SIZE[i][3], SIZE[i][1] * p)];
+  return { markers: StreetPark.park(markers, IN.M, ppm, size, state), stale: StreetPark.stale(state, ppm * 1.5) };
 });
 console.log(JSON.stringify(out));
 """
@@ -374,16 +375,17 @@ def test_a_line_of_many_rigs_never_overlaps_and_starts_in_front(tmp_path, ppm):
 
 
 @needs_node
-def test_an_isolated_stub_leaves_the_rest_on_the_ring(tmp_path):
+def test_rigs_with_no_room_are_at_the_calls_own_spot(tmp_path):
+    """An isolated stub holds only some of six: the rest are at the address's spot on the street, never round the pin."""
     w = Ways()
     w.add([at(0, 0), at(0.6, 0)], name="Short Court")
     inc = call("2 Short Ct", 0.3, 0.15)
     M = built(w.graph(), inc, [rig(f"E{60 + i}") for i in range(6)])
     [got] = spots(tmp_path, M, [[2.2, M["markers"]]])
-    parked = check(got, 2.2, at(0.3, 0.15))
-    assert 1 <= len(parked) < 6
-    for m in got["markers"]:
-        assert m.get("spot") or (m["lon"], m["lat"]) == (rig("x")["lon"], rig("x")["lat"])   # still at the pin
+    assert all(m.get("spot") for m in got["markers"])
+    extra = Counter((m["lon"], m["lat"]) for m in got["markers"])
+    (own, n), = [(k, n) for k, n in extra.items() if n > 1]                    # one spot shared: theirs
+    assert n > 1 and abs(south(list(own)) - 1.5) < 0.2 and abs((own[0] - at(0.3, 0)[0]) * 84_000) < 5
 
 
 @needs_node
@@ -476,17 +478,30 @@ def test_a_real_rig_standing_on_the_line_keeps_its_stretch(tmp_path):
 
 
 @needs_node
-def test_zoomed_out_keeps_the_ring_and_the_limit_does_not_flicker(tmp_path):
-    M = built(town().graph(), INC, [rig("E60"), rig("E61", place="position")])
-    got = spots(tmp_path, M, [[z, M["markers"]] for z in (0.5, 1.0, 1.15, 1.0, 0.9, 1.0)])
-    assert [o["on"] for o in got] == [False, False, True, True, False, False]
+def test_zooming_out_never_moves_a_rig_aside(tmp_path):
+    """#1752: further out than MIN_PPM (1.1 px a metre) the places stay those of MIN_PPM; a real position never moves."""
+    M = built(town().graph(), INC, [rig("E60"), rig("E61"), rig("E62", place="position")])
+    got = spots(tmp_path, M, [[z, M["markers"]] for z in (1.1, 0.5, 0.05, 0.0, 1.1)])
+    first = [(m["lon"], m["lat"]) for m in got[0]["markers"]]
     for o in got:
-        e60, e61 = o["markers"]
-        assert bool(e60.get("spot")) == o["on"]
-        assert not e61.get("spot") and (e61["lon"], e61["lat"]) == (rig("x")["lon"], rig("x")["lat"])
+        assert [(m["lon"], m["lat"]) for m in o["markers"]] == first
+        assert [bool(m.get("spot")) for m in o["markers"]] == [True, True, False]
 
 
-def test_a_call_that_cannot_be_read_keeps_the_ring_and_the_others_park():
+@needs_node
+def test_a_rig_not_there_yet_is_at_the_calls_spot_and_with_no_lines_at_its_point(tmp_path):
+    g = town().graph()
+    M = built(g, INC, [rig("E62", ring=1)])                                # no rig on location: the call has lines anyway
+    assert M["parking"]["7"]["slots"] == [] and M["parking"]["7"]["lines"]
+    [got] = spots(tmp_path, M, [[2.0, M["markers"]]])
+    m, = got["markers"]
+    assert m["spot"]["estimated"] and abs(south([m["lon"], m["lat"]]) - 1.5) < 0.2
+    M = built(None, INC, [rig("E62", ring=1), rig("E60")])
+    [got] = spots(tmp_path, M, [[2.0, M["markers"]]])
+    assert [(m["lon"], m["lat"]) for m in got["markers"]] == [(rig("x")["lon"], rig("x")["lat"])] * 2
+
+
+def test_a_call_that_cannot_be_read_has_no_lines_and_the_others_park():
     g, parking = town().graph(), sp.Parking()
     good, bad = call("12 Sample St", 2, 0.15), call("14 Sample St", 2, 0.15, id=8)
     bad["lon"] = float("inf")

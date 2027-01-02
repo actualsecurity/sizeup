@@ -34,6 +34,12 @@ properties:
   mutual_aid: {type: boolean}
   incident_ids: {type: array, items: {type: string}, description: "The open calls it is on."}
   incident_number: {type: [string, "null"]}
+  quarters:
+    type: boolean
+    description: >
+      true: the rig is in quarters by the position it reports (within 150 m of its firehouse and under 2 m/s); false: it
+      reports a position and is not. A rig sent to a call that reports a position is never in quarters (draw it). Absent:
+      not known (no position, or no firehouse), and on an older hub. Not part of `rev`: take it from each fetch.
   assumed:
     type: boolean
     description: >

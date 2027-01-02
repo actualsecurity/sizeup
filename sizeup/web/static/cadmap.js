@@ -6,27 +6,42 @@
 //
 //   available / out of service      at its home firehouse (greyed when out of service)
 //   dispatched / responding         at its firehouse, with a dashed line to its call
-//   on location                     fanned out around the call's pin
-//   on a call, no home station      the outer ring at the call (outlined: not there yet)
+//   on location                     on the street at the call (the hub's spot), else at its point
+//   on a call, no home station      there too (outlined: not there yet)
 //   live position (future AVL)      where the feed says (state.map marker place "position")
 //   cleared a call, on its way home  faded, part way from the call to its firehouse (an estimate: place
 //                                    "returning"), with a thin line home
 //   no home station, not on a call  not drawn: listed in "Station not set" (click one to set it)
 //
-// This file only lays the server's markers out: chips fanned around their anchor in screen pixels
-// (so they stay neat at every zoom), the dashed lines, the pins, the station picker. A live AVL
+// This file only lays the server's markers out, the dashed lines, the pins, the station picker. A live AVL
 // position arrives as a marker with place "position" (its fix's at, heading, speed, source).
 //
-// Our units, followed and lit up (#358; the follow, its chip and the rings' state: mapfollow.js, shared with the
-// aircraft):
+// Never a ring or an arc of rigs (#1752), round a firehouse or round a call:
 //
-//   Follow       a click on a rig, or Follow on its unit-board row or its row on an incident: centred (zoom 15 at
-//                least) and kept centred as it moves, "Following E60 · On scene · 12 s ago" at the foot with ✕ (the
-//                age only for a live fix). A drag, Recenter, ✕, another call framed, or the rig no longer on the map
-//                lets go. Following another rig, or an aircraft, on the same map lets go of this one.
-//   Rings        transmitting (Radio.talkingFor): a pulsing ring and a halo; picked (Follow, a talker chip:
-//                CadMap.focusUnit) ringed for HIGHLIGHT_MS once centred; its board or incident row hovered: wider;
-//                followed: a plain ring.
+//   at a call     no pixel offset at any zoom. A live fix exactly there, else the hub's spot on the street
+//                 (streetpark.js; the places of MIN_PPM further out than that), else the call's point. Standing rigs
+//                 whose centres are closer than GROUP_PX are ONE mark at the first one's place, in board order:
+//                 "E1 · L1", from three "E1 +2", in the most urgent status' colour (URGENCY); a followed, picked,
+//                 transmitting or hovered rig's code first. A click: their list, as a firehouse's. A rig on the move
+//                 (a live fix moving, an estimate on its way) is never in one, and a live fix is never in one with an
+//                 estimated place (a rig really seen is drawn over such a mark). A stale fix is never in any mark: it
+//                 keeps its own age, and lying on another rig it is drawn full with its code and age beside it. A mark
+//                 covers another, a drawn rig or a call's pin: set below what it would touch (MARK_GAP; PIN_GAP under a pin),
+//                 live marks placed first; no drawn rig is moved, and a moving one pushes nothing. A firehouse's mark
+//                 stays beside its icon (HOUSE_PX; the pin's words give way). Set TETHER_PX off: a thin line to its place.
+//                 Worked out on a new state and on
+//                 zoomend, never on the frames.
+//   in quarters   (the firehouse's own point, or a live fix the hub says is in quarters: the marker's "quarters", only
+//                 an available or out of service rig standing there; a sent rig with a fix is always drawn) a rig is NOT drawn
+//                 (QUARTERS "onTap"): the firehouse shows its icon, its name and the count of those that can be sent,
+//                 even one. A click or Enter on it opens its list, and close in (detail_zoom, not the wall board) also
+//                 draws its row until the list is closed or another opened. "always": every firehouse's row, close in.
+//                 A row: side by side as in the bays, ONE row however many, centred on the firehouse, tails on one line,
+//                 noses the way out (the hub's "out" for the firehouse; none: north); each home rig has its place by the
+//                 board order, kept while it is away, so nobody changes places; the code written along the vehicle, ahead
+//                 of its nose; the firehouse's icon and name behind the tails. A rig not drawn in a row that is sent but
+//                 not gone, picked, followed, transmitting or hovered: its code in one mark left of the icon. A rig
+//                 arriving goes from the map where it is, with no glide.
 //   Live fixes   glide.js's follower with motion.js's Motion.arc, as for aircraft: drawn on between fixes along its
 //                heading and speed, eased onto each new fix. Older than the hub's avl.stale_s: hollow, faded, its
 //                age on the chip; older than avl.max_age_s the hub places it by status again (mapview.py).
@@ -48,20 +63,21 @@
 //
 // Decluttered by zoom (#376; the zooms: state.map.display, Settings > App > Console > General > Map display, mapview.py DISPLAY_DEFAULTS):
 //
-//   idle (available, in quarters, returning)   below detail_zoom a dot; two or more idle at one firehouse: one count
-//                                              chip on top of its icon, "6" (#384: its tooltip lists them; the
-//                                              style's "firehouse-badge" mark keeps the firehouse's name clear of it),
-//                                              the firehouse's other marks over the top
+//   idle (available, in quarters, returning)   below detail_zoom a dot (on the road or at a call); at a firehouse one
+//                                              count chip on top of its icon, "6" (#384: its tooltip lists them; the
+//                                              style's "firehouse-badge" mark keeps the firehouse's name clear of it)
 //   active (on a call: dispatched, responding, on location, staging ...)   full chips down to active_zoom (never
 //                                              above detail_zoom nor ACTIVE_MAX), drawn over the rest; below it a
 //                                              strong dot (a stale fix's dot not faded); on the map's automatic frame
 //                                              (the area or the call, not moved by hand: RigMap.userMoved), and for
 //                                              FRESH_S after its status changed (newly dispatched ...), a full chip
-//   out of service                             below detail_zoom the smallest, faintest dot
-//   followed, picked, transmitting, its row hovered   always the full chip; a dot under the pointer opens to its chip
+//   out of service                             below detail_zoom not drawn at a firehouse (in its tooltip and list),
+//                                              else the smallest, faintest dot
+//   followed, picked, transmitting, its row hovered   always the full chip (at a firehouse below detail_zoom: first in
+//                                              its mark); a dot under the pointer opens to its chip
 //
 // The wall board has its own pair (board_*). Laid out again only on zoomend (the band crossed) and on a new state,
-// never on the frames: tick() moves marks, it never re-sizes or re-fans them. Markers are kept and re-used: a rig in a
+// never on the frames: tick() moves marks, it never re-sizes or re-places them. Markers are kept and re-used: a rig in a
 // badge keeps its marker, hidden (folded), so a Follow or a pick still finds it.
 //
 // A firehouse clicked (#384: its icon, its name or its count chip): its rigs in the map's box, active first, each with
@@ -71,7 +87,7 @@
 // Rigs by apparatus type (#384; the hub's marker "icon", mapview.icon_of): engine, ladder, tower (aerial platform),
 // rescue, suv (chiefs', duty and utility cars), arff (the airport's crash trucks), other. #427: each drawn as the
 // vehicle from overhead (V: original simplified drawings), the marker itself: on the rig's place, turned to its
-// heading (rotOf: a live fix's; else nose out of its firehouse, nose to its call, or north), its body in its status
+// heading (rotOf: a live fix's or its spot's; else in quarters the way out, else north), its body in its status
 // colour, its code in a small label beside it (placeLabels). Its least size keeps it legible; close in it is drawn to
 // its real length (--ppm on the map, set on zoom: the CSS sizes it; tick() never does). Not in the dots (8-12 px: too
 // small to read); a dot under the pointer opens to its vehicle and code.
@@ -84,10 +100,24 @@
 "use strict";
 
 window.CadMap = (() => {
-  const STATION_R = 38, INC_R = 36, RING_GAP = 32, CHIP_W = 62;   // px: the fan-out around an anchor (#427: a vehicle + its code)
-  const DOT_R = 16, DOT_W = 14;        // px: the fan-out of dots only (#376)
+  // #1752, the admin "at the moment": rigs in quarters drawn only on a tap on their firehouse ("onTap"), or its row
+  // always drawn close in ("always")
+  const QUARTERS = "onTap";
+  // px (the iPhone app matches these): a row of rigs in quarters, and one mark for rigs on top of one another
+  const ROW_GAP = 4;                   // between two vehicles abreast (their drawn widths)
+  const ROW_PITCH = 16;                // the least from centre to centre abreast: a line of code written along each
+  const ICON_CLEAR = 22;               // the firehouse icon's centre this far behind the line of the tails
+  const GROUP_PX = 32;  // centres closer than this cover each other (an engine is drawn 32 px long at least): one mark
+  const MARK_AT = [-18, 0];            // the mark of the rigs still in quarters, its right end left of the firehouse's icon
+  const PIN_R = 8, PIN_GAP = 6;        // a call's pin: its dot's radius, and a mark that would touch it this far under it
+  const MARK_GAP = 4;                  // a mark set below what it would touch, this far under it
+  const HOUSE_PX = 40;                 // a firehouse's mark never farther than this from its icon
+  const TETHER_PX = 24;                // a mark set farther than this from its place gets a thin line to it
+  const STILL_MS = 2;                  // a live fix this slow is standing (else never in a mark)
+  // which status a mark takes: by the hub's look, the most urgent first
+  const URGENCY = { dispatched: 0, responding: 1, onscene: 2, available: 3, oos: 4 };
   const BADGE_AT = [0, -13];           // px: a firehouse's count chip on top of its icon (#384; map-style.js reserves it)
-  const FAR_ZOOM = 13.6;               // below this: smaller chips, tighter rings
+  const FAR_ZOOM = 13.6;               // below this: smaller chips
   const FOCUS_MAX_ZOOM = 16.3;
   const LINE = "#E0A030", HOME_LINE = "#AEB6C0";      // to a call | a returning rig's way home (thin)
   const LOOK_NAMES = { available: "available", oos: "out of service", dispatched: "dispatched",
@@ -128,25 +158,52 @@ window.CadMap = (() => {
   // the band a zoom is in: {detail: chips for all, active: chips for the active}; auto: the map on its automatic frame
   // (the area or the call, not moved by hand): the active rigs full at any zoom
   const bandOf = (zoom, Z, auto) => ({ detail: zoom >= Z.detail, active: !!auto || zoom >= Z.active });
-  // Each marker's size in this band: "full" | "dot" | "folded" (in its firehouse's badge), and the badges (station name
-  // -> its idle markers, two or more). lit(m): followed, picked, transmitting or its row hovered: always full.
-  function declutter(markers, band, lit) {
-    const size = new Map(), idle = new Map(), badges = new Map();
+  // Each marker's size in this band: "full" | "dot" | "folded". A rig in quarters is full in a firehouse whose row is
+  // drawn (row(name)), else folded (not drawn): in the mark beside the icon (waiting) if sent and not gone, or lit.
+  // badges: every home firehouse -> its rigs that can be sent, in quarters (its count). Elsewhere full or a dot.
+  // lit(m): followed, picked, transmitting or its row hovered.
+  function declutter(markers, band, lit, row) {
+    const size = new Map(), badges = new Map(), waiting = new Map();
+    const into = (map, m) => { if (!map.has(m.station)) map.set(m.station, []); map.get(m.station).push(m); };
     for (const m of markers) {
-      const c = rigClass(m), full = !!(lit && lit(m)) || (c === "act" ? band.active : band.detail);
-      size.set(m.unit, full ? "full" : "dot");
-      if (!full && c === "idle" && m.place === "station" && m.station) {
-        if (!idle.has(m.station)) idle.set(m.station, []);
-        idle.get(m.station).push(m);
-      }
+      const c = rigClass(m), on = !!(lit && lit(m));
+      if (m.station && !badges.has(m.station)) badges.set(m.station, []);
+      if (m.place === "station" && m.station) {
+        const drawn = !!(row && row(m.station));
+        size.set(m.unit, drawn ? "full" : "folded");
+        if (c === "idle") into(badges, m);
+        if (!drawn && (on || c === "act")) into(waiting, m);
+      } else size.set(m.unit, on || (c === "act" ? band.active : band.detail) ? "full" : "dot");
     }
-    for (const [st, list] of idle) {
-      if (list.length < 2) continue;
-      badges.set(st, list);
-      for (const m of list) size.set(m.unit, "folded");
-    }
-    return { size, badges };
+    return { size, badges, waiting };
   }
+  // #1752: rigs in quarters, their drawn sizes [[len, wid], ...] px in board order, noses the way out (degrees true):
+  // {at: [[x, y]] of each centre from the firehouse's point, icon: how far behind that point the firehouse's icon goes,
+  // back: the way that is on screen}. One row at right angles to the way out, the first at the rigs' left as they face
+  // out, ROW_GAP between two (ROW_PITCH from centre to centre at least), the row centred on the point, tails on one line.
+  function rowLayout(sizes, out) {
+    const a = (out * Math.PI) / 180, side = [Math.cos(a), Math.sin(a)], back = [-Math.sin(a), Math.cos(a)];
+    const xs = [];
+    sizes.forEach(([, w], i) => xs.push(i ? xs[i - 1] + Math.max(Math.round((sizes[i - 1][1] + w) / 2) + ROW_GAP, ROW_PITCH) : 0));
+    const mid = sizes.length ? xs[xs.length - 1] / 2 : 0, long = Math.max(0, ...sizes.map((v) => v[0]));
+    const at = sizes.map(([len], i) => {
+      const x = xs[i] - mid, y = (long - len) / 2;                          // a shorter one back: its tail on the line
+      return [0, 1].map((j) => Math.round(x * side[j] + y * back[j]) || 0);
+    });
+    return { at, back, icon: sizes.length ? Math.round(long / 2) + ICON_CLEAR : 0 };
+  }
+  // its status not confirmed: by the full department rule only, or by the radio's sound alone (cad.js unsureRig)
+  function unsure(m) {
+    if (m.assumed) return true;
+    const incs = (typeof cad !== "undefined" && cad && cad.state && cad.state.incidents) || [];
+    return incs.some((i) => i.id === m.incident_id && (i.assignments || []).some((a) => a.name === m.unit && !a.cleared_at && a.unconfirmed));
+  }
+  // a rig drawn on the move: a live fix with speed (an old one stands still, whatever its last speed), an estimate on
+  // its way (never pushes a mark: it passes)
+  const moving = (rec) => (rec.m.place === "position" ? rec.m.speed >= STILL_MS && !rec.el.classList.contains("stale")
+    : !!(rec.m.est && rec.moving));
+  // the words of a mark for these codes, the first the one to show: "E1", "E1 · L1", from three "E1 +2"
+  const markWords = (codes) => (codes.length < 3 ? codes.join(" · ") : `${codes[0]} +${codes.length - 1}`);
   // s left of an active rig's FRESH_S since its status changed (0: not fresh); the hub's status_at, on the hub's clock
   const freshLeft = (m) => (rigClass(m) === "act" && typeof m.status_at === "number"
     ? Math.max(0, FRESH_S - Math.max(0, nowS() - m.status_at)) : 0);
@@ -223,18 +280,14 @@ window.CadMap = (() => {
     const v = V[icon] || V.other, k = far ? FAR_K : 1;
     return [Math.max(v.minl * k, v.len * ppm), Math.max(v.minw * k, v.wid * ppm)];
   };
-  // which way it points, degrees clockwise from north: its heading when its fix has one; else fanned out at its
-  // firehouse nose out (out of the bays), around a call nose to the call; else north
+  // which way it points, degrees clockwise from north: its heading when its fix or its spot has one; else in quarters
+  // the way out of its firehouse (the hub's "out"); else north
   const headingOf = (m) => (typeof m.heading === "number" && Number.isFinite(m.heading) ? ((m.heading % 360) + 360) % 360 : null);
   // a rig's status as words beside its code (#427: not by colour alone): its status code, at most 3 letters
   const statusCue = (st, m) => String((st && st.code) || m.status || "").slice(0, 3);
-  function rotOf(m, off) {
+  function rotOf(m, out) {
     const hd = headingOf(m);
-    if (hd !== null) return hd;
-    const [x, y] = off || [0, 0];
-    if (!x && !y) return 0;
-    const a = Math.atan2(x, -y) * 180 / Math.PI;          // the offset's bearing on screen (y down)
-    return Math.round((((m.place === "station" ? a : a + 180) % 360) + 360) % 360);
+    return hd !== null ? hd : out || 0;                   // in quarters: the way out; else north
   }
   // #1661: a live rig drawn where the hub says (spot: on the street, not in the building its phone is in); held: its
   // phone has left it, so it is not drawn on
@@ -268,7 +321,7 @@ window.CadMap = (() => {
   const UNIT_ZOOM = 15;                // a rig followed or picked: centred at least this close
   const FOLLOW_MIN_ZOOM = 13;          // #473: a rig followed from a click: zoomed in (to UNIT_ZOOM) only from below this
   // the words for a rig's status on its chip and in its box: an estimate on its way home "Returning", else its status
-  const SOLO = new Set(["position", "returning", "route", "enroute"]);   // places a rig is drawn on its own (not fanned)
+  const SOLO = new Set(["position", "returning", "route", "enroute"]);   // places a rig is drawn on its own (a full target)
   const statusWords = (m, st) => (m.est && m.home_line ? "Returning" : st.name);
   const KT_MS = 1852 / 3600;           // m/s in a knot (glide.js reads kt; the ingest shape's speed is m/s)
   const STALE_S = 60, MAX_AGE_S = 300, HORIZON_S = 8;   // an older hub: mapview.py's POSITION_STALE_S / _MAX_AGE_S / _HORIZON_S
@@ -284,6 +337,7 @@ window.CadMap = (() => {
   const nowS = () => Date.now() / 1000 + skew();
   const agoS = (s) => (window.MapFollow ? MapFollow.ago(s * 1000) : `${Math.round(s)} s`);
   function redrawRigs() { for (const l of rigLayers) l.draw(); }
+  function relabel() { for (const l of rigLayers) l.placeLabels(); }   // a reminder's minutes added (reminders.js)
   if (window.OnWay) OnWay.listen(redrawRigs, () => [...rigLayers].some((l) => l.shown() && l.peopleOn()));
   const avlOf = (M) => ({ stale_s: (M && M.avl && M.avl.stale_s) || STALE_S, max_age_s: (M && M.avl && M.avl.max_age_s) || MAX_AGE_S,
                           horizon_s: (M && M.avl && M.avl.horizon_s) || HORIZON_S });
@@ -473,7 +527,10 @@ window.CadMap = (() => {
   // marked est while it waits there
   function withEst(ms, M) {
     return ms.map((m) => {
-      if (motionOf(m, M)) return { ...m, est: true, place: m.place === "station" ? "route" : m.place, group: `unit:${m.unit}`, ring: 0 };
+      const mo = motionOf(m, M);
+      // #1752: not started yet (turnout): its estimated place is still its own firehouse
+      if (mo && m.place === "station" && !(mo.d > 0)) return { ...m, est: true };
+      if (mo) return { ...m, est: true, place: m.place === "station" ? "route" : m.place, group: `unit:${m.unit}`, ring: 0 };
       if (m.est) return m.place === "position" || m.place === "incident" ? { ...m, est: false } : m;
       return m;
     });
@@ -574,6 +631,11 @@ window.CadMap = (() => {
       this.pins = new Map();
       this.chips = new Map();
       this.badges = new Map();         // station name -> its badge (#376): {marker, el, sig}
+      this.marks = new Map();          // #1752: rigs on top of one another, or still in quarters: key -> {marker, el, sig, rigs}
+      this.groups = new Map();         // the first rig of a mark at a call -> its units (cluster)
+      this.rows = new Map();           // unit -> {out} for a rig in its firehouse's row
+      this.houses = new Map();         // firehouse name -> how the style draws it (badge, moved behind its row)
+      this.markOpen = null;            // the mark whose list the box shows
       this.band = null;                // the zoom band the rigs are laid out for (#376): set on zoomend and a new state
       this.auto = () => false;         // RigMap: on its automatic frame (not moved by hand)
       this.data = null;
@@ -638,7 +700,7 @@ window.CadMap = (() => {
         if (far !== this.far) { this.far = far; opts.host.classList.toggle("cm-far", far); this.setBand(); this.draw(); }
       });
       // #376: laid out again only if the band changed; moveend too: a drag takes the map off its automatic frame
-      const settle = () => { this.scaleNow(); if (this.setBand() | this.setGrow() | this.parkStale()) this.draw(); else this.placeLabels(); };
+      const settle = () => { this.scaleNow(); if (this.setBand() | this.parkStale() | this.relayStale()) this.draw(); else this.placeLabels(); };
       map.on("zoomend", settle);
       map.on("moveend", settle);
     }
@@ -661,15 +723,14 @@ window.CadMap = (() => {
         c.classList.toggle("cm-near", v * V.engine.len >= 2 * V.engine.minl);
       } catch (_) { /* */ }
     }
-    // how much wider the fan-outs are, once an engine is drawn longer than its least size (in quarter steps); true if
-    // it changed (laid out again on zoomend, as the band)
-    setGrow() {
-      const g = Math.max(1, Math.round(pxPerM(this.map) * V.engine.len / V.engine.minl * 4) / 4);
-      if (g === this.grow) return false;
-      this.grow = g;
-      return true;
+    // #1752: zoomed far enough that the rows or the marks must be worked out again (on zoomend, never on a frame)
+    relayStale() {
+      if (this.rowPpm && Math.abs(pxPerM(this.map) / this.rowPpm - 1) > 0.02) return true;
+      if (!this.drawn) return false;
+      const groups = this.cluster(this.drawn);
+      return JSON.stringify([...groups]) !== JSON.stringify([...this.groups])
+        || JSON.stringify([...this.lyingOn(this.drawn, groups)]) !== JSON.stringify([...this.over]);
     }
-
     // the zoom band for the rigs' sizes (#376), from the map's zoom now and this map's zooms; true if it changed
     setBand() {
       let zoom;
@@ -694,13 +755,31 @@ window.CadMap = (() => {
       if (!this.ready || !this.data || !this.data.map) return;
       const M = this.data.map, lists = this.data.lists;
       if (this.opts.pins) this.drawPins(M.incidents || [], lists);
-      const ms = this.parked(withEst(drawable(M), M), M);   // #453: the rigs moved by the estimate; on location: parked
+      const ms = this.parked(withEst(drawable(M), M).map((m) => this.atHome(m)), M);   // #453: the rigs moved by the estimate; on location: parked
       this.drawPeople(M);              // before the rigs: their labels are placed with the rigs'
       this.drawChips(ms, lists);
       this.drawLines(ms, lists);
       if (this.unsetBox) this.drawUnset(M.unset || []);
       this.followTick(true);
       animate();
+    }
+
+    // #1752: a fix the hub says is in quarters: the firehouse's point, no fix drawn. A sent rig we see is always drawn.
+    atHome(m) {
+      if (m.place !== "position" || !m.quarters || rigClass(m) === "act") return m;
+      const f = this.house(m.station);
+      if (!f || !f.ll) return m;
+      return { ...m, place: "station", group: `station:${m.station}`, lon: f.ll[0], lat: f.ll[1], heading: undefined,
+               speed: undefined, at: undefined };
+    }
+    // #1752: whether this firehouse's row is drawn now
+    rowsAt(name) {
+      return !!(this.band && this.band.detail)
+        && ((this.opts.quarters || QUARTERS) === "always" || (!this.opts.board && this.stationOpen === name));
+    }
+    // the list opened or closed: its firehouse's row drawn or taken away
+    syncRow() {
+      if ((this.rowOpen || null) !== (this.stationOpen || null)) this.draw();
     }
 
     drawPeople(M) {
@@ -779,7 +858,8 @@ window.CadMap = (() => {
     }
     openPerson(id) {
       if (!this.people.has(id)) return;
-      this.stationOpen = null;                         // the box is theirs now
+      this.stationOpen = this.markOpen = null;         // the box is theirs now
+      this.syncRow();
       this.box = { id, body: h("div", "cm-who") };
       const close = h("button", "mini quiet", "Close");
       close.type = "button";
@@ -808,8 +888,8 @@ window.CadMap = (() => {
       if (!window.StreetPark) return ms;
       const ppm = pxPerM(this.map);
       try {
-        return StreetPark.park(ms, M, ppm, (icon) => vehPx(icon, ppm, this.far), this.park || (this.park = {}));
-      } catch (e) {                                       // the ring then: the rigs are always drawn
+        return StreetPark.park(ms, M, ppm, (icon, p) => vehPx(icon, p, false), this.park || (this.park = {}));
+      } catch (e) {                                       // at the calls' points then: the rigs are always drawn
         console.warn("parking:", e);
         return ms;
       }
@@ -823,11 +903,11 @@ window.CadMap = (() => {
       return e ? e.ll : [m.lon, m.lat];
     }
     // #453: a rig not on a live fix put where it is drawn now: its estimate (turned to the road), gliding to a new place
-    // (SETTLE_MS: from where it was drawn, and its fan-out offset with it); position, offset and --rot only
+    // (SETTLE_MS: from where it was drawn, and its place in a row with it); position, offset and --rot only
     put(rec) {
       const m = rec.m, M = this.data && this.data.map, now = Date.now();
       const e = m.est ? motionOf(m, M) : null, live = m.place === "position" && typeof m.at === "number";
-      let ll = live ? fixWhere(m, M) : e ? e.ll : [m.lon, m.lat], off = rec.off || [0, 0];
+      let ll = live ? fixWhere(m, M) : e && m.place !== "station" ? e.ll : [m.lon, m.lat], off = rec.off || [0, 0];
       const s = rec.settle;
       if (s) {
         const k = Math.min(1, (now - s.t0) / SETTLE_MS), q = k * k * (3 - 2 * k);
@@ -837,7 +917,7 @@ window.CadMap = (() => {
       }
       rec.marker.setLngLat(ll);
       if (off[0] !== (rec.offAt || [0, 0])[0] || off[1] !== (rec.offAt || [0, 0])[1]) { rec.marker.setOffset(off); rec.offAt = off; }
-      if (e && e.brg !== null) this.turn(rec, e.brg);
+      if (e && e.brg !== null && m.place !== "station") this.turn(rec, e.brg);   // (in quarters: by "out", never the route)
       return e;
     }
     // the vehicle turned to rot (degrees), the shorter way round from where it pointed (eased by CSS); only on a change
@@ -902,7 +982,7 @@ window.CadMap = (() => {
     }
     // a frame: the live fixes moved on, their lines to the call with them, the follow kept centred
     tick() {
-      let moved = false;
+      let moved = false, left = false;
       for (const rec of this.people.values()) this.move(rec, Date.now());
       for (const rec of this.chips.values()) {
         if (rec.m.place === "position") {                    // a live fix (handed over from an estimate: glided)
@@ -914,8 +994,10 @@ window.CadMap = (() => {
           const e = this.put(rec);
           rec.moving = !!(e && e.moving);
           moved = true;
+          if (e && rec.m.place === "station" && e.d > 0) left = true;   // #1752: gone from its firehouse: drawn
         }
       }
+      if (left) return this.draw();
       this.estScan();
       // the call lines and routes with them, at most LINE_MS apart (setData re-tiles the source; the age timer's
       // redraw puts them on the settled marks)
@@ -932,7 +1014,7 @@ window.CadMap = (() => {
       if (!rec) { f.stop(); return; }
       const m = rec.m;
       // an estimate on its way home, followed: once home (in quarters, reported in quarters, out of service) the follow
-      // ends where the camera is, with a word (no jump to the firehouse's fan-out)
+      // ends where the camera is, with a word (no jump to its place at the firehouse)
       if (!this.folTrip || this.folTrip.unit !== m.unit) this.folTrip = { unit: m.unit, back: false };
       if (m.est) this.folTrip.back = !!m.home_line;
       else if (this.folTrip.back && m.place === "station") {
@@ -980,7 +1062,7 @@ window.CadMap = (() => {
         if (rec && rec.sig === sig) continue;
         if (rec) rec.marker.remove();
         let e;
-        if (isFocus) {                                  // the open call: the pulsing pin (its rigs fan out around it)
+        if (isFocus) {                                  // the open call: the pulsing pin
           e = h("div", "inc-marker cm-focus");
           e.title = label;
           e.append(h("i", "ring"), h("i", "ring r2"), h("i", "dot"));
@@ -993,75 +1075,114 @@ window.CadMap = (() => {
         }
         e.style.setProperty("--c", color);
         const marker = new maplibregl.Marker({ element: e, anchor: "center" }).setLngLat([p.lon, p.lat]).addTo(this.map);
-        this.pins.set(id, { marker, sig });
+        this.pins.set(id, { marker, sig, el: e });
       }
       for (const [id, rec] of this.pins) if (!want.has(id)) { rec.marker.remove(); this.pins.delete(id); }
     }
 
-    // Each anchor's chips on rings around it: on location (ring 0) close in, not-there-yet (ring 1) outside.
-    // At a firehouse a full ring from the bottom (its name is drawn to the right); at a call an arc over
-    // the top and sides, leaving the bottom for the call's label.
-    // #376: sizes (declutter()): a folded rig takes no place; a dot is DOT_W wide. #384: a firehouse with a count chip:
-    // an arc under it (the chip is on top of the icon).
+    // a firehouse as the maps have it: the hub's state (with "out" once it knows it), else the scene
+    house(name) {
+      const M = (this.data && this.data.map) || {}, by = (l) => (l || []).find((s) => s.name === name);
+      return by(M.stations) || by(this.opts.scene && this.opts.scene.firehouses) || null;
+    }
+    outOf(name) {
+      const f = this.house(name);
+      return f && typeof f.out === "number" && Number.isFinite(f.out) ? f.out : 0;
+    }
+
+    // Pixel offsets: only rigs in quarters, drawn close in, have one (#1752: never one at a call). Each home rig of a
+    // firehouse has a place in its rows by the board order, there or away. Also sets this.rows (who is in one) and
+    // this.houses (the icon behind the rows).
     offsets(markers, sizes) {
-      const k = (this.far ? 0.72 : 1) * (this.grow || 1);   // #427: wider apart as the vehicles grow to scale
-      const size = (m) => (sizes ? sizes.size.get(m.unit) : "full");
-      const wOf = (m) => (size(m) === "dot" ? DOT_W : CHIP_W * k);
-      const groups = new Map();
-      for (const m of markers) {
-        if (size(m) === "folded" || m.spot) continue;                 // (parked: on its spot, not fanned)
-        if (!groups.has(m.group)) groups.set(m.group, [[], []]);
-        groups.get(m.group)[m.ring ? 1 : 0].push(m);
+      const out = new Map(), homes = new Map(), ppm = pxPerM(this.map);
+      this.rows = new Map();
+      this.houses = new Map();
+      this.rowPpm = 0;
+      for (const m of markers) if (m.station) {
+        if (!homes.has(m.station)) homes.set(m.station, []);
+        homes.get(m.station).push(m);
       }
-      const out = new Map();
-      for (const [, rings] of groups) {
-        let r = 0;
-        rings.forEach((list, ring) => {
-          if (!list.length) return;
-          const m0 = list[0];
-          if (["position", "returning", "route", "enroute"].includes(m0.place)) { list.forEach((m) => out.set(m.unit, [0, 0])); return; }
-          const n = list.length, deg = Math.PI / 180;
-          const dots = list.every((m) => size(m) === "dot"), gap = dots ? DOT_W : RING_GAP * k;
-          const sum = list.reduce((a, m) => a + wOf(m), 0), w = Math.max(...list.map(wOf));
-          const badge = m0.place === "station" && !!(sizes && sizes.badges.has(m0.station));
-          if (m0.place === "station" && !badge) {
-            r = Math.max(ring ? r + gap : dots ? DOT_R : STATION_R * k, sum / (2 * Math.PI));
-            list.forEach((m, i) => {
-              const a = Math.PI / 2 + (2 * Math.PI * i) / n + (ring ? Math.PI / n : 0);
-              out.set(m.unit, [Math.round(r * Math.cos(a)), Math.round(r * Math.sin(a) * 0.82)]);
-            });
-            return;
-          }
-          // a call's: an arc centred on the top, 270° at most; a firehouse with a count chip on top of its icon
-          // (#384): 140° centred on the bottom, clear of the chip and of the name's places either side
-          const step = n > 1 ? Math.min((badge ? 140 : 270) / (n - 1), 62) * deg : 0;
-          const need = step ? w / (2 * Math.sin(step / 2)) : 0;                // neighbours a chip apart
-          r = Math.max(ring ? r + gap : badge ? (dots ? DOT_R : STATION_R * k) : dots ? DOT_R : INC_R * k, need);
-          list.forEach((m, i) => {
-            const a = (badge ? Math.PI / 2 : -Math.PI / 2) + (i - (n - 1) / 2) * step;
-            out.set(m.unit, [Math.round(r * Math.cos(a)), Math.round(r * Math.sin(a) * 0.82)]);
-          });
+      for (const [name, rigs] of homes) {
+        if (!this.rowsAt(name)) continue;
+        const px = rigs.map((m) => vehPx(iconOf(m), ppm, this.far)), way = this.outOf(name);
+        const lay = rowLayout(px, way);
+        this.rowPpm = ppm;                                  // the icon moved for the row: worked out again on a zoom
+        rigs.forEach((m, i) => {
+          if (m.place !== "station") return;
+          out.set(m.unit, lay.at[i]);
+          this.rows.set(m.unit, { out: way, size: px[i] });
         });
+        const f = this.house(name);
+        if (f && f.ll && ppm > 0) {                       // the icon and name behind the tails, away from the street
+          const [bx, by] = lay.back, x = (bx * lay.icon) / ppm, y = (by * lay.icon) / ppm;
+          const side = Math.abs(bx) > Math.abs(by) ? (bx > 0 ? "left" : "right") : (by > 0 ? "top" : "bottom");
+          this.houses.set(name, { side, ll: [f.ll[0] + x / (111320 * Math.cos((f.ll[1] * Math.PI) / 180)), f.ll[1] - y / 110574] });
+        }
+      }
+      for (const [name, list] of sizes.badges) if (list.length) this.houses.set(name, { ...this.houses.get(name), badge: 1 });
+      for (const name of sizes.waiting.keys()) this.houses.set(name, { ...this.houses.get(name), side: "left" });   // name right of the icon
+      return out;
+    }
+
+    // the units lying on another rig (drawn, or in a mark) that are on a call or have a stale fix, and in no mark themselves:
+    // each drawn full, its code (and a stale one's age) beside it
+    lyingOn(markers, groups) {
+      const M = this.data && this.data.map, out = new Set(), at = [];
+      for (const m of markers) {
+        if (m.place === "station") continue;                  // in quarters: at the firehouse, not on the map
+        try { at.push([m, this.map.project([m.lon, m.lat])]); } catch (_) { /* */ }
+      }
+      const grouped = new Set([...groups.values()].flat());
+      for (const [m, p] of at) {
+        const fx = fixAge(m, M);
+        if (grouped.has(m.unit) || !((fx && fx.stale) || m.incident_id)) continue;
+        if (at.some(([o, q]) => o !== m && Math.hypot(q.x - p.x, q.y - p.y) < GROUP_PX)) out.add(m.unit);
       }
       return out;
     }
 
+    // Standing rigs on top of one another: Map(first unit -> units), in board order; each rig joins the first mark
+    // whose first rig is within GROUP_PX of it and is as it is: really seen (a live fix, not stale) or not. Only two or more.
+    cluster(markers) {
+      const marks = [], out = new Map();
+      for (const m of markers) {
+        const fx = fixAge(m, this.data && this.data.map);
+        if (fx && fx.stale) continue;                         // a stale fix keeps its own mark of itself
+        const standing = m.place === "incident"
+          || (m.place === "position" && m.look === "onscene" && !!m.incident_id && !(m.speed >= STILL_MS));
+        if (!standing) continue;
+        let p;
+        try { p = this.map.project([m.lon, m.lat]); } catch (_) { continue; }
+        const seen = m.place === "position";
+        const to = marks.find((g) => g.seen === seen && Math.hypot(g.x - p.x, g.y - p.y) < GROUP_PX);
+        if (to) to.units.push(m.unit); else marks.push({ x: p.x, y: p.y, seen, units: [m.unit] });
+      }
+      for (const g of marks) if (g.units.length > 1) out.set(g.units[0], g.units);
+      return out;
+    }
+
     drawChips(markers, lists) {
-      // the rings (#358): picked (for a while), its row hovered (wider), followed (plain); transmitting: talk
+      // lit up (#358): picked (for a while), its row hovered (wider), followed (plain); transmitting: talk
       const lits = new Map(markers.map((m) => [m.unit, [...(lights ? [lights.isPicked(m.unit), lights.hovered(m.unit)] : [false, false]),
                                                          !!this.fol && this.fol.id === m.unit, talkState(m.unit)]]));
       if (!this.band) this.setBand();
-      if (!this.grow) { this.setGrow(); this.scaleNow(); }
+      if (this.ppm === undefined) this.scaleNow();
       // #376: lit ones full; so is a rig just made active (FRESH_S), laid out again when the last of those runs out
       let soonest = 0;
       const sizes = declutter(markers, this.band, (m) => {
         const left = freshLeft(m);
         if (left > 0) soonest = soonest ? Math.min(soonest, left) : left;
         return left > 0 || lits.get(m.unit).some(Boolean);
-      });
+      }, (name) => this.rowsAt(name));
+      this.rowOpen = this.stationOpen || null;
       clearTimeout(this.freshT);
       this.freshT = soonest ? setTimeout(() => this.draw(), Math.ceil(soonest * 1000) + 50) : 0;
       const offs = this.offsets(markers, sizes);
+      this.drawn = markers;
+      this.groups = this.cluster(markers);
+      for (const units of this.groups.values()) for (const u of units) sizes.size.set(u, "folded");
+      this.over = this.lyingOn(markers, this.groups);
+      for (const u of this.over) sizes.size.set(u, "full");
       const seen = new Set();
       const M = this.data && this.data.map;
       this.hasFix = false;
@@ -1072,13 +1193,14 @@ window.CadMap = (() => {
         const sz = sizes.size.get(m.unit), cl = rigClass(m);
         const off = offs.get(m.unit) || [0, 0];
         const onFocus = !!this.focus && m.incident_id === this.focus.id;
+        const row = this.rows.get(m.unit);                     // #1752: in its firehouse's row
         const fx = fixAge(m, M);                               // a live fix: its age, stale (hollow, faded, aged)
         const mo = m.est ? motionOf(m, M) : null, late = !!(mo && mo.overdue);   // #453
         if (fx) this.hasFix = true;
         const age = fx && fx.stale ? agoS(fx.age) : "";
         const sig = JSON.stringify([m.est ? 0 : m.lon, m.est ? 0 : m.lat, off, m.look, m.ring, m.place, st.bg, talk, m.tag, m.station,
           m.incident_number, m.returning_from, onFocus, !!this.focus, this.far, age, fx && Math.round(fx.fade * 20), lit, m.source, sz,
-          cl, m.icon, m.heading, !!m.est, late, !!m.spot, !!m.run]);
+          cl, m.icon, m.heading, !!m.est, late, !!m.spot, !!m.run, row && row.out, this.over.has(m.unit)]);
         let rec = this.chips.get(m.unit);
         if (!rec) {
           const e = h("button", "cm-rig");
@@ -1097,7 +1219,8 @@ window.CadMap = (() => {
         // #453: a new place (not a live fix's: that is at once) glides there from where it was drawn
         const pk = `${m.place}|${m.group}${m.spot ? "|parked" : ""}`;
         // (a live fix taking over from an estimate glides too; a live fix to another live fix: glide.js)
-        if (rec.pk && rec.pk !== pk && !rec.pk.startsWith("position|")) {
+        if (m.place === "station" && m.station) rec.settle = null;        // #1752: arrived: gone from where it was, no glide
+        else if (rec.pk && rec.pk !== pk && !rec.pk.startsWith("position|")) {
           const ll = rec.marker.getLngLat();
           if (ll) rec.settle = { ll: [ll.lng, ll.lat], off: rec.offAt || rec.off || [0, 0], t0: Date.now() };
         } else if (m.place === "position" && rec.pk && rec.pk.startsWith("position|")) rec.settle = null;
@@ -1105,6 +1228,8 @@ window.CadMap = (() => {
         rec.m = m;
         rec.size = sz;
         rec.off = off;
+        rec.row = row || null;
+        rec.over = this.over.has(m.unit);                       // lying on another rig: its code always shown
         rec.pri = lit.some(Boolean) || talk ? 0 : cl === "act" ? 1 : cl === "idle" ? 2 : 3;   // its code placed in this order
         if (fx && !rec.settle) rec.marker.setLngLat(this.where(m));   // drawn on between fixes (glide.js), every draw
         else {                                                  // #453: its estimate (or its place), every draw
@@ -1116,22 +1241,24 @@ window.CadMap = (() => {
         rec.sig = sig;
         const e = rec.el;
         const keep = [...e.classList].filter((c) => c.startsWith("maplibregl-")).join(" ");   // the marker's own
-        e.className = `${keep} cm-rig rv look-${m.look} at-${m.place}` + (m.ring ? " outer" : "") + (talk ? ` ${talk}` : "")
+        e.className = `${keep} cm-rig rv look-${m.look} at-${m.place}` + (m.ring ? " notyet" : "") + (talk ? ` ${talk}` : "")
+          + (row ? " row" : "")
           + (m.look === "dispatched" || m.look === "responding" ? " enroute" : "")      // #427: not there yet, at any place
           + (cl === "act" ? " act" : "") + (sz === "dot" ? " rig-dot" : sz === "folded" ? " folded" : "")
           + (this.focus && m.incident_id && !onFocus ? " other" : "") + (onFocus ? " mine" : "")
-          + (SOLO.has(m.place) || m.spot ? " solo" : "")                             // #473: not fanned: a full target
+          + (SOLO.has(m.place) || m.spot ? " solo" : "")                             // #473: on its own: a full target
           + (fx && m.run && !fx.stale ? " run" : "")                               // #1661: red
           + (fx && fx.stale ? " stale" : "") + (lit[0] ? " hl" : "") + (lit[1] ? " hot" : "") + (lit[2] ? " followed" : "")
           + (m.est ? " est" : "") + (late ? " overdue" : "");                        // #453: an estimate, not a fix
         e.style.setProperty("--c", st.bg || "#9AA3AD");
         // a stale fix fades; not an active rig's dot (#376: it stays plain to see)
-        e.style.opacity = fx && fx.stale && !(sz === "dot" && cl === "act") ? String(Math.round(fx.fade * 100) / 100) : "";
+        e.style.opacity = fx && fx.stale && !rec.over && !(sz === "dot" && cl === "act") ? String(Math.round(fx.fade * 100) / 100) : "";
         // #427: the vehicle from overhead, turned to its heading (the shorter way round from where it pointed: eased by
         // CSS), its code beside it (placeLabels: the side clear of the others)
         // Kept across redraws (a new fix, the age timer): only custom properties and words change, so a turn eases.
         const icon = iconOf(m), v = V[icon];
-        if (!m.est || typeof rec.rot !== "number") this.turn(rec, rotOf(m, off));   // (an estimate: to the road, put())
+        if (m.place === "station") this.turn(rec, this.outOf(m.station));
+        else if (!m.est || typeof rec.rot !== "number") this.turn(rec, rotOf(m, 0));   // (an estimate: to the road, put())
         if (rec.icon !== icon) {                                // a new class: its drawing and its sizes (rare)
           rec.icon = icon;
           rec.veh = vehEl(icon);
@@ -1163,6 +1290,7 @@ window.CadMap = (() => {
       }
       for (const [name, rec] of this.chips) if (!seen.has(name)) { rec.marker.remove(); this.chips.delete(name); }
       this.estScan();
+      this.drawGroups(sizes.waiting, lits, lists);
       this.placeLabels();
       // a glide to a parking spot: the codes were placed where it started, so once more when it has landed
       if ([...this.chips.values()].some((r) => r.settle && r.m.spot)) {
@@ -1173,6 +1301,75 @@ window.CadMap = (() => {
       if (this.stationOpen && !this.pop.hidden) {          // #384: the open list kept to the state (a status, a call)
         if (this.listSig(this.stationRigs(this.stationOpen)) !== this.stationSig) this.openStation(this.stationOpen, true);
       }
+      if (this.markOpen && !this.pop.hidden) {             // a mark's list: gone with its mark
+        if (!this.marks.has(this.markOpen)) this.closePicker();
+        else if (this.listSig(this.markRigs(this.markOpen)) !== this.stationSig) this.openMark(this.markOpen, true);
+      }
+    }
+
+    // #1752: one mark for rigs on top of one another at a call ("call:<first unit>", at that one's place) and for those
+    // dispatched but still in quarters, zoomed out ("station:<name>", beside the icon)
+    drawGroups(waiting, lits, lists) {
+      const byUnit = new Map(this.drawn.map((m) => [m.unit, m]));
+      const want = new Map();
+      for (const [first, units] of this.groups) want.set(`call:${first}`, { rigs: units.map((u) => byUnit.get(u)), off: [0, 0] });
+      for (const [name, rigs] of waiting) want.set(`station:${name}`, { rigs, off: MARK_AT });
+      let redrawn = false;
+      for (const [key, { rigs, off }] of want) {
+        // the code shown first: the hovered rig's, then a followed, picked, transmitting one's, then the board order
+        const rank = (m) => { const [picked, hot, followed, talk] = lits.get(m.unit); return hot ? 0 : followed ? 1 : picked ? 2 : talk ? 3 : 4; };
+        const order = [...rigs].sort((a, b) => rank(a) - rank(b));
+        const urgent = rigs.reduce((a, b) => ((URGENCY[b.look] ?? 1) < (URGENCY[a.look] ?? 1) ? b : a));
+        const st = statusOf(lists, urgent.status);
+        const any = (i) => rigs.some((m) => lits.get(m.unit)[i]);
+        const talk = rigs.map((m) => lits.get(m.unit)[3]).sort().pop();       // "talking" over "talked" over ""
+        const station = key.startsWith("station:");
+        const other = !!this.focus && !rigs.some((m) => m.incident_id === this.focus.id) && rigs.some((m) => m.incident_id);
+        const cls = "cm-group" + (station ? " at-station" : "") + (any(0) ? " hl" : "") + (any(1) ? " hot" : "")
+          + (any(2) ? " followed" : "") + (talk ? ` ${talk}` : "") + (other ? " other" : "");
+        const title = order.map((m) => [m.unit, statusOf(lists, m.status).name, m.est ? "est." : "",
+                                        unsure(m) ? "unconfirmed" : "",
+                                        m.incident_number ? `on ${m.incident_number}` : ""].filter(Boolean).join(" ")).join("\n");
+        const house = station && this.houses.get(key.slice(8));               // beside the icon, where it is drawn
+        const at = (house && house.ll) || [rigs[0].lon, rigs[0].lat];
+        const sig = JSON.stringify([order.map((m) => m.unit), cls, st.bg, st.fg, title, at]);
+        let rec = this.marks.get(key);
+        if (!rec) {
+          const e = h("button", "cm-group");
+          e.type = "button";
+          e.addEventListener("click", (ev) => { ev.stopPropagation(); this.openMark(key); });
+          rec = { el: e, sig: "", rigs: [],
+                  marker: new maplibregl.Marker({ element: e, anchor: station ? "right" : "center" }).setLngLat(at).setOffset(off).addTo(this.map), off };
+          this.marks.set(key, rec);
+        }
+        rec.rigs = rigs;
+        if (rec.sig === sig) continue;
+        rec.sig = sig;
+        redrawn = true;
+        const e = rec.el, keep = [...e.classList].filter((c) => c.startsWith("maplibregl-")).join(" ");
+        e.className = `${keep} ${cls}`;
+        e.style.setProperty("--c", st.bg || "#9AA3AD");
+        // a span a rig (a reminder flashes the mark whichever it is for: reminders.js), the words on the first one or two
+        const words = markWords(order.map((m) => m.unit));
+        // each span ends with its own rig's code (reminders.js adds "6 min" at its end): from three, "+2" after the
+        // first's, and the others' codes shown only with their minutes (cadmap.css .who)
+        const codes = order.map((m, i) => {
+          const named = i === 0 || order.length === 2;
+          const n = h("span", "code", named ? `${i ? " · " : ""}${m.unit}` : "");
+          if (!named) n.append(h("span", "who", ` · ${m.unit}`));
+          n.dataset.remUnit = m.unit;
+          n.dataset.remChip = "age";
+          return n;
+        });
+        if (order.length > 2) codes.splice(1, 0, h("span", "more", ` +${order.length - 1}`));
+        e.replaceChildren(...codes);
+        e.title = title;
+        e.setAttribute("aria-label", title.replace(/\n/g, ", "));
+        rec.words = words;
+        rec.marker.setLngLat(at);
+      }
+      for (const [key, rec] of this.marks) if (!want.has(key)) { rec.marker.remove(); this.marks.delete(key); }
+      if (redrawn && window.Reminders) Reminders.dirty();
     }
 
     // #427: each drawn vehicle's code on the first side (right, left, below, above) clear of every vehicle and the codes
@@ -1187,14 +1384,20 @@ window.CadMap = (() => {
         let p;
         try { p = this.map.project(rec.marker.getLngLat()); } catch (_) { continue; }
         const off = rec.off || [0, 0], x = p.x + off[0], y = p.y + off[1];
+        if (rec.row) {                                        // in quarters: its code written along it
+          this.rowLabel(rec, x, y, rec.chars * CH + 8, LH, items);
+          continue;
+        }
         if (rec.size === "dot") {                             // an obstacle; its code to the right when it opens
-          items.push({ box: [x - 6, y - 6, x + 6, y + 6] });
-          if (rec.lblAt !== "r") { rec.lblAt = "r"; rec.lbl.className = "lbl"; }
+          items.push({ box: [x - 6, y - 6, x + 6, y + 6], moving: moving(rec) });
+          if (rec.lblAt !== "r") { rec.lblAt = "r"; rec.lbl.className = "lbl"; rec.lbl.style.setProperty("--dy", "0px"); }
           continue;
         }
         const [L, W] = vehPx(rec.icon, ppm, far);
+        if (rec.lblAt === "none") { rec.lblAt = ""; rec.lbl.className = "lbl"; }   // shown while it is measured
         const hx = (L * rec.as + W * rec.ac) / 2, hy = (L * rec.ac + W * rec.as) / 2;
-        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.chars * CH + 8, pri: rec.pri,
+        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], moving: moving(rec), w: rec.lbl.offsetWidth || rec.chars * CH + 8, ht: rec.lbl.offsetHeight || LH,
+                     pri: rec.over ? -1 : rec.pri, must: rec.over || rec.pri < 2,
                      parts: rec.m.spot && window.StreetPark ? StreetPark.boxes(x, y, L, W, rec.rot) : null });
       }
       for (const rec of this.people.values()) {           // #1405: after the lit and active rigs, before the idle ones
@@ -1203,70 +1406,205 @@ window.CadMap = (() => {
         const box = [p.x - 8, p.y - 8, p.x + 8, p.y + 8];
         items.push(rec.text ? { rec, x: p.x, y: p.y, hx: 8, hy: 8, box, w: rec.text.length * CH + 8, pri: 1.5 } : { box });
       }
-      if (items.some((i) => i.parts)) {                       // a line of parked rigs: the call's pin kept clear too
+      // the call's pin (its words too) kept clear: by a line of parked rigs' codes, by marks and by codes stacked where
+      // rigs lie on each other
+      if (items.some((i) => i.parts) || this.marks.size || (this.over && this.over.size)) {
         for (const p of (this.data && this.data.map && this.data.map.incidents) || []) {
           const at = this.map.project([p.lon, p.lat]);
           items.push({ box: [at.x - 9, at.y - 9, at.x + 9, at.y + 9] });
         }
+        for (const rec of this.pins.values()) {
+          const box = this.pinWords(rec);
+          if (box) items.push({ box, words: true });
+        }
       }
+      items.push(...this.placeMarks(items, CH, LH));          // the marks: clear of all that, then obstacles for the codes
       const meets = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
       const placed = [];
       for (const it of items.filter((i) => i.rec).sort((a, b) => a.pri - b.pri)) {
-        const { x, y, hx, hy, w } = it;
-        const at = { r: [x + hx + GAP, y - LH / 2, x + hx + GAP + w, y + LH / 2], l: [x - hx - GAP - w, y - LH / 2, x - hx - GAP, y + LH / 2],
-                     b: [x - w / 2, y + hy + GAP, x + w / 2, y + hy + GAP + LH], t: [x - w / 2, y - hy - GAP - LH, x + w / 2, y - hy - GAP] };
+        const { x, y, hx, hy, w } = it, h = it.ht || LH;
+        const at = { r: [x + hx + GAP, y - h / 2, x + hx + GAP + w, y + h / 2], l: [x - hx - GAP - w, y - h / 2, x - hx - GAP, y + h / 2],
+                     b: [x - w / 2, y + hy + GAP, x + w / 2, y + hy + GAP + h], t: [x - w / 2, y - hy - GAP - h, x + w / 2, y - hy - GAP] };
         let pick = Object.keys(at).find((k) => !items.some((o) => o !== it && (o.parts || [o.box]).some((b) => meets(b, at[k])))
                                                && !placed.some((b) => meets(b, at[k])));
-        if (!pick && it.pri < 2) pick = "r";
+        let dy = 0;
+        if (!pick && it.must) {                               // #1752: stacked clear of the rest, right or left
+          search: for (let n = 1; n <= 12; n++) {
+            for (const [side, step] of [["r", n], ["r", -n], ["l", n], ["l", -n]]) {
+              const b = [at[side][0], at[side][1] + step * (h + 1), at[side][2], at[side][3] + step * (h + 1)];
+              if (items.some((o) => o !== it && (o.parts || [o.box]).some((x2) => meets(x2, b))) || placed.some((x2) => meets(x2, b))) continue;
+              pick = side; dy = step * (h + 1); at[side] = b;
+              break search;
+            }
+          }
+        }
+        if (!pick && it.must) pick = "r";
         if (pick) placed.push(at[pick]);
-        const want = pick || "none";
-        if (it.rec.lblAt !== want) { it.rec.lblAt = want; it.rec.lbl.className = want === "r" ? "lbl" : `lbl lbl-${want}`; }
+        const want = pick ? pick + (dy || "") : "none";
+        if (it.rec.lblAt !== want) {
+          it.rec.lblAt = want;
+          it.rec.lbl.className = !pick ? "lbl lbl-none" : pick === "r" ? "lbl" : `lbl lbl-${pick}`;
+          it.rec.lbl.style.setProperty("--dy", `${dy}px`);
+        }
       }
     }
 
-    // #376: a firehouse's idle rigs below detail_zoom as one count chip (#384: on top of its icon, "6", the size of
-    // a rig's mark); its tooltip lists them, a click lists the firehouse's rigs (openStation)
+    // the box of a pin's words, from where its dot is drawn (null: none, or not laid out)
+    pinWords(rec) {
+      const kids = [...rec.el.children], lbl = kids.find((c) => c.className === "lbl"), dot = kids.find((c) => c.className === "dot");
+      if (!lbl || !dot || !lbl.getBoundingClientRect || !lbl.offsetWidth) return null;
+      const r = lbl.getBoundingClientRect(), d = dot.getBoundingClientRect(), at = this.map.project(rec.marker.getLngLat());
+      const x = at.x + r.left - (d.left + d.width / 2), y = at.y + r.top - (d.top + d.height / 2);
+      return [x, y, x + r.width, y + r.height];
+    }
+
+    // #1752: no mark covers another, a standing rig or a call's pin (a moving rig passes under: it pushes nothing). Each at
+    // its place; one that would touch something is set below it, then below the next (MARK_GAP), live ones placed first,
+    // then the others in board order. A call's mark under a pin: centred on it, PIN_GAP under its dot. A firehouse's
+    // mark stays with its firehouse: only straight down or further left, within HOUSE_PX of the icon, and if the pins'
+    // words leave no such place, they are not shown. Farther than TETHER_PX from its place: a thin line to it. A label
+    // moves, never a vehicle. taken: what is drawn. The boxes the marks take.
+    placeMarks(taken, CH, LH) {
+      const pins = [], boxes = [], words = [], tethered = [];
+      for (const rec of this.pins.values()) {
+        const kids = [...rec.el.children], dot = kids.find((c) => c.className === "dot"), lbl = kids.find((c) => c.className === "lbl");
+        if (lbl) lbl.style.visibility = "";
+        try {
+          const at = this.map.project(rec.marker.getLngLat());
+          pins.push({ x: at.x, y: at.y, r: (dot && dot.offsetHeight / 2) || PIN_R });
+          const box = this.pinWords(rec);
+          if (box) words.push({ box, lbl });
+        } catch (_) { /* */ }
+      }
+      const order = new Map((this.drawn || []).map((m, i) => [m.unit, i]));
+      const seen = (rec) => (rec.rigs[0].place === "position" ? 0 : 1), first = (rec) => order.get(rec.rigs[0].unit) ?? 0;
+      for (const rec of [...this.marks.values()].sort((a, b) => seen(a) - seen(b) || first(a) - first(b))) {
+        let p;
+        try { p = this.map.project(rec.marker.getLngLat()); } catch (_) { continue; }
+        const w = rec.el.offsetWidth || (rec.words || "").length * CH + 10, ht = rec.el.offsetHeight || LH + 4;
+        const station = rec.el.classList.contains("at-station");
+        const x0 = p.x + (station ? MARK_AT[0] - w : -w / 2), y0 = p.y - ht / 2;
+        const meets = (x, y, b) => x < b[2] && b[0] < x + w && y < b[3] && b[1] < y + ht;
+        const drawn = [...boxes, ...taken.filter((t) => !t.moving && !t.words)].flatMap((t) => t.parts || [t.box]);
+        const pinBoxes = pins.map((q) => [q.x - q.r, q.y - q.r, q.x + q.r, q.y + q.r]);
+        let x = x0, y = y0;
+        if (station) {
+          const near = (ax, ay) => Math.hypot(Math.max(ax - p.x, 0, p.x - ax - w), Math.max(ay - p.y, 0, p.y - ay - ht)) <= HOUSE_PX;
+          const spot = (blocks) => {                       // the nearest free place: its own, straight down, or further left
+            const free = ([ax, ay]) => near(ax, ay) && !blocks.some((b) => meets(ax, ay, b));
+            return [[x0, y0], ...blocks.map((b) => [x0, b[3] + MARK_GAP]), ...blocks.map((b) => [b[0] - MARK_GAP - w, y0])]
+              .filter(([ax, ay]) => ax <= x0 && ay >= y0 && free([ax, ay]))
+              .sort((a, b) => Math.hypot(a[0] - x0, a[1] - y0) - Math.hypot(b[0] - x0, b[1] - y0))[0];
+          };
+          const blocks = [...drawn, ...pinBoxes];
+          [x, y] = spot([...blocks, ...words.map((t) => t.box)]) || spot(blocks) || [x0, y0];
+        } else {
+          for (let n = 0; n < 40; n++) {
+            const pin = pins.find((q) => Math.hypot(Math.max(x - q.x, 0, q.x - x - w), Math.max(y - q.y, 0, q.y - y - ht)) <= q.r);
+            if (pin) { x = pin.x - w / 2; y = pin.y + pin.r + PIN_GAP; continue; }
+            const hit = [...drawn, ...words.map((t) => t.box)].find((b) => meets(x, y, b));
+            if (!hit) break;
+            y = hit[3] + MARK_GAP;
+          }
+        }
+        for (const t of words) if (t.lbl && meets(x, y, t.box)) t.lbl.style.visibility = "hidden";   // they give way
+        const moved = x !== x0 || y !== y0;
+        const off = moved ? [Math.round(x + (station ? w : w / 2) - p.x), Math.round(y + ht / 2 - p.y)] : station ? MARK_AT : [0, 0];
+        if (String(rec.off) !== String(off)) { rec.off = off; rec.marker.setOffset(off); }
+        const far = Math.hypot(x0 - x, y0 - y);
+        this.tether(rec, w, ht, x0 - x, y0 - y);
+        if (far > TETHER_PX) tethered.push({ far, el: rec.el });
+        boxes.push({ box: [x, y, x + w, y + ht] });
+      }
+      // a farther mark's line passes under a nearer mark: the nearer one above it (cadmap.css --z)
+      tethered.sort((a, b) => a.far - b.far).forEach((t, i) => t.el.style.setProperty("--z", Math.max(1, 3 - i)));
+      return boxes;
+    }
+    // the thin line from a mark set far from its place (dx, dy: from where it is to where it was), in its border's color
+    tether(rec, w, ht, dx, dy) {
+      const dist = Math.hypot(dx, dy), old = [...rec.el.children].find((c) => c.className === "tether");
+      if (dist <= TETHER_PX) { if (old) old.remove(); return; }
+      const line = old || h("i", "tether"), t = Math.min(1, w / 2 / (Math.abs(dx) || 1e-9), ht / 2 / (Math.abs(dy) || 1e-9));
+      line.style.setProperty("--x", `${Math.round(w / 2 + t * dx)}px`);
+      line.style.setProperty("--y", `${Math.round(ht / 2 + t * dy)}px`);
+      line.style.setProperty("--len", `${Math.round(dist * (1 - t))}px`);
+      line.style.setProperty("--turn", `${Math.round((Math.atan2(dy, dx) * 180) / Math.PI)}deg`);
+      if (!old) rec.el.append(line);
+    }
+
+    // #1752: a rig in a row has its code written along the vehicle, ahead of its nose, read left to right or bottom to
+    // top. Its vehicle and code are obstacles for the others.
+    rowLabel(rec, x, y, w, ht, items) {
+      const [len, wid] = rec.row.size, way = rec.row.out;
+      let deg = ((way - 90) % 360 + 360) % 360;                                 // on screen, clockwise from east
+      if (deg >= 180) deg -= 360;
+      const flip = deg >= 90 ? -180 : deg < -90 ? 180 : 0, turn = Math.round((deg + flip) * 10) / 10, side = flip ? -1 : 1;
+      const r = (deg * Math.PI) / 180, dx = Math.cos(r), dy = Math.sin(r);
+      const aabb = (cx, cy, l, t) => {
+        const hx = (Math.abs(dx) * l + Math.abs(dy) * t) / 2, hy = (Math.abs(dy) * l + Math.abs(dx) * t) / 2;
+        return [cx - hx, cy - hy, cx + hx, cy + hy];
+      };
+      const d = len / 2 + 2 + w / 2;
+      items.push({ box: aabb(x, y, len, wid) }, { box: aabb(x + dx * d, y + dy * d, w, ht) });
+      const want = `row ${turn} ${side}`;
+      if (rec.lblAt === want) return;
+      rec.lblAt = want;
+      rec.lbl.className = "lbl lbl-row" + (side < 0 ? " lbl-back" : "");
+      rec.lbl.style.setProperty("--lr", `${turn}deg`);
+      rec.lbl.style.setProperty("--side", String(side));
+    }
+
+    // #376: a firehouse's rigs in quarters that can be sent as one count chip, at every zoom (#1752; #384: on top of its
+    // icon, "6", the size of a rig's mark); its tooltip lists them, a click or Enter lists the firehouse's rigs
+    // (openStation). None: no count, the button unseen over the icon (for the keyboard).
     drawBadges(badges, M, lists) {
       for (const [name, list] of badges) {
         const units = list.map((m) => m.unit);
-        const sig = JSON.stringify([units, list[0].lon, list[0].lat]);
+        const f = this.house(name), house = this.houses.get(name);
+        const at = (house && house.ll) || (f && f.ll);
+        if (!at) continue;
+        const sig = JSON.stringify([units, at]);
         let rec = this.badges.get(name);
         if (!rec) {
           const e = h("button", "cm-badge");
           e.type = "button";
           e.addEventListener("click", (ev) => { ev.stopPropagation(); this.openStation(name); });
-          rec = { marker: new maplibregl.Marker({ element: e, anchor: "center" }).setLngLat([list[0].lon, list[0].lat])
-                    .setOffset(BADGE_AT).addTo(this.map), el: e, sig: "" };
+          rec = { marker: new maplibregl.Marker({ element: e, anchor: "center" }).setLngLat(at).addTo(this.map), el: e, sig: "" };
           this.badges.set(name, rec);
         }
         if (rec.sig === sig) continue;
         rec.sig = sig;
-        const e = rec.el;
-        e.replaceChildren(String(units.length));                         // neutral: its units' statuses may differ
-        e.title = `${name}\n${units.length} in quarters: ${units.join(", ")}`;
-        e.setAttribute("aria-label", `${name}, ${units.length} in quarters`);
-        rec.marker.setLngLat([list[0].lon, list[0].lat]);
+        const e = rec.el, keep = [...e.classList].filter((c) => c.startsWith("maplibregl-")).join(" ");
+        e.className = `${keep} cm-badge` + (units.length ? "" : " none");
+        e.replaceChildren(units.length ? String(units.length) : "");     // neutral: its units' statuses may differ
+        e.title = units.length ? `${name}\n${units.length} in quarters: ${units.join(", ")}` : name;
+        e.setAttribute("aria-label", units.length ? `${name}, ${units.length} in quarters` : name);
+        rec.marker.setOffset(units.length ? BADGE_AT : [0, 0]);
+        rec.marker.setLngLat(at);
       }
       for (const [name, rec] of this.badges) if (!badges.has(name)) { rec.marker.remove(); this.badges.delete(name); }
-      this.syncFirehouses(new Set(badges.keys()));
+      this.syncFirehouses();
     }
 
-    // The firehouses' source, each with its badge flag (#384): the style's "firehouse-badge" mark (map-style.js) holds
-    // the count chip's corner in MapLibre's label placement, so a firehouse's name is placed clear of it (or left out).
-    // Set again only when the firehouses with a chip change.
-    syncFirehouses(badged) {
+    // The firehouses' source, each as this.houses has it: its badge flag (#384: the style's "firehouse-badge" mark,
+    // map-style.js, holds the count chip's corner in MapLibre's label placement, so the name is placed clear of it) and,
+    // with its rigs in rows or a mark beside it (#1752), where the icon goes and which side its name is on ("side").
+    // Set again only when one of those changes.
+    syncFirehouses() {
       const fhs = (this.opts.scene && this.opts.scene.firehouses) || [];
-      const sig = JSON.stringify([fhs.map((f) => f.name), [...badged].sort()]);
+      const features = fhs.map((f) => {
+        const as = this.houses.get(f.name) || {};
+        return { type: "Feature", properties: { name: f.name, address: f.address, badge: as.badge ? 1 : 0,
+                                                ...(as.side ? { side: as.side } : {}) },
+                 geometry: { type: "Point", coordinates: as.ll || f.ll } };
+      });
+      const sig = JSON.stringify(features);
       if (sig === this.fhSig) return;
       let src = null;
       try { src = this.map.getSource("firehouses"); } catch (_) { /* style not up yet */ }
       if (!src) return;
       this.fhSig = sig;
-      src.setData({
-        type: "FeatureCollection",
-        features: fhs.map((f) => ({ type: "Feature", properties: { name: f.name, address: f.address, badge: badged.has(f.name) ? 1 : 0 },
-                                    geometry: { type: "Point", coordinates: f.ll } })),
-      });
+      src.setData({ type: "FeatureCollection", features });
     }
 
     // #384: a firehouse's rigs (home station), active first, then idle, then out of service, each in the hub's order
@@ -1276,7 +1614,7 @@ window.CadMap = (() => {
         .sort((a, b) => CLASS_ORDER[rigClass(a[0])] - CLASS_ORDER[rigClass(b[0])] || a[1] - b[1]).map(([m]) => m);
     }
 
-    listSig(rigs) { return JSON.stringify(rigs.map((m) => [m.unit, m.status, m.icon, callsOf(m), this.chips.has(m.unit), !!m.est])); }
+    listSig(rigs) { return JSON.stringify(rigs.map((m) => [m.unit, m.status, m.icon, callsOf(m), this.chips.has(m.unit), !!m.est, unsure(m)])); }
 
     // #384: a firehouse clicked (its icon or its count chip): its rigs in the map's box, each with its type and status;
     // a click on one follows it (#358) or, where the map follows nothing, centres and rings it; hovered: ringed wider.
@@ -1284,7 +1622,43 @@ window.CadMap = (() => {
     // refresh: the list open, laid out again on a new state that changes its rows (the focus left where it is)
     openStation(name, refresh) {
       if (!this.data || !this.data.map) return;
-      const lists = this.data.lists, rigs = this.stationRigs(name);
+      this.markOpen = null;
+      const z = h("button", "mini", "Zoom to");
+      z.type = "button";
+      z.title = `${name}: its rigs one by one`;
+      z.addEventListener("click", (e) => { e.stopPropagation(); this.zoomStation(name); });   // (the list kept: its row)
+      this.openList(name, this.stationRigs(name), [z], refresh);
+      this.stationOpen = name;
+      this.syncRow();
+    }
+    // a mark's rigs, sorted as a firehouse's
+    markRigs(key) {
+      const rec = this.marks.get(key);
+      return rec ? rec.rigs.map((m, i) => [m, i]).sort((a, b) => CLASS_ORDER[rigClass(a[0])] - CLASS_ORDER[rigClass(b[0])] || a[1] - b[1])
+        .map(([m]) => m) : [];
+    }
+    // #1752: a mark clicked: its rigs, each as in a firehouse's list; and the calls they are on, to open one
+    openMark(key, refresh) {
+      if (!this.data || !this.data.map || !this.marks.has(key)) return;
+      this.stationOpen = null;
+      const rigs = this.markRigs(key), calls = new Map();
+      for (const m of rigs) {
+        if (m.incident_id && this.opts.onPick && (!this.focus || this.focus.id !== m.incident_id)) calls.set(m.incident_id, m.incident_number);
+      }
+      const open = [...calls].map(([id, number]) => {
+        const b = h("button", "mini", `Open ${number || "call"}`);
+        b.type = "button";
+        b.setAttribute("data-local", "");
+        b.addEventListener("click", (e) => { e.stopPropagation(); this.closePicker(); this.opts.onPick(id); });
+        return b;
+      });
+      const name = key.startsWith("station:") ? key.slice(8) : `${rigs.length} rigs`;
+      this.openList(name, rigs, open, refresh);
+      this.markOpen = key;
+      this.syncRow();
+    }
+    openList(title, rigs, buttons, refresh) {
+      const lists = this.data.lists;
       // a refresh: the row focused (by its unit) focused again; the row hovered: its ring kept, or cleared if it went
       const act = typeof document !== "undefined" ? document.activeElement : null;
       const focusUnit_ = refresh && act && this.pop.contains(act) && act.dataset ? act.dataset.unit || "" : "";
@@ -1293,7 +1667,7 @@ window.CadMap = (() => {
       this.stationSig = this.listSig(rigs);
       const go = this.onFollow || this.onFocus;
       const head = h("div", "cm-pop-head");
-      head.append(h("b", "", name), " ", h("span", "dim small", stationCounts(rigs)));
+      head.append(h("b", "", title), " ", h("span", "dim small", stationCounts(rigs)));
       const list = h("div", "cm-st-list");
       for (const m of rigs) {
         const st = statusOf(lists, m.status);
@@ -1303,6 +1677,7 @@ window.CadMap = (() => {
         b.style.setProperty("--c", st.bg || "#9AA3AD");
         b.append(vehEl(iconOf(m), true), h("b", "n", m.unit), h("span", "s", st.name));   // #427: its vehicle, front right
         if (m.est) b.append(h("span", "dim est", "est."));                              // #453: not a real position
+        if (unsure(m)) b.append(h("span", "dim unsure", "unconfirmed"));               // #1752: as the board says
         if (callsOf(m).length) b.append(h("span", "dim", callsOf(m).join(", ")));       // every call it is on
         b.title = [m.unit + (ICON_NAMES[iconOf(m)] ? ` (${ICON_NAMES[iconOf(m)]})` : ""), st.name,
                    go ? (this.onFollow ? "click: follow" : "click: show") : ""].filter(Boolean).join(", ");
@@ -1313,17 +1688,12 @@ window.CadMap = (() => {
         list.append(b);
       }
       const row = h("div", "row");
-      const z = h("button", "mini", "Zoom to");
-      z.type = "button";
-      z.title = `${name}: its rigs one by one`;
-      z.addEventListener("click", (e) => { e.stopPropagation(); this.closePicker(); this.zoomStation(name); });
       const x = h("button", "mini quiet", "Close");
       x.type = "button";
       x.addEventListener("click", (e) => { e.stopPropagation(); this.closePicker(); });
-      row.append(z, x);
+      row.append(...buttons, x);
       this.pop.replaceChildren(head, list, row);
       this.pop.hidden = false;
-      this.stationOpen = name;
       if (refresh) {
         const again = focusUnit_ && [...list.children].find((r) => r.dataset.unit === focusUnit_);
         if (again && !again.disabled) again.focus({ preventScroll: true });
@@ -1471,7 +1841,8 @@ window.CadMap = (() => {
     // its box; actions: only when it has something besides Close (its call, its home station: the follow chip says
     // the rest), else none
     openInfo(m, actions) {
-      this.stationOpen = null;                         // the box is this rig's now (#384)
+      this.stationOpen = this.markOpen = null;         // the box is this rig's now (#384)
+      this.syncRow();
       const st = statusOf(this.data && this.data.lists, m.status);
       const head = h("div", "cm-pop-head");
       head.append(h("b", "", m.unit));
@@ -1500,7 +1871,8 @@ window.CadMap = (() => {
     }
 
     openPicker(id, name, current, m) {
-      this.stationOpen = null;                         // the box is the picker's now (#384)
+      this.stationOpen = this.markOpen = null;         // the box is the picker's now (#384)
+      this.syncRow();
       const stations = (this.data && this.data.map && this.data.map.stations) || [];
       const pop = this.pop;
       const sel = h("select");
@@ -1552,11 +1924,12 @@ window.CadMap = (() => {
     }
 
     closePicker() {
-      if (this.stationOpen) hoverUnits([]);
-      this.stationOpen = null;
+      if (this.stationOpen || this.markOpen) hoverUnits([]);
+      this.stationOpen = this.markOpen = null;
       this.hoverRow = "";
       this.pop.hidden = true;
       this.pop.replaceChildren();
+      this.syncRow();
     }
 
     // Where a map with a call open should look: the call and the stations its rigs come from (live positions
@@ -1626,25 +1999,27 @@ window.CadMap = (() => {
         this.map.addImage("firehouse", firehouseIcon(), { pixelRatio: 2 });
         if (typeof badgeSpaceIcon === "function") this.map.addImage("firehouse-badge", badgeSpaceIcon());   // #384
         this.layer.fhSig = null;
-        this.layer.syncFirehouses(new Set(this.layer.badges.keys()));
+        this.layer.syncFirehouses();
       });
       // #384: a click on the map (not a pan or a zoom: MapLibre's click), off a firehouse, closes a firehouse's list
       this.map.on("click", (e) => {
-        if (!this.layer.stationOpen) return;
+        if (!this.layer.stationOpen && !this.layer.markOpen) return;
         let hit = e && e.features ? e.features.length : 0;
         if (!hit && e && e.point) {
-          try { hit = this.map.queryRenderedFeatures(e.point, { layers: ["firehouse"] }).length; } catch (_) { /* */ }
+          try { hit = this.map.queryRenderedFeatures(e.point, { layers: ["firehouse", "firehouse-row"] }).length; } catch (_) { /* */ }
         }
         if (!hit) this.layer.closePicker();
       });
       // #384: a firehouse (its icon or its name) clicked: its rigs
-      this.map.on("click", "firehouse", (e) => {
-        const f = e && e.features && e.features[0];
-        if (f && f.properties && f.properties.name) this.layer.openStation(f.properties.name);
-      });
       const cursor = (c) => () => { try { this.map.getCanvas().style.cursor = c; } catch (_) { /* */ } };
-      this.map.on("mouseenter", "firehouse", cursor("pointer"));
-      this.map.on("mouseleave", "firehouse", cursor(""));
+      for (const layer of ["firehouse", "firehouse-row"]) {       // (the second: its icon moved behind its rigs, #1752)
+        this.map.on("click", layer, (e) => {
+          const f = e && e.features && e.features[0];
+          if (f && f.properties && f.properties.name) this.layer.openStation(f.properties.name);
+        });
+        this.map.on("mouseenter", layer, cursor("pointer"));
+        this.map.on("mouseleave", layer, cursor(""));
+      }
       this.map.on("movestart", (e) => { if (e.originalEvent) this.userMoved = true; });
       this.map.on("sizeup:follow", () => { this.userMoved = true; });   // following an aircraft: no refit until Recenter
       this.layer = new RigLayer(this.map, { ...opts, host });
@@ -1697,7 +2072,7 @@ window.CadMap = (() => {
       if (!this.focus) {                              // no call open: the calls changed, so all of them again, as
         if (this.callsKey !== undefined && key !== this.callsKey && !this.held) {   // (held: a hydrant shown, #840)
           this.userMoved = false;                     // Recenter does (#218)
-          if (this.layer.stationOpen) this.layer.closePicker();   // #384: a firehouse's list never left over the calls
+          if (this.layer.stationOpen || this.layer.markOpen) this.layer.closePicker();   // #384: a list never left over the calls
         }
         this.callsKey = key;                          // (a view switch or a resize leaves a map the viewer moved)
       } else this.callsKey = undefined;
@@ -1804,7 +2179,7 @@ window.CadMap = (() => {
       pts.concat(air).forEach((p) => b.extend(p));
       const field = window.AirportLayer ? AirportLayer.focusBounds(this.focus) : null;   // at the airport: the whole field (#87)
       if (field) { b.extend(field[0]); b.extend(field[1]); }
-      const pad = Math.max(10, Math.min(90, Math.floor(Math.min(w, ht) / 3.5)));   // room for the chips around the edge
+      const pad = Math.max(10, Math.min(90, Math.floor(Math.min(w, ht) / 3.5)));   // room for the rigs at the edge
       if (!field && !air.length && (pts.length === 1 || (b.getEast() - b.getWest() < 1e-4 && b.getNorth() - b.getSouth() < 1e-4))) {
         return this.map.easeTo({ center: b.getCenter(), zoom: 16, duration: dur });
       }
@@ -2056,5 +2431,6 @@ window.CadMap = (() => {
 
   const detailMap = () => views.detail;   // the working event's map, for its resize handles (incident-map.js, #210)
   return { RigLayer, RigMap, detail, detailMap, place, overview, goOverview, openBig, closeBig, showAt, areaBounds, areaCalls, AREA_KM,
-           followUnit, focusUnit, hoverUnits, onMap, lights, routeFrom, declutter, zoomsOf, rigClass, iconOf, vehicles: V, vehSvg };
+           followUnit, focusUnit, hoverUnits, onMap, lights, routeFrom, declutter, zoomsOf, rigClass, iconOf, vehicles: V, vehSvg,
+           rowLayout, markWords, GROUP_PX, relabel };
 })();

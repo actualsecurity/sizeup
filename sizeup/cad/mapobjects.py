@@ -97,15 +97,16 @@ class MapObjects:
         return got
 
     def firehouses(self) -> list[dict]:
-        return list(self._cad.firehouses or ())
+        return list(self._cad.firehouses_out())
 
     def homes(self) -> dict[str, list[int]]:
-        """{firehouse name: the ids of the units whose home it is} (Settings > Units' station)."""
+        """{firehouse name: the ids of the units whose home it is, in board order (GET /api/v1/units')} (Settings >
+        Units' station)."""
         out: dict[str, list[int]] = {}
         for u in self._cad.store.units():
             if u.get("station"):
                 out.setdefault(u["station"], []).append(u["id"])
-        return {name: sorted(ids) for name, ids in out.items()}
+        return out
 
     # -- site information --------------------------------------------------------------------------------------------
 

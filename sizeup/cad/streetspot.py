@@ -22,7 +22,8 @@ call as it did before. Only the way each rig came is remembered in memory.
 
 The street: the call's own (from its address) within NAMED_M, else the nearest road within NEAR_M; an intersection:
 both streets, out from the corner. A line that reaches the end of its road goes on round the corner. No road near (or
-no graph): no lines, and the page keeps its ring round the pin.
+no graph): no lines, and the page draws the call's rigs at its point. A call whose only rigs there are not on location
+yet has its lines too, with no slots: the page puts those at the address on the street.
 """
 
 from __future__ import annotations
@@ -370,7 +371,7 @@ class Parking:
 
     @staticmethod
     def _lines(g, inc: dict, call) -> list[dict]:
-        """find_lines; none for a call it cannot read: that one keeps the ring, the others still park."""
+        """find_lines; none for a call it cannot read: that one's rigs stay at its point, the others still park."""
         try:
             return find_lines(g, inc, call)
         except Exception:  # noqa: BLE001 - kept as none, so not searched for again on every refresh
@@ -380,10 +381,12 @@ class Parking:
               history=lambda ids: []) -> None:
         """state["map"] (mapview.map_slice's): adds "parking", and park / park_dir to the markers on a line.
         history(incident ids): the stored times on location (Store.on_location's rows, with their icon)."""
-        there: dict[int, list[dict]] = {}
+        there: dict[int, list[dict]] = {}              # incident id -> its rigs on location (none: lines only)
         for m in out.get("markers") or ():
-            if m.get("place") == "incident" and not m.get("ring") and m.get("incident_id") is not None:
-                there.setdefault(m["incident_id"], []).append(m)
+            if m.get("place") == "incident" and m.get("incident_id") is not None:
+                rigs = there.setdefault(m["incident_id"], [])
+                if not m.get("ring"):
+                    rigs.append(m)
         incs = {i.get("id"): i for i in incidents}
         parking = {}
         with self._lock:
@@ -407,7 +410,7 @@ class Parking:
                 at, slots = places(stored.get(iid, []), rigs)
                 for m in rigs:
                     i, k = at.get(m["unit"]), (iid, m["unit"])
-                    if i is None:                       # (cleared by the stored times, still shown there: the ring)
+                    if i is None:                       # (cleared by the stored times, still shown there: the call's spot)
                         continue
                     m["park"] = i
                     line = c["lines"][i % len(c["lines"])]

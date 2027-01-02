@@ -1690,7 +1690,10 @@ Behind `map_objects` (off by default; it needs `reads`). Signed-in app users onl
   that changed, started by the edit itself. Meanwhile the last answer serves; a row removed, expired or kept from a role
   goes at once, and one whose address or point changed is marked at its own new point with `building: null` until it is
   placed. A row whose outline could not be read is tried again a minute later at the earliest.
-- **Firehouses:** `id` is the duty place's; `units` are the snapshot's unit ids of those whose home it is.
+- **Firehouses:** `id` is the duty place's; `units` are the snapshot's unit ids of those whose home it is, in the
+  order of `GET /api/v1/units` (the board's order, which a status never changes): a row of rigs in quarters is drawn in
+  that order. Optional `out` (#1752) is the way its rigs leave, degrees true (0-360), worked out by the hub alone: to its
+  apron, else to the nearest point of its address's street. A row faces it; left out, noses north.
 - **Limits:** 200 road items (full, ramp, detour, lanes, then others) and 100 notices, 500 points in one shape, 10000 hydrants, 2000
   buildings. Hydrants are built and serialized once for each change.
 - **Size:** 5,000 invented hydrants are 679 KB of JSON and 42 KB gzipped. The answer is gzipped, as every v1 JSON answer
@@ -2832,6 +2835,12 @@ page naming the rig since), the rig is assumed: the console and the app draw it 
 (`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
 (`schemas/Unit.yaml`) then carry `assumed: true`; the field is left out otherwise, and on a cleared row. The hub has one
 rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
+
+**Rigs in quarters (#1752).** A unit in `GET /api/v1/units` and the snapshot, and a unit still on a call, carry optional
+`quarters`: true (in quarters), false (not), absent (not known: never read as false). One rule, the website's
+(`quarters_of()` in `sizeup/cad/mapview.py`): from the position the rig reports, within 150 m of its firehouse and under
+2 m/s; a rig sent to a call that reports a position is never in quarters. Without a position it is absent. It is not part
+of a unit's or a call's `rev` (the list's ETag does change with it): take it from each fetch.
 It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
 words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
 

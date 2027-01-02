@@ -115,6 +115,7 @@ window.Reminders = (() => {
       any = any || !!it;
     }
     st.painted = any;
+    if (window.CadMap && CadMap.relabel) CadMap.relabel();   // #1752: a map's marks and codes grow with their minutes
     announce(due, now);
   }
 

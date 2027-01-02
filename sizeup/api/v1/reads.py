@@ -350,9 +350,12 @@ class Reads:
         incs = [s for _, s in self.incidents_all() if s["status"] in OPEN][:SNAPSHOT_MAX]
         units = [u for _, u in self.units_all()][:UNITS_MAX]
         units, manned = _with_manning(units, manning)
+        quarters = self._quarters()                       # (not part of a unit's or a call's own rev, as manning)
+        incs, units = _on_calls(incs, quarters), _with_quarters(units, quarters)
         alarms = self.alarms_all()
         rev = rev_of({"incidents": [i["rev"] for i in incs], "units": [u["rev"] for u in units],
-                      "alarms": [a["rev"] for a in alarms], **(mine or {}), **({"manning": manned} if manned else {})})
+                      "alarms": [a["rev"] for a in alarms], **(mine or {}), **({"manning": manned} if manned else {}),
+                      **({"quarters": quarters} if quarters else {})})
         # epoch: the change log's (#561, PR 5): null until there is one
         body = {"incidents": incs, "units": units, "alarms": alarms, "server_time": self.clock(), "epoch": None,
                 "rev": rev, **(mine or {})}
@@ -377,8 +380,9 @@ class Reads:
             rows = [(k, s) for k, s in rows if k < key]                 # newest first: what is older than the cursor
         page, more = rows[:limit], len(rows) > limit
         nxt = paging.encode("incidents", list(page[-1][0])) if more else None
-        items = [s for _, s in page]
-        rev = paging.list_rev([s["rev"] for s in items], nxt)
+        quarters = self._quarters()
+        items = _on_calls([s for _, s in page], quarters)
+        rev = paging.list_rev([s["rev"] for s in items] + ([rev_of(quarters)] if quarters else []), nxt)
         return paging.answer(headers, {"items": items, "next": nxt, "server_time": self.clock(), "rev": rev}, rev)
 
     def incident(self, raw_id: str, principal, headers) -> tuple:
@@ -400,7 +404,9 @@ class Reads:
         body = incident_detail(full, premise, preplan, radio, self.unit_names(),
                                self.alarm_ids(iid), pages, self._cad.store.lists)
         body = with_rev(body)
-        return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
+        quarters = self._quarters()
+        etag = rev_of([body["rev"], quarters]) if quarters else body["rev"]
+        return paging.answer(headers, {**_on_calls([body], quarters)[0], "server_time": self.clock()}, etag)
 
     def size_up(self, raw_id: str, principal, headers, with_around: bool = False, with_documents: bool = False,
                 placed: bool = False, with_outlines: bool = False) -> tuple:
@@ -560,8 +566,15 @@ class Reads:
         nxt = paging.encode("units", list(page[-1][0])) if more else None
         items = [u for _, u in page]
         items, manned = _with_manning(items, manning)        # (not part of a unit's own rev: the log's stay as they are)
-        rev = paging.list_rev([u["rev"] for u in items] + ([rev_of(manned)] if manned else []), nxt)
+        quarters = self._quarters()
+        items = _with_quarters(items, quarters)
+        rev = paging.list_rev([u["rev"] for u in items] + ([rev_of(manned)] if manned else [])
+                              + ([rev_of(quarters)] if quarters else []), nxt)
         return paging.answer(headers, {"items": items, "next": nxt, "server_time": self.clock(), "rev": rev}, rev)
+
+    def _quarters(self) -> dict:
+        read = getattr(self._cad, "quarters", None)
+        return (self._safe(read) or {}) if read else {}
 
     def alarms(self, headers) -> tuple:
         items = self.alarms_all()
@@ -603,6 +616,20 @@ def _with_manning(units: list[dict], manning: dict | None) -> tuple[list[dict], 
     """(the units with their `manning`, what was added by unit id)."""
     added = {u["id"]: manning[u["id"]] for u in units if u["id"] in manning} if manning else {}
     return ([{**u, "manning": added[u["id"]]} if u["id"] in added else u for u in units] if added else units), added
+
+
+def _with_quarters(units: list[dict], quarters: dict) -> list[dict]:
+    """A list's units with `quarters` where it is known (Cad.quarters; not part of a unit's own rev)."""
+    return [{**u, "quarters": quarters[u["id"]]} if u["id"] in quarters else u for u in units] if quarters else units
+
+
+def _on_calls(incidents: list[dict], quarters: dict) -> list[dict]:
+    """As _with_quarters, for the units still on these calls."""
+    if not quarters:
+        return incidents
+    return [{**i, "units": [{**u, "quarters": quarters[u["unit_id"]]}
+                            if u["unit_id"] in quarters and u.get("cleared_at") is None else u for u in i["units"]]}
+            for i in incidents]
 
 
 def _manning(ctx, r) -> dict | None:

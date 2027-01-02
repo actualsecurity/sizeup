@@ -243,6 +243,7 @@ def get_firehouses(ctx) -> tuple:
     homes = r.map.homes()
     rows = [{"id": str(f.get("id") or f["name"]), "name": f["name"], "short": f.get("short") or "",
              "address": f.get("address") or "", "lat": f["ll"][1], "lon": f["ll"][0],
+             **({"out": f["out"]} if "out" in f else {}),
              **({"units": [sid(u) for u in homes[f["name"]]]} if f["name"] in homes else {})}
             for f in r.map.firehouses()]
     rows = rows[:FIREHOUSES_MAX]
