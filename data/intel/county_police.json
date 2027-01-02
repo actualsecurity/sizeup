@@ -116,5 +116,5 @@
     {"id": "cpd.resolved", "v": 1, "category": "routine", "w": -0.5, "mode": "log",
      "any": ["(unfounded|negative results|gone on arrival|goa)", "false alarm", "(burnt|burned) food", "under control", "(refused|refusing) (medical|attention|aid|ems|treatment)", "(rma|patient refusal)", "no (ems|ambulance) needed", "(cancel|canceling|cancelling) (ems|the ambulance|fire|the fire department|fd)", "(earlier|previous|yesterday|last night|last week)"]}
   ],
-  "suppress": ["(disregard|disregarding)", "cancel (that|the call|the response)", "(training|this is a test|for training)"]
+  "suppress": ["(disregard|disregarding)", "cancel (that|the call|the response)", "(for training|just training|only training|this is a test)", "training (exercise|drill|scenario|only|purposes|burn|evolution|day|session|class|detail)", "(swat|esu|tactical|firearms|hostage|barricade|shooter) training"]
 }

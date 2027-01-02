@@ -198,7 +198,7 @@
   "suppress": [
     "(disregard|disregarding)",
     "cancel (that|the call|the response)",
-    "(training|this is a test|for training)",
+    "(for training|just training|only training|this is a test)", "training (exercise|drill|scenario|only|purposes|burn|evolution|day|session|class|detail)", "(swat|esu|tactical|firearms|hostage|barricade|shooter) training",
     "(drill only|it's a drill|just a drill)"
   ],
   "model_mode": "map",

@@ -1094,6 +1094,12 @@ class IntelEngine:
                 if not pack.suppressed(alt, aws):
                     hits += [(r, r.w * pack.context_factor) for r in pack.rules
                              if r.id not in got and r.mode != "off" and r.hit(alt, aws)]
+        else:                                 # never silently: what the phrase took is counted and logged (ids only)
+            took = [r.id for r in pack.rules if r.mode != "off" and r.w > 0 and r.category in pack.categories
+                    and r.hit(text, ws)]
+            if took:
+                self._count(self.clock(), "ignored", [pack.name])
+                self.log(f"intel: {tid}: {', '.join(took)} ignored: a suppress phrase of {pack.name}")
         det = self._detected.get(tid) if pack.src.get("airport") and not suppressed else None
         if det is not None:                   # a detection over several transmissions, on its last one (detected())
             r = next((r for r in pack.rules if r.id == det[0] and r.enabled and r.mode != "off"), None)
