@@ -493,7 +493,7 @@
      "any": ["(traffic stop|parking complaint|noise complaint)", "(lockout|car lockout)", "(test|testing) (one|1) two", "(drill|exercise) only"]}
   ],
   "resolved": ["(caller|complainant) called back", "unfounded", "everything is (fine|ok|okay)", "no longer needed"],
-  "suppress": ["(disregard|disregarding)", "cancel (that|the call|the response)", "(training|this is a test|for training)", "(drill only|it's a drill|just a drill)"],
+  "suppress": ["(disregard|disregarding)", "cancel (that|the call|the response)", "(for training|just training|only training|this is a test)", "training (exercise|drill|scenario|only|purposes|burn|evolution|day|session|class|detail)", "(swat|esu|tactical|firearms|hostage|barricade|shooter) training", "(drill only|it's a drill|just a drill)"],
   "fd_present": {
     "_about": "A fire_related category's push when the FD is already there (engine.py _fire; rules.py fd_present): our fire incident (of these types) at the place, or these words. Each group: its own \"not\" only.",
     "there": [

@@ -12,6 +12,7 @@ scope. These say which. In memory, by the clock hour, per pack and overall ("" b
     quiet          in scope and read during quiet hours (events are made, nothing is pushed)
     matched        read, and a rule matched (not counted for a pack that is off)
     below          matched, but no category reached its threshold
+    ignored        a rule matched, but the pack's "suppress" phrase ("disregard", "for training") took it: nothing raised
     events         events raised
     pushed         pushes sent (a push again of the same event counts again)
     held           events not pushed for a reason (shadow, pushes off, quiet hours, a cap, merged, the scrub, unsent),
@@ -43,8 +44,8 @@ import threading
 
 from sizeup import tz
 
-KEYS = ("considered", "in_scope", "out_of_scope", "too_old", "repeat", "quiet", "matched", "below", "events", "pushed",
-        "held", "late", "late_aws", "late_gpu", "late_station_pool", "late_station", "late_catchup", "late_outage",
+KEYS = ("considered", "in_scope", "out_of_scope", "too_old", "repeat", "quiet", "matched", "below", "ignored", "events",
+        "pushed", "held", "late", "late_aws", "late_gpu", "late_station_pool", "late_station", "late_catchup", "late_outage",
         "late_other", "late_lost")
 HOUR_S = 3600.0
 HOURS = 24
@@ -58,7 +59,8 @@ LATE_IDS_MAX = 800                     # rows counted late (first_late), kept ap
 LATE_STATE_MAX = 32_000                # late_state(), serialised: ~20 characters an entry (a 10-hex digest, a time)
 WORDS = (("considered", "considered"), ("in_scope", "in scope"), ("out_of_scope", "out of scope"), ("too_old", "too old"),
          ("repeat", "same text again"), ("quiet", "in quiet hours"), ("matched", "matched a rule"),
-         ("below", "below threshold"), ("events", "events"), ("pushed", "pushed"), ("held", "held"))
+         ("below", "below threshold"), ("ignored", "ignored (a drill, disregard)"), ("events", "events"),
+         ("pushed", "pushed"), ("held", "held"))
 
 
 def _num(v) -> bool:

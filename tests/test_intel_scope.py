@@ -413,3 +413,53 @@ def test_the_narrowed_negatives_still_hold(text):
     e, sink = engine()
     e.feed(row("t1", text, e.clock()))
     assert not [ev for ev in e.events.all() if ev.category == "barricade"] and pushed(sink) == []
+
+
+# -- "training": speech-to-text's spelling of "train" on a railroad's police talkgroup, and a drill only in a drill's words
+
+RAIL = "p25:mrrs:9048"                                    # a railroad's police, in the public talkgroups file
+
+
+@pytest.mark.parametrize("text", [
+    "We have a training with a male barricaded himself in the restroom.",
+    "Training 1234, a male barricaded inside the restroom.",
+    "He is on the training, barricaded inside the restroom.",
+])
+@pytest.mark.parametrize("source, rule", [(RAIL, "area.pd.barricade_said"), (OURS, "pd.barricade_said")])
+def test_a_train_heard_as_training_is_no_drill(text, source, rule):
+    e, sink = engine()
+    e.feed(row("t1", text, e.clock(), **at(source)))
+    assert rule in {h.rule_id for h in sink.hits}
+    assert [ev.category for ev in e.events.all()] == ["barricade"]
+    assert bool(pushed(sink)) == (source == OURS)         # the area's stays at log
+
+
+def ignored(e, name: str) -> int:
+    return next(p for p in e.counts()["packs"] if p["pack"] == name)["h24"]["ignored"]
+
+
+@pytest.mark.parametrize("text", [
+    "For training, male barricaded inside 12 Example Road.",
+    "Training exercise, male barricaded inside 12 Example Road.",
+    "This is a training drill, male barricaded inside 12 Example Road.",
+    "SWAT training at 12 Example Road, male barricaded inside.",
+    "Just training, male barricaded inside 12 Example Road.",
+    "Disregard, male barricaded inside 12 Example Road.",
+])
+@pytest.mark.parametrize("source", [RAIL, OURS])
+def test_a_drill_raises_nothing_and_is_counted_and_logged_without_its_words(text, source):
+    lines = []
+    e, sink = engine()
+    e.log = lines.append
+    e.feed(row("t1", text, e.clock(), **at(source)))
+    assert not e.events.all() and not sink.hits and pushed(sink) == []
+    name = "police" if source == OURS else "neighbor_police"
+    assert ignored(e, name) == 1
+    said = [x for x in lines if "ignored" in x]
+    assert said and "t1" in said[0] and "Example" not in " ".join(lines)
+
+
+def test_an_ignored_transmission_no_rule_matched_is_not_counted():
+    e, _ = engine()
+    e.feed(row("t1", "Disregard, Car 6.", e.clock(), **at(OURS)))
+    assert ignored(e, "police") == 0
