@@ -1902,7 +1902,9 @@ class Supervisor:
         if kind in ("calls", "stuck"):                       # never on a look up to WATCH_SCAN_S old
             wd.scan(self._m, force=True)
             kind, why = wd.fault(now, self._m, self.started_at, self.started_mono, cfg)
-            if kind == "calls" and wd.silence(self._m, cfg)[2] and self.calls_open.busy(self._m):
+            lim, _, quiet = wd.silence(self._m, cfg)
+            gone = now - max(wd.last_call or self.started_at, self.started_at)
+            if kind == "calls" and quiet and gone < lim + CONFIG_WAIT_S and self.calls_open.busy(self._m):
                 return False                         # the quiet hour is up in the first call after it: let it end
         if not why:
             wd.capped = False

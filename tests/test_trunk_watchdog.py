@@ -337,6 +337,20 @@ def test_the_quiet_hour_up_in_the_middle_of_a_call_waits_for_its_end(tmp_path):
     assert r.s.status["watchdog"]["since_file"] == {"concluded": 0}        # and the hub's count starts over
 
 
+def test_a_call_that_never_ends_holds_the_restart_back_for_minutes_only(tmp_path):
+    r = Rig(tmp_path)
+    t = busy(r)
+    last = r.s.watchdog.last_call
+    t = go(r, t, last + 3600 - 20)
+    grant(r, t, "recording")
+    head = "[westchester]\t7C\tTG: 9999\tFreq: 476.075000 MHz\t"
+    r.s.calls_open.line(head + GRANTS["recording"], t)
+    t = go(r, t, last + 3600 + trunkrecd.CONFIG_WAIT_S - 10, lambda at: r.s.calls_open.line(head + "goes on", at))
+    assert r.starts == 1
+    go(r, t, t + 70, lambda at: r.s.calls_open.line(head + "goes on", at))
+    assert r.starts == 2
+
+
 def test_the_grants_of_an_earlier_run_go_with_the_next_file():
     wd = trunkrecd.Watchdog()
     wd.line(HEAD.format(level="info") + "Concluding Recorded Call - Last Update: 4s", 100.0)
