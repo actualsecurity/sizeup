@@ -197,6 +197,67 @@ def test_an_event_is_not_acked_before_its_done(hub, monkeypatch):
     assert out["acked"] == 3 and not out.get("rejected") and got == [e["data"]["id"] for e in evs]
 
 
+@pytest.mark.parametrize("stalls", ["apply", "decide"])
+def test_a_stall_gives_nothing_twice(hub, monkeypatch, pushed, stalls):
+    """Applying one (or deciding on a locked database) takes longer than choice.py waits for its done(), while both
+    stations go on sending and every second what waits is looked at: one at a time, each with its done() before the next is
+    asked for, so one alarm, one row and one push."""
+    let_in(hub, ago=3600)
+    both_up(hub)
+    carry(hub, FG, "st-b")
+    until(lambda: hub.app.hub.failover.carrier(FG) == "st-b")
+    monkeypatch.setattr(choice_mod, "DONE_S", 0.5)
+    choice, app, h = hub.app.hub.failover.choice, hub.app, hub.app.hub
+    steps, inside, most, slow, held = [], [], [], [1], []
+    apply, decide, done, nxt = app.apply, choice.decide, choice.done, choice._next
+
+    def stall(what):
+        if what == stalls and slow:
+            slow.pop()
+            time.sleep(4)
+
+    def one(kind, d, audio=None):
+        inside.append(1)
+        most.append(len(inside))
+        try:
+            stall("apply")
+            return apply(kind, d, audio)
+        finally:
+            inside.pop()
+
+    def decided(*a, **kw):
+        d = decide(*a, **kw)
+        stall("decide")
+        steps.append(("gave", d.act == choice_mod.APPLY and d._ev is not None))
+        held.append(h._ingest.locked())
+        return d
+
+    def given(now):
+        d = nxt(now)
+        steps.append(("gave", d is not None and d.act == choice_mod.APPLY))
+        held.append(h._ingest.locked())
+        return d
+    monkeypatch.setattr(app, "apply", one)
+    monkeypatch.setattr(choice, "decide", decided)
+    monkeypatch.setattr(choice, "_next", given)
+    monkeypatch.setattr(choice, "done", lambda *a, **kw: (steps.append(("done", True)), done(*a, **kw))[1])
+    now = time.time()
+    a, b = button("st-b", now), button("t", now)
+    both = [threading.Thread(target=post, args=(hub, [ev(1, "alarm", d), ev(2, "traffic", {**d, "status": "done"})], tok))
+            for d, tok in ((a, B), (b, T), (a, B))]              # (the first asks again: no answer came in time)
+    for t in both:
+        t.start()
+        time.sleep(0.2)
+    for t in both:
+        t.join()
+    time.sleep(3)
+    assert not slow and max(most) == 1 and all(held)
+    out = [what for what, yes in steps if yes]
+    assert all(out[i:i + 2] == ["gave", "done"] for i in range(0, len(out), 2)), out
+    assert len(app.cad.state()["alarms"]["open"]) == 1 and len(rows(hub, "traffic")) == 1
+    assert len([x for x in pushed if "9909" in repr(x)]) == 1
+
+
 def test_a_done_that_always_fails_stops_nothing(hub, monkeypatch):
     let_in(hub, ago=3600)
     both_up(hub)
