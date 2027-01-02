@@ -128,6 +128,8 @@ class Event:
                                        # console took the call over (engine._handed; the labels Settings > Radios gives)
     aircraft: dict = field(default_factory=dict)       # an airport pack's event (#1070, sizeup/intel/airport.py): the
                                        # aircraft it is about {callsign, hex, type, dist, alt, phase, rwy, match, adsb ...}
+    concerns: str = ""                 # does it concern us (#1765, concerns.py): ours | affects | elsewhere | unknown
+    concerns_why: str = ""             # ... and why (concerns.REASONS: "near:230"); recorded and shown, nothing reads it yet
 
     def place(self) -> Place:
         return Place(self.precision, self.lat, self.lon, self.radius_m, self.label_full, self.town, self.confirmed,

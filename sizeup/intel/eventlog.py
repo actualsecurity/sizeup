@@ -92,7 +92,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from sizeup.cad.store import TZ, CadError
-from sizeup.intel import airrows, prerows
+from sizeup.intel import airrows, concerns, prerows
 from sizeup.geo.normalize import EXPAND, STREET_TYPES
 from sizeup.intel.events import MODEL_PREFIXES, VOTE_ROWS, decided_of
 from sizeup.intel.airport import shown as air_shown
@@ -210,7 +210,8 @@ LEVEL_SQL = {"push": "pushed_at IS NOT NULL", "held": "pushed_at IS NULL AND mod
              "shadow": "pushed_at IS NULL AND mode = 'shadow'"}
 COLS = ("id, pack, category, source_key, system, first_at, last_at, status, what_score, level, rules, precision, "
         "label_full, town, confirmed, mode, pushed_at, suppressed, near_incident, incident_id, traffic_ids, lat, lon, "
-        "radius_m, stated_by, stated_town, answered_by, answered_town, talker_town, handoff, aircraft")
+        "radius_m, stated_by, stated_town, answered_by, answered_town, talker_town, handoff, aircraft, "
+        "concerns, concerns_why")
 PLACED = "COALESCE(precision, 'none') != 'none' AND lat IS NOT NULL AND lon IS NOT NULL"   # (the listing's columns; row()'s placed)
 
 
@@ -1178,7 +1179,7 @@ class IntelLog:
                 "near_incident": r["near_incident"], "incident_id": r["incident_id"],
                 # no place heard: the town ("<Town> (handoff)" / "(talker)", precision town, basis which; model.py), and
                 # who said it and who answered (engine.py _talkers)
-                **shown_place(r), "talkers": talkers_of(r),
+                **shown_place(r), "talkers": talkers_of(r), **concerns.shown(r),
                 # an airport pack's event (#1070): its aircraft, the extra fields in the same row
                 **air_shown(r)}
 

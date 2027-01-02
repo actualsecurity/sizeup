@@ -1083,6 +1083,8 @@ class App:
                                          if getattr(self, "roads", None) is not None else None)
         # a crash pre-alert promoted its channel (engine.promoted_since): speech-to-text hears it now (the station too)
         intel.on_promote = self.promoted_changed
+        from sizeup.intel.highway import towns_of
+        intel.our_towns = tuple(t for d in cfg.cad_monitor_departments for t in towns_of(d))     # (concerns.py, #1765)
         intel.proof, self.cad.alarms.on_proof = self.cad.alarms.standing, self._mayday_proof
         intel.listen = self._intel_listen(intel)
         # HPN ATC as intel (#1070, sizeup/intel/airport.py): the airport pack's aircraft (the Aircraft layer's picture,

@@ -86,5 +86,6 @@
     {"id": "ems.resolved", "v": 1, "category": "routine", "w": -0.5, "mode": "log",
      "any": ["(refusal|rma|refused|refusing)", "false alarm", "(unfounded|negative results|gone on arrival|goa)", "under control", "(cancel|canceling|cancelling|cancelled|canceled) (ems|the ambulance|fire|the fire department|fd|the call)", "(interfacility|transfer|discharge)", "(earlier|previous|yesterday|last night|last week)"]}
   ],
+  "asks_us": ["(port chester|rye brook) your (engine|ladder|truck|rescue|tower|tower ladder|fast team|fast|chief)"],
   "suppress": ["(this is a drill|this is a test|for training|training exercise|drill only|exercise only)"]
 }

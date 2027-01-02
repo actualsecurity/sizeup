@@ -36,6 +36,7 @@ import re
 
 from sizeup import sourcekeys
 from sizeup.cad.store import CadError
+from sizeup.intel import concerns
 from sizeup.intel import policy as policy_mod
 from sizeup.intel import rules as rules_mod
 from sizeup.intel.airport import shown as air_shown
@@ -272,7 +273,7 @@ class IntelAdmin:
                 # no place heard: who said it as the coarse place ("Port Chester (talker)", precision town: model.py)
                 **shown_place(e),
                 # who said it and who answered (engine.py _talkers): labels, never a raw radio ID
-                "talkers": talkers_of(e),
+                "talkers": talkers_of(e), **concerns.shown(e),      # ... and whether it concerns us (#1765)
                 **air_shown(e),                       # an airport pack's event (#1070): its aircraft
                 "priority": e["priority"], "pushed_at": e["pushed_at"], "suppressed": e["suppressed"],
                 "delivery": e.get("delivery"),        # the last push at ntfy: {ok, at, status, id | error} or None

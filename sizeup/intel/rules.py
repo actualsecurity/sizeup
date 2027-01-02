@@ -349,6 +349,8 @@ class Pack:
     calm: dict = field(default_factory=dict)    # category -> its "deescalate" phrases, compiled
     rise: dict = field(default_factory=dict)    # category -> ("escalate", "escalate_not", "escalate_always"), compiled
     resolved: list = field(default_factory=list)   # phrases that end a "possibly cancelled" call with "cancel_ttl_min"
+    asks: list = field(default_factory=list)       # "asks_us": phrases that call for our companies ("<our town>, your ladder"):
+                                      # such a job affects us wherever it is (concerns.py); a rule can be marked so too
     fd: dict = field(default_factory=dict)    # "fd_present" compiled: {kind: [(any, nots)], priorities} (fd_said)
     hw: dict = field(default_factory=dict)    # "highway" compiled (highway_cfg): a "highway": true category's numbers
     agency_towns: dict = field(default_factory=dict)   # {agency label: town}: a talker's department's town (talkers.py;
@@ -399,6 +401,11 @@ class Pack:
             return True
         return (any(_found(p, text, ws, self.norm) for p in yes)
                 and not any(_found(p, text, ws, self.norm) for p in no))
+
+    def asks_us(self, text: str) -> bool:
+        """The words call for our companies ("asks_us")."""
+        ws = words(text)
+        return any(_found(p, text, ws, self.norm) for p in self.asks)
 
     def resolves(self, text: str, ws: list[str]) -> bool:
         """The text says a call is over ("resolved": "unfounded", "the caller called back")."""
@@ -639,6 +646,7 @@ def compile_pack(d: dict, packs_ov: dict | None = None, rules_ov: dict | None = 
                           [Phrase(x) for x in cd["escalate_always"]])
                       for c, cd in cats.items() if cd["escalate"] or cd["escalate_always"]},
                 resolved=_phrases(d.get("resolved") or [], f"{name}.resolved"),
+                asks=_phrases(d.get("asks_us") or [], f"{name}.asks_us"),
                 fd=fd_present(d.get("fd_present"), name),
                 hw=(highway_cfg({**(d.get("highway") or {}), **(po.get("highway") or {})}, name)
                     if any(cd["highway"] for cd in cats.values()) else {}),

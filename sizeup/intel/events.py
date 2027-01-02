@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS intel_events (
   talker_town TEXT NOT NULL DEFAULT '',
   handoff TEXT NOT NULL DEFAULT '[]',                -- [from console, to console, to town]: a call another console took over
   aircraft TEXT NOT NULL DEFAULT '{}',               -- an airport pack's aircraft (#1070, sizeup/intel/airport.py; JSON)
+  concerns TEXT NOT NULL DEFAULT '', concerns_why TEXT NOT NULL DEFAULT '',     -- does it concern us (#1765, concerns.py)
   updated_at REAL NOT NULL,
   dismissed_by TEXT NOT NULL DEFAULT '',
   delivery TEXT NOT NULL DEFAULT ''                  -- the last push's outcome at ntfy (JSON; the module doc)
@@ -292,6 +293,9 @@ class SqlEvents:
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN handoff TEXT NOT NULL DEFAULT '[]'")
             if "aircraft" not in cols:              # ... and from before the airport pack's aircraft (#1070)
                 store.db.execute("ALTER TABLE intel_events ADD COLUMN aircraft TEXT NOT NULL DEFAULT '{}'")
+            for c in ("concerns", "concerns_why"):  # ... and from before whether it concerns us (#1765)
+                if c not in cols:
+                    store.db.execute(f"ALTER TABLE intel_events ADD COLUMN {c} TEXT NOT NULL DEFAULT ''")
             ncols = {r[1] for r in store.db.execute("PRAGMA table_info(intel_notes)")}
             for col, decl in NOTE_PLACE_COLS:       # a table from before the picked place: added, never dropped
                 if col not in ncols:

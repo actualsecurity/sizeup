@@ -71,7 +71,7 @@
      "not": ["no water (damage|condition|problem|in the basement)", "water pressure (alarm|system|signal|switch|supervisory)", "experiencing low water pressure", "low water pressure (alarm|system|signal|switch)", "water (department|company|main)", "gas (leak|main|line)", "low pressure gas", "(booster|tank) ... (refill|refilling|refilled)", "(refill|refilling)"]},
     {"id": "fire.water_need", "v": 1, "category": "water_supply", "w": 0.5, "mode": "log",
      "any": ["(need|needs|establish|establishing|secure) (a|another|a 2nd|2nd) (water supply|water source|hydrant|supply line)", "(need|needs) (water|more water)", "no (hydrant|hydrants) (in the area|nearby|on the street|close)", "(drafting|draft site|set up a draft)"]},
-    {"id": "fire.mutual_aid_us", "v": 3, "category": "mutual_aid", "w": 0.75, "mode": "log",
+    {"id": "fire.mutual_aid_us", "v": 3, "category": "mutual_aid", "w": 0.75, "mode": "log", "asks_us": true,
      "any": ["mutual aid ... (port chester|rye brook)", "(port chester|rye brook) ... mutual aid", "(port chester|rye brook) ... (to standby|to cover|to relocate|for coverage|for a cover|as the fast team|as fast)", "(requesting|request|special call|start|notify|have) ... (port chester|rye brook) ... (fast team|standby|cover|relocate)", "(cover|coverage|relocate|relocating|standby) ... (port chester|rye brook) (headquarters|firehouse|station|quarters)"],
      "not": ["(cancel|canceling|cancelling) ... (port chester|rye brook|mutual aid)", "no mutual aid", "(port chester|rye brook) ... (canceled|cancelled)", "mutual aid ... (canceled|cancelled)", "(game|parade|fair|festival|concert|detail|graduation|block party|open house|fireworks display|ceremony)"]},
     {"id": "fire.mutual_aid_word", "v": 2, "category": "mutual_aid", "w": 0.35, "mode": "log",
@@ -86,5 +86,6 @@
     {"id": "fire.winding_down", "v": 1, "category": "routine", "w": -0.4, "mode": "log",
      "any": ["under control", "(knocked down|fire is out|fire's out|fire out)", "(overhaul|overhauling|picking up|taking up)", "(returning|back in service|available|in quarters)", "(unfounded|false alarm|nothing showing|burnt food|burned food)", "(earlier|previous|yesterday|last night|last week)"]}
   ],
+  "asks_us": ["(port chester|rye brook) your (engine|ladder|truck|rescue|tower|tower ladder|fast team|fast|chief)"],
   "suppress": ["(this is a drill|this is a test|for training|training exercise|drill only|exercise only)"]
 }
