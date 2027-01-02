@@ -2069,11 +2069,14 @@ class AircraftLayer:
         self.watch = bool(watch)
         self.on_emergency: Callable[[dict], object] | None = None
         self.on_clear: Callable[[dict, object, str], None] | None = None
+        self.on_restore: Callable[[], list] | None = None      # [(event, alarm, last heard)] still on, at a start
+        self.on_heard: Callable[[object, dict], None] | None = None   # (alarm, event): heard, every PREALERT_UPDATE_S
         self.on_tick: Callable[[], None] | None = None          # each turn, feeds or none: what was held back (#1467)
         self.on_again: Callable[[dict, float], object] | None = None      # (event, within s) -> the alarm reopened
         self.emerg: dict[str, dict] = {}            # key (hex:code) -> {event, alarm, since, seen}
         self.ended: dict[str, float] = {}           # key -> when it ended (no re-alarm within REALARM_S)
         self.ended_prealert: dict[str, bool] = {}   # key -> it had a pre-alert (reopened if it comes back in that time)
+        self._restored = False                      # the alarms open at the start are in emerg (_restore)
         self.raised: deque = deque()                # when each aircraft alarm was raised (MAX_ALARMS an hour)
         # key -> {first (hub time), msgs [(feed, message time on that feed's clock)], track, code, meaning,
         # contradicted}: a squawk seen, not confirmed yet (CONFIRM_S); recheck: the feeds to read again for them
@@ -2712,6 +2715,7 @@ class AircraftLayer:
     def _watch(self, now: float) -> None:
         if self.on_emergency is None:
             return
+        self._restore(now)
         seen: dict[str, tuple[Track, str, str]] = {}
         above: dict[str, tuple[Track, str, str]] = {}
         for t in self.tracks.live():
@@ -2767,12 +2771,18 @@ class AircraftLayer:
             cur = self.emerg.get(key)
             if cur is not None:
                 cur["seen"] = now
+                cur.pop("quiet", None)
                 cur["event"] = self._event(t, code, meaning)
                 if now - cur.get("updated", 0) >= PREALERT_UPDATE_S:
                     cur["updated"] = now
                     if cur.get("prealert"):
                         self._prealert("update", cur["event"])
                     self._squawk("update", cur["event"])
+                    if cur["alarm"] is not None and self.on_heard is not None:
+                        try:
+                            self.on_heard(cur["alarm"], cur["event"])
+                        except Exception as e:  # noqa: BLE001
+                            self.log(f"aircraft: last heard not kept: {type(e).__name__}: {e}")
                 continue
             ev = self._event(t, code, meaning)
             again = None                     # its alarm, on again (also one that ended before a restart)
@@ -2813,36 +2823,64 @@ class AircraftLayer:
             if aid is not None:
                 self._prealert("start", ev, aid)
             self.log(f"aircraft: EMERGENCY {ev['callsign'] or ev['reg'] or ev['hex']} {meaning} {ev['where']} (alarm {aid})")
-        for key in [k for k, v in self.emerg.items() if k not in seen and now - v["seen"] > CLEAR_HOLD_S]:
+        for key in [k for k, v in self.emerg.items()            # (restored: CLEAR_HOLD_S from the first good answer)
+                    if k not in seen and now - max(v["seen"], v.get("from", 0.0)) > CLEAR_HOLD_S]:
             cur = self.emerg.pop(key)
-            self.ended[key] = now
-            t = self.tracks.tracks.get(cur["event"]["hex"])
-            if t is not None and t.plane.seen <= STALE_S:
-                sq, last = t.plane.squawk, cur["event"]
-                if t.plane.emergency_text and nm(ARP[0], ARP[1], t.plane.lat, t.plane.lon) > self.radius_nm:
-                    # still an emergency, only out of the area watched: never "ended"
-                    code = sq if sq in EMERGENCY_SQUAWKS else t.plane.emergency
-                    why = "left the area, still " + (f"squawking {sq}" if sq in EMERGENCY_SQUAWKS else "reporting an emergency")
-                    cur["event"] = {**self._event(t, code, t.plane.emergency_text), "code": last.get("code"),
-                                    "key": last.get("key")}
-                else:
-                    why = f"squawk ended (now {sq})" if sq else "emergency ended"
-            else:
-                why = "landed" if cur["event"].get("alt") == "ground" else "no longer reported"
-            if cur["alarm"] is not None and self.on_clear is not None:
-                try:
-                    self.on_clear(cur["event"], cur["alarm"], why)
-                except Exception as e:  # noqa: BLE001
-                    self.log(f"aircraft: alarm not cleared: {type(e).__name__}: {e}")
-            if cur.get("prealert"):
-                self.ended_prealert[key] = True
-                self._prealert("end", cur["event"], why=why)
-            self._squawk("end", cur["event"], why=why)
-            self.log(f"aircraft: {key} {why}")
+            self.ended[key] = cur["seen"] if cur.get("quiet") else now
+            self._end(key, cur)
         for key in [k for k, at in self.ended.items() if now - at > REALARM_S]:
             del self.ended[key]
             self.ended_prealert.pop(key, None)
         self._sos_update(now)
+
+    def _restore(self, now: float) -> None:
+        """Once, at the first good answer after a start: the alarms still on, as they were last heard, so the watch keeps
+        or ends them the ordinary way. One not heard for REALARM_S is ended at once (a new squawk is a new alarm); an
+        ending of one not heard since the start is silent."""
+        if self._restored or self.on_restore is None:
+            return
+        try:
+            rows = self.on_restore()
+        except Exception as e:  # noqa: BLE001 - tried again at the next answer
+            self.log(f"aircraft: open alarms not read: {type(e).__name__}: {e}")
+            return
+        self._restored = True
+        for ev, aid, heard in rows:
+            key = f"{ev.get('hex')}:{ev.get('code')}"
+            cur = {"event": ev, "alarm": aid, "since": heard, "seen": heard, "from": now, "quiet": True,
+                   "prealert": self.prealerts is not None, "updated": 0.0}
+            if now - heard > REALARM_S:
+                self._end(key, cur, why="no longer reported")
+            else:
+                self.emerg.setdefault(key, cur)
+
+    def _end(self, key: str, cur: dict, why: str = "") -> None:
+        """One alarmed emergency is over, or only out of hearing or the area: said to its alarm, pre-alert and intel."""
+        t = None if why else self.tracks.tracks.get(cur["event"]["hex"])
+        if why:
+            pass
+        elif t is not None and t.plane.seen <= STALE_S:
+            sq, last = t.plane.squawk, cur["event"]
+            if t.plane.emergency_text and nm(ARP[0], ARP[1], t.plane.lat, t.plane.lon) > self.radius_nm:
+                # still an emergency, only out of the area watched: never "ended"
+                code = sq if sq in EMERGENCY_SQUAWKS else t.plane.emergency
+                why = "left the area, still " + (f"squawking {sq}" if sq in EMERGENCY_SQUAWKS else "reporting an emergency")
+                cur["event"] = {**self._event(t, code, t.plane.emergency_text), "code": last.get("code"),
+                                "key": last.get("key")}
+            else:
+                why = f"squawk ended (now {sq})" if sq else "emergency ended"
+        else:
+            why = "landed" if cur["event"].get("alt") == "ground" else "no longer reported"
+        if cur["alarm"] is not None and self.on_clear is not None:
+            try:
+                self.on_clear(cur["event"], cur["alarm"], why, **({"quiet": True} if cur.get("quiet") else {}))
+            except Exception as e:  # noqa: BLE001
+                self.log(f"aircraft: alarm not cleared: {type(e).__name__}: {e}")
+        if cur.get("prealert"):
+            self.ended_prealert[key] = True
+            self._prealert("end", cur["event"], why=why)
+        self._squawk("end", cur["event"], why=why)
+        self.log(f"aircraft: {key} {why}")
 
     def _sos_update(self, now: float) -> None:
         """The confirmed emergencies (emerg: under the push ceiling; shown: above it) and their trails. One that cleared

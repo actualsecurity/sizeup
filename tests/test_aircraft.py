@@ -818,7 +818,7 @@ def test_a_flicker_does_not_re_alarm_and_the_end_clears_it_with_a_push(tmp_path,
     assert len(w.alarms()) == 1
     assert w.cad.alarms.notifier.flush(5) and [m["title"].split(" · ")[0] for m in ntfy.got] == [
         "AIRCRAFT EMERGENCY: SQUAWK 7700 (EMERGENCY)", "Ended: AIRCRAFT EMERGENCY: SQUAWK 7700 (EMERGENCY)"]
-    assert ntfy.got[1]["priority"] == 3 and ntfy.got[1]["message"].startswith("squawk ended (now 1200) at ")
+    assert ntfy.got[1]["priority"] == 2 and ntfy.got[1]["message"].startswith("squawk ended (now 1200) at ")
 
 
 def test_each_emergency_kind_and_the_aircrafts_own_status(tmp_path):

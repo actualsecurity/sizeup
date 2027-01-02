@@ -152,7 +152,9 @@ COLUMNS = (("repeat_at", "REAL"), ("pushed", "INTEGER"), ("push_note", "TEXT NOT
            ("held", "INTEGER NOT NULL DEFAULT 1"),  # a heard mayday stays on the strip until All clear (below)
            ("unconfirmed", "INTEGER NOT NULL DEFAULT 0"),                                    # #1664
            ("ended_at", "REAL"), ("ended_why", "TEXT NOT NULL DEFAULT ''"),                  # #1467
-           ("ntfy_word", "TEXT NOT NULL DEFAULT ''"), ("ntfy_word_at", "REAL"), ("ntfy_due", "REAL"))
+           ("ntfy_word", "TEXT NOT NULL DEFAULT ''"), ("ntfy_word_at", "REAL"), ("ntfy_due", "REAL"),
+           ("ntfy_lost", "INTEGER NOT NULL DEFAULT 0"), ("lost_first_at", "REAL"),
+           ("acft", "TEXT NOT NULL DEFAULT ''"), ("heard_at", "REAL"))
 # The screens' "held" list: heard alarms acknowledged and not yet given the All clear. A database from before it holds
 # every mayday ever acknowledged without one: those whose transmission ended over MAX_AGE_S before the upgrade (too old
 # to raise, today) are left off (held = 0); they can still be cleared from their Radio row.
@@ -244,6 +246,10 @@ CREATE TABLE IF NOT EXISTS alarms (
   ntfy_word TEXT NOT NULL DEFAULT '',   -- adsb: ntfy's last word: "" on | "lost" | "left" | "ended" (_aircraft_word)
   ntfy_word_at REAL,                    -- ... when it last said lost, left or heard again
   ntfy_due REAL,                        -- ... and when a held one is looked at again
+  ntfy_lost INTEGER NOT NULL DEFAULT 0, -- ... 1: its one sounding loss has been said
+  lost_first_at REAL,                   -- adsb: its first "no longer heard" or "left the area" (the app's one sound)
+  acft TEXT NOT NULL DEFAULT '',        -- adsb: the aircraft as the watch last gave it (JSON), for a restart
+  heard_at REAL,                        -- ... and when it was last heard, NULL: from before this was kept
   stuck TEXT NOT NULL DEFAULT '',       -- the flag turned out stuck (#190): on whom, "BUS237 (21237)"
   late REAL NOT NULL DEFAULT 0,         -- #747: a P25 call from while sizeup was down: s after it ended it was raised
   held INTEGER NOT NULL DEFAULT 1,      -- 0: from before the held list, too old to put on it
@@ -818,8 +824,8 @@ class Alarms:
         self._lock = threading.RLock()
         self.on_change: Callable[[], None] = lambda: None
         self.on_clear: Callable[[dict], None] = lambda a: None
-        # (ev, again, why) -> True: the intel squawk push said it, so the alarm doesn't (sizeup/intel/airport.py)
-        self.aircraft_say: Callable[[dict, bool, str], bool] | None = None
+        # (ev, again, why, first loss) -> True: the intel squawk push said it, so the alarm doesn't (sizeup/intel/airport.py)
+        self.aircraft_say: Callable[[dict, bool, str, bool], bool] | None = None
         self._acft: dict[int, dict] = {}          # the alarm's aircraft, as the watch last gave it
         # THE moment an alarm's alert becomes due: at once, or late (a radio identified, a unit assigned, words heard).
         # Called once per alarm (per run of the process), with the alarm and its PushDecision, whatever ntfy is set
@@ -1573,6 +1579,7 @@ class Alarms:
                     (tid, at, at, now, now, aircraft_text(ev), ADSB_CHANNEL, aircraft_label(ev), int(bool(cfg["drill"])),
                      str(ev.get("meaning") or "emergency"))).lastrowid
             a = self._link(self.get(aid))
+        self.aircraft_heard(aid, ev)
         self.log(f"alarms: {'DRILL ' if a['drill'] else ''}ALARM {line(a)}: {a['text']}")
         self._hook(a, PushDecision(True, PUSH_AIRCRAFT))
         if push:
@@ -1598,14 +1605,13 @@ class Alarms:
     def aircraft_again(self, ev: dict, within: float) -> int | None:
         """The same aircraft and emergency back within `within` s of its alarm's end (a gap in what is heard, or the
         squawk set again; also after a restart): that alarm is on again, never a second one (#1467). Its end is taken
-        back, and an acknowledgement ADS-B's ending made (never a person's). One still on (the hub restarted while the
-        emergency ran: raised in the last 2 h) is that one too. Its id; None: there is no such alarm."""
+        back, and an acknowledgement ADS-B's ending made (never a person's). Its id; None: there is no such alarm."""
         now = self.clock()
         with self._lock:
             cur = self.store.one("SELECT id, ack_by FROM alarms WHERE source = 'adsb' AND traffic_id LIKE ? AND "
-                                 "(COALESCE(ended_at, CASE WHEN ack_by LIKE 'ADS-B%' THEN ack_at END) >= ? OR "
-                                 "(ended_at IS NULL AND ack_by NOT LIKE 'ADS-B%' AND at >= ?)) ORDER BY id DESC LIMIT 1",
-                                 (f"adsb:{ev.get('hex')}:{ev.get('code')}:%", now - within, now - 7200))
+                                 "COALESCE(ended_at, CASE WHEN ack_by LIKE 'ADS-B%' THEN ack_at END) >= ? "
+                                 "ORDER BY id DESC LIMIT 1",
+                                 (f"adsb:{ev.get('hex')}:{ev.get('code')}:%", now - within))
             if cur is None:
                 return None
             auto = int(str(cur["ack_by"]).startswith("ADS-B"))
@@ -1616,14 +1622,28 @@ class Alarms:
                            "end = CASE WHEN ? THEN at ELSE end END WHERE id = ?", (now, auto, auto, auto, cur["id"]))
         self.log(f"alarms: aircraft alarm {cur['id']}: the emergency is heard again")
         self._acft[cur["id"]] = ev
+        self.aircraft_heard(cur["id"], ev)
         self.on_change()
         self._aircraft_word(cur["id"])
         return cur["id"]
 
-    def aircraft_cleared(self, ev: dict, aid: int, why: str, push: bool = True) -> dict | None:
+    def aircraft_heard(self, aid: int, ev: dict) -> None:
+        """The aircraft as it is now and that it is heard, kept for a restart (aircraft_open)."""
+        with self._lock, self.store.tx() as db:
+            db.execute("UPDATE alarms SET acft = ?, heard_at = ? WHERE id = ?",
+                       (json.dumps(ev, default=str), self.clock(), aid))
+
+    def aircraft_open(self) -> list[tuple[dict, int, float]]:
+        """(aircraft, alarm, last heard) of each emergency still on. One from before this was kept is left alone."""
+        rows = self.store.q("SELECT id, acft, heard_at FROM alarms WHERE source = 'adsb' AND ended_at IS NULL AND "
+                            "heard_at IS NOT NULL AND ack_by NOT LIKE 'ADS-B%'")
+        return [(json.loads(r["acft"]), r["id"], r["heard_at"]) for r in rows]
+
+    def aircraft_cleared(self, ev: dict, aid: int, why: str, push: bool = True, quiet: bool = False) -> dict | None:
         """The aircraft's emergency ended (its squawk changed back, or it landed), or only isn't heard or left the area:
         an alarm nobody acknowledged is acknowledged as "ADS-B: <why>", and ntfy is told (_aircraft_word). ended_at
-        says when, whoever acknowledged it: what the app's API and its push go by (#1467)."""
+        says when, whoever acknowledged it: what the app's API and its push go by (#1467). quiet: an ending found at a
+        start, of one not heard since: when it was last heard, and no sound."""
         now = self.clock()
         with self._lock:
             cur = self.store.one("SELECT * FROM alarms WHERE id = ? AND source = 'adsb'", (aid,))
@@ -1637,8 +1657,12 @@ class Alarms:
                     more = "".join(f" · {x}" for x in (ev.get("where"), f"{aircraft_alt(ev)} at {_hms(now)[:5]}") if x)
                 with self.store.tx() as db:
                     self._touch(aid=aid)
-                    db.execute("UPDATE alarms SET ended_at = ?, ended_why = ?, updated_at = ? WHERE id = ?",
-                               (now, f"ADS-B: {why}{more}"[:OPERATOR_MAX], now, aid))
+                    at = (cur["heard_at"] or now) if quiet else now
+                    lost = why == NOT_HEARD or why.startswith(LEFT)
+                    db.execute("UPDATE alarms SET ended_at = ?, ended_why = ?, updated_at = ?, lost_first_at = "
+                               "COALESCE(lost_first_at, ?), ntfy_lost = MAX(ntfy_lost, ?) WHERE id = ?",
+                               (at, f"ADS-B: {why}{more}"[:OPERATOR_MAX], now,
+                                (0 if quiet else at) if lost else None, int(quiet and lost), aid))
             if cur["ack_at"] is None:
                 with self.store.tx() as db:
                     self._touch(aid=aid)
@@ -1668,32 +1692,33 @@ class Alarms:
         AIRCRAFT_WORD_S at most (an aircraft at the edge of reception comes and goes every minute or two): what is held
         back is looked at again when that is over, and said if it then differs from the last word."""
         with self._lock:
-            r = self.store.one("SELECT ended_at, ended_why, ntfy_word, ntfy_word_at FROM alarms WHERE id = ?", (aid,))
+            r = self.store.one("SELECT ended_at, ended_why, ntfy_word, ntfy_word_at, ntfy_lost FROM alarms WHERE id = ?", (aid,))
             if r is None:
                 return
             now, state = self.clock(), _aircraft_state(r["ended_at"], r["ended_why"])
             word, last = state, r["ntfy_word_at"]
             due = None
-            if state != r["ntfy_word"] and state != "ended" and last is not None and 0 <= now - last < AIRCRAFT_WORD_S:
+            if state != r["ntfy_word"] and "ended" not in (state, r["ntfy_word"]) and last is not None and 0 <= now - last < AIRCRAFT_WORD_S:
                 word, due = r["ntfy_word"], last + AIRCRAFT_WORD_S
             say = word != r["ntfy_word"]
             if say and state != "ended":
                 last = now
+            first = say and state in ("lost", "left") and not r["ntfy_lost"]      # (its one loss with sound)
             with self.store.tx() as db:
-                db.execute("UPDATE alarms SET ntfy_word = ?, ntfy_word_at = ?, ntfy_due = ? WHERE id = ?",
-                           (word, last, due, aid))
+                db.execute("UPDATE alarms SET ntfy_word = ?, ntfy_word_at = ?, ntfy_due = ?, ntfy_lost = ? WHERE id = ?",
+                           (word, last, due, int(bool(r["ntfy_lost"]) or first), aid))
         if not say:
             return
         a = self.get(aid)
         why = a["ended_why"].removeprefix("ADS-B: ").partition(" · ")[0]
         ev = self._acft.get(aid)
         try:
-            if ev is not None and self.aircraft_say is not None and self.aircraft_say(ev, not state, why):
+            if ev is not None and self.aircraft_say is not None and self.aircraft_say(ev, not state, why, first):
                 return
         except Exception as e:  # noqa: BLE001 - the alarm pushes it instead
             self.log(f"alarms: aircraft alarm {aid}: intel push: {errkind(e)}")
         who = {"units": [(a["unit"], (ev or {}).get("type") or "")], "channel": ADSB_CHANNEL}
-        self._push(a, ended=why, again=not state, who=who)
+        self._push(a, ended=why, again=not state, who=who, first=first)
 
     # -- the event it belongs to ------------------------------------------------------------------------
 
@@ -2512,11 +2537,12 @@ class Alarms:
         except Exception as e:  # noqa: BLE001 - a push never stands in the way of the all clear
             self.log(f"alarms: all clear push not sent: {errkind(e)}")
 
-    def _push(self, a: dict, ack: bool = False, ended: str = "", who=None, note: str = "", again: bool = False) -> bool:
+    def _push(self, a: dict, ack: bool = False, ended: str = "", who=None, note: str = "", again: bool = False,
+              first: bool = False) -> bool:
         """Title: what, then who / where (notify.compose: "MAYDAY · E64 P1 (Engine 64) on FG1 · 26-000015 100 S Ridge St");
         body: when, what was heard, the units it names, who acknowledged. An aircraft (source "adsb"): its line
-        (aircraft_text), "Ended: ..." when its emergency ended, "No longer heard: ...", "Left the area, ..." (both
-        silent: priority 2) and "Heard again: ..." (_aircraft_word). Never Tapout's topics (notify.py refuses them).
+        (aircraft_text), "Ended: ..." when its emergency ended, "No longer heard: ...", "Left the area, ..." (the first of
+        these with sound: priority 3; else, and a real end, silent: 2) and "Heard again: ..." (_aircraft_word). Never Tapout's topics (notify.py refuses them).
         A first alert after its All clear (it turned out to be ours, or its words came after): "Already cleared: ...",
         one priority down: people should know, not run. False: it couldn't be queued (nothing to send counts as True)."""
         n = self.notifier
@@ -2524,7 +2550,6 @@ class Alarms:
             return True
         adsb = a.get("source") == "adsb"
         cleared = bool(a.get("clear_at")) and not ack and not ended and not again
-        quiet = ended == NOT_HEARD or ended.startswith(LEFT)
         head = what(a).upper()
         if late_note(a):                          # (#747) its own time in the body; how late, in the title
             head += f" ({late_note(a)})"
@@ -2553,7 +2578,7 @@ class Alarms:
             body.append("not confirmed: one speech model heard it, no second answer")
         if a["drill"]:
             body.append("DRILL (training): not a real emergency")
-        prio = 2 if quiet else 3 if a["drill"] or ended else \
+        prio = (3 if first else 2) if ended else 3 if a["drill"] else \
             (4 if ack or cleared or (again and a.get("ack_at")) else 5)
         tags = ["white_check_mark"] if ack or ended else (["construction"] if a["drill"] else ["rotating_light"])
         if adsb:

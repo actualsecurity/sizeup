@@ -6,7 +6,7 @@ import pytest
 
 from sizeup import aircraft as A
 from sizeup.cad.airport_alerts import AircraftPreAlerts
-from sizeup.push import rule
+from sizeup.push import rule, service
 from tests.test_aircraft import layer, squawking
 from tests.test_push import Hub, alert_of, sounds
 
@@ -20,7 +20,8 @@ class Sky:
         self.hub, cad = hub, hub.cad
         self.ly = layer(hub.clock)
         self.ly.on_emergency = lambda ev: cad.alarms.on_aircraft(ev, push=False)
-        self.ly.on_clear = lambda ev, aid, why: cad.alarms.aircraft_cleared(ev, aid, why, push=False)
+        self.ly.on_clear = lambda ev, aid, why, **kw: cad.alarms.aircraft_cleared(ev, aid, why, push=False, **kw)
+        self.ly.on_restore, self.ly.on_heard = cad.alarms.aircraft_open, cad.alarms.aircraft_heard
         self.ly.on_again = cad.alarms.aircraft_again
         self.ly.prealerts = AircraftPreAlerts(cad.airport_alerts, cad)
 
@@ -72,7 +73,7 @@ def test_ended_for_want_of_hearing_back_on_and_ended_again(hub, acked):
     sky.silent()
     a = alarm(hub)
     assert a["ended_at"] and a["ended_why"].startswith("ADS-B: no longer reported · last heard ")
-    assert last(hub) == (GONE, False, "passive")
+    assert last(hub) == (GONE, True, "active")                   # the first loss sounds, never critically
     assert alert_of(hub)[1].startswith("Last heard ") and "900 ft" in alert_of(hub)[1]
     sky.heard()                                                  # within 10 minutes of its sound: silent
     a = alarm(hub)
@@ -81,7 +82,7 @@ def test_ended_for_want_of_hearing_back_on_and_ended_again(hub, acked):
     assert last(hub) == (NEAR, False, "active") and f'"alarm_id": {aid}' in prealert(hub)["data"]
     sky.silent()
     assert alarm(hub)["ended_at"] and prealert(hub)["status"] == "ended"
-    assert last(hub) == (GONE, False, "passive") and sum(sounds(hub)) == 1
+    assert last(hub) == (GONE, False, "passive") and sum(sounds(hub)) == 2     # one alarm, one sounding loss
 
 
 def titles_of(hub):
@@ -208,7 +209,8 @@ class Loud(Sky):
         return [(t.split(":")[0], p) for _, t, p, _, _ in self.push.got]
 
 
-ON, AGAIN, LOST = ("AIRCRAFT EMERGENCY", 5), ("Heard again", 5), ("No longer heard", 2)
+ON, AGAIN, LOST = ("AIRCRAFT EMERGENCY", 5), ("Heard again", 5), ("No longer heard", 3)
+LOST_AGAIN = ("No longer heard", 2)                              # one alarm, one sounding loss
 
 
 def test_ntfy_says_heard_again_ten_minutes_on_with_sound_and_the_same_aircraft(hub):
@@ -242,7 +244,7 @@ def test_ntfy_the_last_word_is_right_when_it_stays_lost(hub):
     sky.silent(90)
     assert sky.words() == [ON, LOST, AGAIN]
     sky.silent(rule.RESOUND_S)
-    assert sky.words() == [ON, LOST, AGAIN, LOST]
+    assert sky.words() == [ON, LOST, AGAIN, LOST_AGAIN]
 
 
 def test_ntfy_over_thirty_minutes_of_a_two_minute_cycle(hub):
@@ -255,10 +257,10 @@ def test_ntfy_over_thirty_minutes_of_a_two_minute_cycle(hub):
     got = [(t - start, w) for (t, *_), w in zip(sky.push.got, sky.words())]
     assert len(got) <= 4 and [w for _, w in got][:2] == [ON, LOST]
     assert all(b - a >= rule.RESOUND_S for (a, _), (b, _) in zip(got[1:], got[2:]))
-    assert sum(sounds(hub)) <= 3                                  # the app's: one in ten minutes
+    assert sum(sounds(hub)) <= 4          # the app's: the alert, the first loss, then heard again once in ten minutes
     print("ntfy", got, "app", len(hub.sns.sent), "sounds", sum(sounds(hub)))
     sky.silent(rule.RESOUND_S + 60)
-    assert sky.words()[-1] == LOST
+    assert sky.words()[-1] == LOST_AGAIN
 
 
 def test_ntfy_restart_between_lost_and_heard_again(hub):
@@ -302,7 +304,7 @@ def test_out_of_the_area_and_still_squawking_is_never_ended(hub):
         sky.feed(squawking(lat=41.35, t=hub.clock.t + 5).planes, 5)
     a = alarm(hub)
     assert a["ended_why"].startswith("ADS-B: left the area, still squawking 7700 · ") and "900 ft" in a["ended_why"]
-    assert sky.words()[-1] == ("Left the area, still squawking 7700", 2)
+    assert sky.words()[-1] == ("Left the area, still squawking 7700", 3)
     assert alert_of(hub)[0] == "Aircraft emergency: left the area" and alert_of(hub)[1].startswith("Still squawking 7700 · ")
     said = " ".join([*sky.push.got[-1][1:4:2], *alert_of(hub), prealert(hub)["status"] and ""])
     assert "ended" not in said.lower()
@@ -317,7 +319,7 @@ def test_a_squawk_changed_is_said_at_once_even_just_after_lost_and_heard_again(h
     sky.heard(rule.RESOUND_S)
     for _ in range(20):
         sky.feed(squawking(squawk="1200", t=hub.clock.t + 5).planes, 5)
-    assert sky.words()[-1] == ("Ended", 3)
+    assert sky.words()[-1] == ("Ended", 2)
 
 
 def test_back_above_the_push_ceiling_is_on_again(hub):
@@ -327,3 +329,123 @@ def test_back_above_the_push_ceiling_is_on_again(hub):
     sky.ly.watch_ceiling_ft = 10000
     sky.heard(30, alt=30000)
     assert alarm(hub)["ended_at"] is None
+
+
+# -- a start: the alarms still on are the watch's again --------------------------------------------------------------------
+
+@pytest.mark.parametrize("down", [60, 5400])
+def test_landed_while_the_hub_was_down_and_the_next_squawk_is_a_new_loud_alarm(hub, down):
+    """7700 at ten, a restart, it lands meanwhile, 7700 again an hour and a half later: told, and the first is over."""
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    first = alarm(hub)["id"]
+    hub.clock.t += down
+    after = Loud(hub, sky.push)
+    after.silent(5400 - down if down < 5400 else 90)
+    a = hub.cad.alarms.get(first)
+    assert a["ended_at"] and a["ended_at"] < hub.clock.t - down + 30          # when it was heard, not now
+    assert [p for _, p in after.words()[1:]] == [2] and sum(sounds(hub)) == 1
+    n = len(sky.push.got)
+    after.heard(30)
+    assert len(hub.cad.alarms.history()) == 2 and after.words()[n:] == [ON] and sum(sounds(hub)) == 2
+
+
+def test_the_new_squawk_is_the_first_answer_after_a_long_stop(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    hub.clock.t += 5400
+    after = Loud(hub, sky.push)
+    after.heard(30)
+    assert len(hub.cad.alarms.history()) == 2 and after.words() == [ON, ("No longer heard", 2), ON]
+
+
+def test_still_squawking_after_a_restart_is_kept_and_its_later_loss_sounds(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard(60)
+    after = Loud(hub, sky.push)
+    after.heard()
+    assert len(hub.cad.alarms.history()) == 1 and after.words() == [ON]
+    after.silent()
+    assert after.words() == [ON, LOST] and sum(sounds(hub)) == 2
+
+
+def test_a_feed_down_at_the_start_is_not_silence(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    after = Loud(hub, sky.push)
+    hub.clock.t += 300                                          # five minutes with no good answer: nothing looked
+    hub.cad.alarms.aircraft_due()
+    assert alarm(hub)["ended_at"] is None and after.words() == [ON]
+    after.heard()
+    assert len(hub.cad.alarms.history()) == 1 and alarm(hub)["ended_at"] is None and after.words() == [ON]
+
+
+def test_an_open_alarm_from_before_this_version_says_nothing_at_a_start(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    hub.cad.store.db.execute("UPDATE alarms SET acft = '', heard_at = NULL")
+    n, m = len(hub.sns.sent), len(sky.push.got)
+    after = Loud(hub, sky.push)
+    after.silent(600)
+    assert (len(hub.sns.sent), len(sky.push.got)) == (n, m) and alarm(hub)["ended_at"] is None
+
+
+def test_a_real_end_and_heard_again_just_after_a_loss_does_not_keep_ended(hub):
+    sky = Loud(hub)
+    sky.heard()
+    sky.silent()
+    sky.heard(30)
+    for _ in range(20):
+        sky.feed(squawking(squawk="1200", t=hub.clock.t + 5).planes, 5)
+    assert sky.words()[-1] == ("Ended", 2)
+    sky.heard(30)
+    assert sky.words()[-1] == AGAIN
+
+
+# -- the one loss that sounds ---------------------------------------------------------------------------------------------
+
+def to(hub, device):
+    """(title, sound?, level) of each send to one phone."""
+    return [(p["aps"]["alert"]["title"], "sound" in p["aps"], p["aps"]["interruption-level"])
+            for e, p, _ in hub.sns.sent if e.endswith(device)]
+
+
+@pytest.mark.parametrize("critical", ["authorized", "denied"])
+def test_the_first_loss_sounds_once_never_critically_and_only_where_the_alert_was(hub, critical):
+    hub.phone("d1", critical=critical)
+    sky = Sky(hub)
+    sky.heard()
+    hub.phone("d2", critical=critical)                           # registered since: it never had the alert
+    sky.silent()
+    hub.tick(60)
+    assert to(hub, "d1")[1:] == [(GONE, True, "active")] and not any(sound for _, sound, _ in to(hub, "d2"))
+    sky.heard()
+    sky.silent()
+    assert sum(sound for _, sound, _ in to(hub, "d1")) == 2       # the alert and that one loss
+
+
+def test_left_the_area_then_lost_only_the_first_sounds(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    for _ in range(30):
+        sky.feed(squawking(lat=41.35, t=hub.clock.t + 5).planes, 5)
+    sky.heard(rule.RESOUND_S)
+    sky.silent()
+    sky.silent(rule.RESOUND_S)
+    assert [p for t, p in sky.words() if t.startswith(("Left", "No longer"))] == [3, 2]
+    assert [sound for title, sound, _ in to(hub, "") if title != NEAR] == [True, False]
+
+
+def test_the_loss_does_not_sound_where_the_kind_is_off(hub):
+    hub.phone()
+    sky = Sky(hub)
+    sky.heard()
+    hub.svc.set_choices("pat@example.org", {**service.DEFAULT_CHOICES, "aircraft": "off"})
+    sky.silent()
+    assert len(hub.sns.sent) == 1

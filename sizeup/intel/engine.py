@@ -2744,7 +2744,7 @@ class IntelEngine:
         """Its alarm is on again: the squawk("again") that follows opens the event again without a new page."""
         self._sq_heard.add(_sq_key(ev))
 
-    def squawk_say(self, ev: dict, again: bool, why: str = "") -> bool:
+    def squawk_say(self, ev: dict, again: bool, why: str = "", first: bool = False) -> bool:
         """"Heard again: ..." or the end's words, for a squawk intel paged. False: not intel's, or not sent."""
         pack, _rule = self._squawk_pack()
         with self._lock:
@@ -2754,7 +2754,7 @@ class IntelEngine:
             e = self.events.get(eid) if pack is not None and eid is not None else None
             if e is None:
                 return False
-            return self._squawk_push(pack, e, self.clock(), ended="" if again else why, again=again)
+            return self._squawk_push(pack, e, self.clock(), ended="" if again else why, again=again, first=first)
 
     def squawk(self, what: str, ev: dict, push: bool = False, why: str = "") -> Event | None:
         """An aircraft's emergency squawk (7500 / 7600 / 7700) or emergency status near HPN, confirmed by two ADS-B
@@ -2847,11 +2847,11 @@ class IntelEngine:
             return e
 
     def _squawk_push(self, pack, e: Event, now: float, changed: bool = False, ended: str = "", key: str = "",
-                     again: bool = False) -> bool:
+                     again: bool = False, first: bool = False) -> bool:
         """The squawk's push: no policy hold but the kill switch (Settings > Platform > Alerts > Intel > Push). True: the sink
         took it (queued for ntfy). key: its start's: a delivery that fails later pages the alarm (_delivery)."""
         from sizeup.intel import airport as air
-        msg = air.squawk_message(e, pack.label, self.public_url, self.tz, changed=changed, ended=ended, again=again)
+        msg = air.squawk_message(e, pack.label, self.public_url, self.tz, changed=changed, ended=ended, again=again, first=first)
         if not self.policy.cfg.get("push", True):
             d = Decision(e.mode, False, "off", e.priority)
         else:

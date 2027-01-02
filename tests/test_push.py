@@ -1341,7 +1341,7 @@ def quiet(sends):
 @pytest.mark.parametrize("critical", ["authorized", "denied"])
 @pytest.mark.parametrize("choice", ["ordinary", "off"])
 @pytest.mark.parametrize("acked", [False, True])
-def test_the_ending_of_an_emergency_never_sounds(hub, critical, choice, acked):
+def test_the_real_ending_of_an_emergency_never_sounds(hub, critical, choice, acked):
     hub.phone("d1", critical=critical)
     hub.svc.set_choices("pat@example.org", {**service.DEFAULT_CHOICES, "aircraft": choice})
     ev, aid = emergency(hub)

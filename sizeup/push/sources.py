@@ -78,6 +78,8 @@ class Alert:
     raised: float = 0.0                 # when the escalation happened, 0: not known
     tell: bool = False                  # still told though ended: a cleared alarm heard, a page matched to its call
     newest: float = 0.0                 # a pre-alert's newest source (a second one restarts its window)
+    loss: float = 0.0                   # an aircraft emergency's first "no longer heard" / "left the area", while it is
+                                        # that: when (it sounds once to a phone that had the alert, rule.py)
     told_only: bool = False             # never a new alert: only what follows one already given (updates, the close)
     first_until: float = 0.0            # a radio alarm: no first alert starts after this (as ntfy's), 0: no limit
     heard: float = 0.0                  # a mayday still open (no All clear): when it was heard on the radio, else 0
@@ -453,7 +455,8 @@ def _squawk(r: dict, out: Read) -> Alert:
         out.faults.append(f"squawk {r['id']}: {type(e).__name__}")
         body = _line(str(r["subject"]).capitalize(), BODY_MAX)
     return Alert(f"aircraft:squawk-{r['id']}", "aircraft", title, body or "See the app", at, ended, drill=bool(r["drill"]),
-                 born=at, matter=_matter(title + body))
+                 born=at, matter=_matter(title + body),
+                 loss=float(ended_at) if (lost or left) and r.get("lost_first_at") == ended_at else 0.0)
 
 
 def _alarm(cad, r: dict, out: Read) -> Alert:

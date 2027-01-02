@@ -394,7 +394,7 @@ def end_words(why: str) -> str:
 
 
 def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: bool = False, ended: str = "",
-                   again: bool = False) -> dict:
+                   again: bool = False, first: bool = False) -> dict:
     """An emergency squawk's push (#1070, engine.squawk), the PD layout: the title says what (the squawk's meaning) and
     who; line 1 where (its fix from HPN), line 2 the time and level, line 3 the aircraft: callsign (type) · altitude ·
     speed · distance from HPN · phase and runway. Changed: "now <code>" (re-pushed once per change); ended (the watch's
@@ -405,7 +405,7 @@ def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: b
     ac = e.aircraft or {}
     who = str(ac.get("callsign") or ac.get("reg") or ac.get("hex") or "aircraft")
     meaning = str(ac.get("meaning") or "emergency")
-    lost, left = ended == "no longer reported", ended.startswith("left the area")      # (silent, never "ended")
+    lost, left = ended == "no longer reported", ended.startswith("left the area")      # (never "ended"; the first of them sounds)
     what = ("No longer heard" if lost else end_words(ended) if cleared else
             f"Heard again: {meaning}" if again else ("now " if changed else "") + meaning)
     title = " · ".join(x for x in (pack_label, what[:1].upper() + what[1:], who) if x)
@@ -424,7 +424,7 @@ def squawk_message(e, pack_label: str, public_url: str = "", tz=None, changed: b
                                                         "ended" if cleared else e.level) if x),
                                  " · ".join(bits)) if x)
     click = f"{public_url.rstrip('/')}/radio?view=all&intel={quote(str(e.id))}" if public_url and e.id is not None else ""
-    return {"title": title, "body": body, "tags": ["rotating_light", "airplane"], "priority": 2 if lost or left else 3 if cleared else 5,
+    return {"title": title, "body": body, "tags": ["rotating_light", "airplane"], "priority": (3 if first else 2) if cleared else 5,
             "click": click}
 
 
@@ -453,9 +453,9 @@ def wire_squawks(layer, alarms, intel, forwarding=lambda: False) -> None:
             intel.squawk_alarm_paged(ev)
         return aid
 
-    def on_clear(ev, aid, why):
+    def on_clear(ev, aid, why, quiet=False):
         intel.squawk_take_end(ev)              # (paged by intel: the alarm decides when its end is said there)
-        return alarms.aircraft_cleared(ev, aid, why)
+        return alarms.aircraft_cleared(ev, aid, why, quiet=quiet)
 
     def on_again(ev, within):
         if forwarding():
@@ -474,6 +474,8 @@ def wire_squawks(layer, alarms, intel, forwarding=lambda: False) -> None:
 
     layer.on_squawk, layer.on_emergency, layer.on_clear = on_squawk, on_emergency, on_clear
     layer.on_again = on_again
+    layer.on_restore = lambda: [] if forwarding() else alarms.aircraft_open()
+    layer.on_heard = lambda aid, ev: None if forwarding() else alarms.aircraft_heard(aid, ev)
     layer.on_tick = lambda: None if forwarding() else alarms.aircraft_due()
-    alarms.aircraft_say = lambda ev, again, why: intel.squawk_say(ev, again, why)
+    alarms.aircraft_say = lambda ev, again, why, first: intel.squawk_say(ev, again, why, first)
     intel.on_squawk_unsent = unsent

@@ -645,7 +645,7 @@ class PushService:
     def _hold_silent(self, key: tuple[str, str], row: dict, view: dict, now: float) -> bool:
         """A send with no sound, too soon after one with a sound of the same alert to this phone: queued again for when
         the time is up, to be decided afresh then (so it goes once, as things stand by then). Under the store's lock."""
-        if payload.phase(view) == "new":
+        if payload.sounds(view):
             return False
         got = self._given(key[1], key[0])
         loud = (got or {}).get("loud_at") or 0.0
@@ -765,9 +765,9 @@ class PushService:
             # (last, so a crash above is redone at the next look)
             self.store.run("UPDATE push_alerts SET rev = ?, level = ?, step = ?, fresh = ?, reopened = ?, held = ?, "
                            "title = ?, body = ?, incident = ?, ended = ?, drill = ?, born = ?, expires = ?, matter = ?, "
-                           "matter_at = ?, words = ? WHERE id = ?",
+                           "matter_at = ?, words = ?, loss = ? WHERE id = ?",
                            (rev, level, step, fresh, reopened, held, a.title, a.body, a.incident, int(a.ended), int(a.drill),
-                            a.born, expires, a.matter, now, words, a.id))
+                            a.born, expires, a.matter, now, words, a.loss, a.id))
 
     @staticmethod
     def _marks(title: str) -> list[str]:
@@ -986,9 +986,9 @@ class PushService:
             self.store.run("DELETE FROM push_outbox WHERE alert = ? AND device_id = ?", key)
             return None, None
         got = self._given(key[1], row["alert"])
-        given = rule.Given(got["level"], got["step"], got["sound_at"]) if got else rule.Given()
+        given = rule.Given(got["level"], got["step"], got["sound_at"], bool(got["lost"])) if got else rule.Given()
         sound = rule.sound(given, rule.Call(rec["level"], rec["step"], rec["fresh"], rec["reopened"], bool(rec["ended"]),
-                                            sources.TTL[rec["kind"]], rec["held"]), now)
+                                            sources.TTL[rec["kind"]], rec["held"], rec["loss"]), now)
         # an alarm with words heard, cleared before this phone heard anything of it: told all the same, never critically
         title = rec["title"]
         cleared = bool(words and rec["ended"] and not (got and got["level"]) and now - rec["born"] < rule.HOLD_S)
@@ -1101,7 +1101,7 @@ class PushService:
         try:
             if phone["disabled"]:                      # the fault may be gone: ask SNS to use it again
                 self._client().set_attributes(phone["endpoint"], {"Enabled": "true"})
-            if rec is not None and payload.phase(view) == "new":     # before it goes: not knowing counts as made
+            if rec is not None and payload.sounds(view):     # before it goes: not knowing counts as made
                 stamp = self.clock()
                 self._loud(key[1], key[0], stamp)
             # one press is never heard twice: counted as heard before it goes, so no answer, a restart or another
@@ -1148,7 +1148,9 @@ class PushService:
                 got = self._given(key[1], call)
                 self._give(key[1], call, view["given"], rec["step"] if sounded else (got or {"step": 0})["step"],
                            self.clock() if sounded else 0.0, view["rev"], view["push_id"])
-                if payload.phase(view) == "new":      # counted from when SNS took it, however slow (merged since too)
+                if view["ended"] and sounded:
+                    self.store.run("UPDATE push_given SET lost = 1 WHERE device_id = ? AND call = ?", (key[1], call))
+                if payload.sounds(view):      # counted from when SNS took it, however slow (merged since too)
                     self._loud(key[1], call, self.clock())
             self.store.run("UPDATE push_outbox SET attempts = 0, next_at = 0, error = '', updated = ?, state = CASE WHEN "
                            "rev = ? THEN 'accepted' ELSE 'queued' END WHERE alert = ? AND device_id = ?",

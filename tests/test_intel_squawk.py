@@ -133,7 +133,7 @@ def test_a_new_code_pushes_again_once_and_the_end_is_a_cleared_update(tmp_path):
     assert len(r.events()) == 1                            # one event: the same aircraft's episode
     for _ in range(4):                                     # back to a normal code: the 7600 and 7700 keys end
         r.msg(plane(squawk="1200"), dt=25)
-    assert r.intel.sent[-1]["title"] == "HPN · Squawk cleared (now 1200) · N123SA" and r.intel.sent[-1]["priority"] == 3
+    assert r.intel.sent[-1]["title"] == "HPN · Squawk cleared (now 1200) · N123SA" and r.intel.sent[-1]["priority"] == 2
     assert len(r.intel.sent) == 3 and r.alerts.sent == []
     assert r.cad.intel.events.rows("pack = 'airport'", (), 5)[0]["status"] == "ended"
 
@@ -421,4 +421,4 @@ def test_lost_and_heard_again_stays_intels_and_is_never_a_second_page(tmp_path):
     assert titles[:3] == [START, "HPN · No longer heard · N123SA",
                           "HPN · Heard again: squawk 7700 (emergency) · N123SA"]
     assert len(titles) <= 4 and r.alerts.sent == [] and len(r.cad.alarms.history()) == 1
-    assert [m["priority"] for m in r.intel.sent[:3]] == [5, 2, 5]
+    assert [m["priority"] for m in r.intel.sent] == [5, 3, 5, 2][:len(titles)]

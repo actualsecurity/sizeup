@@ -69,7 +69,8 @@ SCHEMA = (
 ADDED = (("push_given", "loud_at", "REAL NOT NULL DEFAULT 0"),
          ("push_alerts", "matter", "TEXT NOT NULL DEFAULT ''"),
          ("push_alerts", "matter_at", "REAL NOT NULL DEFAULT 0"),
-         ("push_alerts", "words", "INTEGER NOT NULL DEFAULT 0"))
+         ("push_alerts", "words", "INTEGER NOT NULL DEFAULT 0"),
+         ("push_alerts", "loss", "REAL NOT NULL DEFAULT 0"), ("push_given", "lost", "INTEGER NOT NULL DEFAULT 0"))
 
 
 class Store:

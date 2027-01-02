@@ -20,15 +20,20 @@ def aps(row: dict, level: str) -> dict:
     if (row.get("respond") and row["kind"] == "dispatch" and row["incident"]
             and not (row["ended"] or row["drill"] or row["test"])):
         out["category"] = "notice" if row.get("notice") else "call"
-    if phase(row) == "new":                # a change or an ending replaces the notification silently
+    if sounds(row):                        # a change or an ending replaces the notification silently
         out["sound"] = CRITICAL_SOUND if level == CRITICAL else "default"
     if row["kind"] in WAKES:               # iOS also wakes the app, which reads the call again for its lock screen card
         out["content-available"] = 1
     return out
 
 
+def sounds(row: dict) -> bool:
+    """A new thing to hear, or the one ending that sounds (rule.py Call.loss)."""
+    return phase(row) == "new" or bool(row["ended"] and row["sound"])
+
+
 def phase(row: dict) -> str:
-    """"new" when this send sounds (rule.py), else "changed". "ended" for a call that is over: it never sounds."""
+    """"new" when this send sounds (rule.py), else "changed". "ended" for a call that is over (sounds())."""
     if row["ended"]:
         return "ended"
     return "new" if row["sound"] else "changed"
