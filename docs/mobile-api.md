@@ -1161,6 +1161,16 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no
   call, 2.3 ms and 16 queries.
 
+**The alert's aircraft, live (#1464).** Behind `alert_aircraft` (needs `reads`):
+`GET /api/v1/prealerts/{id}/aircraft` (`sizeup/api/v1/alertplane.py`), to who may read the pre-alert, also by an
+emergency's alarm id (`aircraft:squawk-7`). It is the console's aircraft for that alert, with the same "probable", never
+a guess of the API's own: position, altitude, speed, the time of the fix, the trail as the console draws it (at most 300
+points) and the console's line. `live` only while the picture is fresh; otherwise the last known, with its time. Read it
+again every `every_s` while `open`. A read fetches nothing; while the alert is open it counts as a web page looking.
+
+**An emergency's end (#1467, #1235).** An alarm of an aircraft has `ended_at` once the squawk ends, whoever
+acknowledged it. The app's alert is then rewritten silently on phones that had it. Alarms from before have none.
+
 ## 5. Audio, video and maps
 
 | Media | Today | For the app |

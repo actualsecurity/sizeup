@@ -1,0 +1,8 @@
+type: object
+description: Who the data is from. Show the text, and as a tappable link where there is one; the sources' terms ask for it.
+required: [text]
+properties:
+  text: {type: string}
+  url: {type: string, description: "The source's home page."}
+  licence: {type: string, description: "The licence or terms in words, where there is one."}
+  licence_url: {type: string}

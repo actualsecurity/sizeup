@@ -1,0 +1,21 @@
+type: object
+description: An airport alert's own aircraft, the console's. A part that is not known is left out.
+required: [id, status, live, trail]
+properties:
+  id: {type: string, description: "Its ICAO address."}
+  callsign: {type: string}
+  type: {type: string}
+  model: {type: string}
+  status: {type: string, description: "identified, probable, picked (by a person), or unconfirmed (a candidate whose trail is shown; say so). Read any other value as probable."}
+  live: {type: boolean, description: "true: the position is the current one. false: it is the last known, from fix_at; never show it as now."}
+  landed: {type: boolean, description: "Sent when it has been seen down."}
+  lat: {type: number}
+  lon: {type: number}
+  altitude_ft: {type: integer}
+  on_ground: {type: boolean}
+  speed_kt: {type: integer}
+  track_deg: {type: integer}
+  vertical_fpm: {type: integer}
+  trend: {type: string, description: "climbing, descending or level."}
+  fix_at: {type: number, description: "When the position was so, hub clock."}
+  trail: {type: array, maxItems: 300, description: "Its path as the console draws it, oldest first: [lon, lat].", items: {type: array, minItems: 2, maxItems: 2, items: {type: number}}}

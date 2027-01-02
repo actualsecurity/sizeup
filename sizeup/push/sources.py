@@ -428,10 +428,14 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
 
 def _squawk(r: dict, out: Read) -> Alert:
     """An aircraft's emergency, from its own data (who, what, how high, where): all of ntfy's line."""
-    at, ended = float(r["created_at"]), bool(r["ack_at"]) and str(r["ack_by"]).startswith("ADS-B")
+    # ended_at: whoever had acknowledged it (#1467). The other half is a row from before it, never newly ended by this.
+    ended_at, note = r.get("ended_at"), str(r.get("ended_why") or "")
+    if ended_at is None and r["ack_at"] and str(r["ack_by"]).startswith("ADS-B"):
+        ended_at, note = r["ack_at"], str(r["ack_by"])
+    at, ended = float(r["created_at"]), ended_at is not None
     title = ("DRILL: " if r["drill"] else "") + ("Aircraft emergency ended" if ended else "Aircraft emergency near HPN")
     try:
-        how = how_ended({"status": "ended", "note": r["ack_by"], "outcome_at": r["ack_at"]}) if ended else ""
+        how = how_ended({"status": "ended", "note": note, "outcome_at": ended_at}) if ended else ""
         body = _cut(" · ".join(x for x in (how, _line(r["text"], 600) or str(r["subject"]).capitalize()) if x), BODY_MAX)
     except Exception as e:  # noqa: BLE001 - told in fewer words, and in Health
         out.faults.append(f"squawk {r['id']}: {type(e).__name__}")

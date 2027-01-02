@@ -348,6 +348,8 @@ critical_alerts = false
 # "map_outlines" (with "auth"): building outlines with house numbers, driveways, parking lots and walls for the app's map.
 # "map_objects" (with "reads"): what is on the app's map with no call open: road closures, notices, hydrants, firehouses
 #   and, with "site_info", which buildings have site information. Off.
+# "alert_aircraft" (with "reads"): an airport alert's own aircraft, live, on the app's pre-alert (docs/mobile-api.md
+# section 4.5).
 # "alert_times" (with "auth" and "push"): the app says how long its alerts took to arrive; Health > Feeds shows median and
 # slowest per kind (#1431, docs/mobile-api.md section 4.3).
 # "driver_lists" (with "rig_choice"): an admin sets the rigs a person drives (Settings > Users), and that person is offered

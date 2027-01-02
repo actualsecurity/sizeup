@@ -95,7 +95,7 @@ def make_v1(cad):
     # (stream on too: the change log's routes then reach their own fail-closed 503, not a flag-off 404)
     flags = {"reads": True, "auth": True, "incoming_page": True, "responders": True, "stream": True, "media": True, "rigs": True, "map_objects": True,
              "around": True, "documents": True, "listen": True, "lookup": True,
-             "site_info": True, "profiles": True, "area": True, "map_outlines": True, "map_base": True}
+             "site_info": True, "profiles": True, "area": True, "map_outlines": True, "map_base": True, "alert_aircraft": True}
     cad.profiles = True
     v1 = V1(switches=Switches(lambda: True, lambda: flags), resolver=resolver, cad=cad,
             limits=Limits(clock=_ticks()))
@@ -216,6 +216,8 @@ def all_gets(cad, tmp_path, monkeypatch):
             out.append((r.path.replace("{z}", "15").replace("{x}", "999999").replace("{y}", "1"), ""))
         elif "{listen_id}" in r.path:
             out.append((r.path.replace("{listen_id}", "999999"), ""))
+        elif r.path == "/api/v1/prealerts/{id}/aircraft":
+            out += [(r.path.replace("{id}", i), "") for i in (f"aircraft:{alert['id']}", "radio:999999")]
         elif r.path == "/api/v1/prealerts/{id}":
             out += [(r.path.replace("{id}", i), "") for i in (f"aircraft:{alert['id']}", "radio:999999")]
         elif "{id}" in r.path:

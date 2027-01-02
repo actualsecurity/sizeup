@@ -1292,6 +1292,28 @@ def test_a_squawk_says_what_ntfy_says_and_how_it_ended(hub):
     assert alert_of(hub)[1].startswith(f"Emergency cleared {at} · N1EX, C172 · squawk 7700 (emergency)")
 
 
+def test_an_emergency_acknowledged_first_still_ends_on_the_phone_silently_and_once(hub):
+    """#1467: the ending reaches a phone that had the alert, whoever acknowledged it; a restart sends nothing for it."""
+    hub.phone()
+    ev = {"hex": "a00001", "code": "7700", "callsign": "N1EX", "type": "C172", "alt": 1500, "at": hub.clock.t,
+          "meaning": "squawk 7700 (emergency)"}
+    aid = hub.cad.alarms.on_aircraft(ev, push=False)
+    hub.tick()
+    hub.cad.alarms.acknowledge(aid, {"operator": "Lt. Example"})
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    n = len(hub.sns.sent)
+    hub.cad.alarms.aircraft_cleared(ev, aid, "squawk ended (now 1200)", push=False)
+    hub.tick(service.QUIET_AFTER_LOUD_S)
+    assert len(hub.sns.sent) == n + 1 and alert_of(hub)[0] == "Aircraft emergency ended"
+    assert alert_of(hub)[1].startswith("Emergency cleared ") and "Lt. Example" not in alert_of(hub)[1]
+    assert hub.sns.sent[-1][1]["aps"]["interruption-level"] == "passive" and not sounds(hub)[-1]
+    hub.svc.store.close()
+    hub.svc = hub.make()
+    for _ in range(3):
+        hub.tick(service.QUIET_AFTER_LOUD_S)
+    assert len(hub.sns.sent) == n + 1
+
+
 def test_an_alert_level_declared_later_sounds(hub):
     hub.phone()
     r = airport(hub)

@@ -418,10 +418,9 @@ class Prealerts:
 
     # -- one ----------------------------------------------------------------------------------------------------------------
 
-    def one(self, raw_id: str, standing, listed) -> dict | None:
-        """The detail with its rev; None: no such pre-alert, or not this person's. listed(): the list as kept. While they
-        are in it, two other ids are answered with the pre-alert they are: an ADS-B emergency's push, which names its
-        alarm, and one that is not shown because its twin is."""
+    def resolve(self, raw_id: str, standing, listed) -> "re.Match | None":
+        """The id asked for as ID matches it (the pre-alert shown for it), None: no such one for this person. An ADS-B
+        emergency's id names its alarm: answered with its pre-alert while that is listed."""
         raw_id = unquote(raw_id)
         try:
             kept = listed()
@@ -435,6 +434,14 @@ class Prealerts:
             return None
         if (shown := kept.covers.get(m[0])) is not None and (m[1] == INTEL or self.allowed(standing())):
             m = ID.fullmatch(shown)
+        return m
+
+    def one(self, raw_id: str, standing, listed) -> dict | None:
+        """The detail with its rev; None: no such pre-alert, or not this person's. listed(): the list as kept. While they
+        are in it, two other ids are answered with the pre-alert they are: an ADS-B emergency's push, which names its
+        alarm, and one that is not shown because its twin is."""
+        if (m := self.resolve(raw_id, standing, listed)) is None:
+            return None
         key, kind, n = m[0], m[1], int(m[2])
         with self._building:
             now, rev = self.clock(), (self._cad.store.rev, self.rev())

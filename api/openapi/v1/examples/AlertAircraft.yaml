@@ -1,0 +1,22 @@
+version: 4f1c0a9be2d37c51
+open: true
+stale: false
+every_s: 5
+line: "EXM123 (E75L) · identified"
+aircraft:
+  id: "a00001"
+  callsign: EXM123
+  type: E75L
+  status: identified
+  live: true
+  lat: 41.03
+  lon: -73.68
+  altitude_ft: 1900
+  speed_kt: 140
+  track_deg: 335
+  vertical_fpm: -700
+  trend: descending
+  fix_at: 1789999999.1
+  trail: [[-73.67, 41.01], [-73.68, 41.03]]
+credits:
+  - {text: "adsb.fi open data", url: "https://adsb.fi", licence: "personal, non-commercial use only", licence_url: "https://github.com/adsbfi/opendata"}

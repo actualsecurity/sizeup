@@ -149,7 +149,8 @@ COLUMNS = (("repeat_at", "REAL"), ("pushed", "INTEGER"), ("push_note", "TEXT NOT
            ("stuck", "TEXT NOT NULL DEFAULT ''"),                                            # #190
            ("late", "REAL NOT NULL DEFAULT 0"),                                             # #747
            ("held", "INTEGER NOT NULL DEFAULT 1"),  # a heard mayday stays on the strip until All clear (below)
-           ("unconfirmed", "INTEGER NOT NULL DEFAULT 0"))                                    # #1664
+           ("unconfirmed", "INTEGER NOT NULL DEFAULT 0"),                                    # #1664
+           ("ended_at", "REAL"), ("ended_why", "TEXT NOT NULL DEFAULT ''"))                  # #1467
 # The screens' "held" list: heard alarms acknowledged and not yet given the All clear. A database from before it holds
 # every mayday ever acknowledged without one: those whose transmission ended over MAX_AGE_S before the upgrade (too old
 # to raise, today) are left off (held = 0); they can still be cleared from their Radio row.
@@ -236,6 +237,8 @@ CREATE TABLE IF NOT EXISTS alarms (
   subject TEXT NOT NULL DEFAULT '',     -- adsb: what the emergency is ("squawk 7700 (emergency)")
   clear_by TEXT NOT NULL DEFAULT '',    -- All clear: resolved (its emergency window closed), who and when
   clear_at REAL,
+  ended_at REAL,                        -- adsb: when the emergency ended, whoever had acknowledged it (#1467)
+  ended_why TEXT NOT NULL DEFAULT '',   -- ... and "ADS-B: <why>"
   stuck TEXT NOT NULL DEFAULT '',       -- the flag turned out stuck (#190): on whom, "BUS237 (21237)"
   late REAL NOT NULL DEFAULT 0,         -- #747: a P25 call from while sizeup was down: s after it ended it was raised
   held INTEGER NOT NULL DEFAULT 1,      -- 0: from before the held list, too old to put on it
@@ -1563,12 +1566,18 @@ class Alarms:
 
     def aircraft_cleared(self, ev: dict, aid: int, why: str, push: bool = True) -> dict | None:
         """The aircraft's emergency ended (its squawk changed back, or it is no longer reported, for a minute): an
-        alarm nobody acknowledged is acknowledged as "ADS-B: <why>"; an "Ended" push either way."""
+        alarm nobody acknowledged is acknowledged as "ADS-B: <why>"; an "Ended" push either way. ended_at says when,
+        whoever acknowledged it: what the app's API and its push go by (#1467)."""
         now = self.clock()
         with self._lock:
             cur = self.store.one("SELECT * FROM alarms WHERE id = ? AND source = 'adsb'", (aid,))
             if cur is None:
                 return None
+            if cur["ended_at"] is None:
+                with self.store.tx() as db:
+                    self._touch(aid=aid)
+                    db.execute("UPDATE alarms SET ended_at = ?, ended_why = ?, updated_at = ? WHERE id = ?",
+                               (now, f"ADS-B: {why}"[:OPERATOR_MAX], now, aid))
             if cur["ack_at"] is None:
                 with self.store.tx() as db:
                     self._touch(aid=aid)

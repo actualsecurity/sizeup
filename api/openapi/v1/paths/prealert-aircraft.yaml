@@ -1,0 +1,56 @@
+get:
+  operationId: getPrealertAircraft
+  summary: A pre-alert's aircraft, where it is now
+  description: >
+    The alert's own aircraft (#1464): the console's, with the same "probable", and its trail. Read it while the alert's
+    screen is open, every every_s while `open` is true. A read never fetches from a source; while the alert is open it
+    marks that someone is looking, as an open web page does. Who may read it is as for the pre-alert.
+  parameters:
+    - name: id
+      in: path
+      required: true
+      description: >
+        The pre-alert's id, or an ADS-B emergency's alert id (aircraft:squawk-7, from its alarm's id).
+      schema: {type: string, pattern: "^(aircraft:(squawk-)?|radio:)[0-9]{1,12}$"}
+    - $ref: ../parameters/IfNoneMatch.yaml
+  responses:
+    "200":
+      description: The answer.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, no-cache
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/AlertAircraft.yaml
+          example:
+            $ref: ../examples/AlertAircraft.yaml
+    "304":
+      description: Not modified. No body.
+      headers:
+        ETag:
+          $ref: ../headers/ETag.yaml
+        Cache-Control:
+          schema: {type: string}
+          example: private, no-cache
+    "401":
+      description: Not signed in.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    "404":
+      description: No such pre-alert, or not one this person may see, or the feature is off (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml
+    default:
+      description: An error.
+      content:
+        application/json:
+          schema:
+            $ref: ../schemas/Error.yaml

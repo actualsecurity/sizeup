@@ -26,6 +26,11 @@ properties:
   ack_at: {type: [number, "null"]}
   clear_by: {type: string, description: "Who gave the all clear; on an alarm the hub ended itself, why."}
   clear_at: {type: [number, "null"]}
+  ended_at:
+    type: number
+    description: >
+      When an aircraft emergency's squawk ended (source adsb), whoever had acknowledged it. Left out while it is on, on
+      every other alarm, and by an older hub.
   unconfirmed:
     type: boolean
     description: >
