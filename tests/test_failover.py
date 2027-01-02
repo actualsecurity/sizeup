@@ -189,11 +189,13 @@ def test_what_waits_comes_out_though_due_fails(hub, monkeypatch, pushed):
     carry(hub, S2, "t")
     monkeypatch.setattr(choice_mod.Choice, "due", lambda *a, **kw: 1 / 0)
     wav = b"RIFF" + b"\0" * 60
-    d = page("st-b", time.time(), 1.0)
-    got = post(hub, [dict(ev(1, "page", d), audio=base64.b64encode(wav).decode())])[1]
+    d = page("st-b", time.time(), 1.0, words="", status="pending")
+    got = post(hub, [dict(ev(1, "page", d), audio=base64.b64encode(wav).decode()),
+                     ev(2, "page_text", {**d, "raw": WORDS[1], "status": "done"})])[1]
     assert got["applied"] == 0 and not rows(hub, "pages")
     until(lambda: len(rows(hub, "pages")) == 1, 60)
-    assert hub.app.audio.get(d["id"]) == wav             # (with its sound)
+    until(lambda: len(cards(hub)) == 1)                  # (with its words ...)
+    assert hub.app.audio.get(d["id"]) == wav             # (... and its sound)
 
 
 # -- times -------------------------------------------------------------------------------------------------------------------

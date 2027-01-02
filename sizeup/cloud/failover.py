@@ -53,7 +53,7 @@ class Failover:
         self._words: OrderedDict = OrderedDict()             # page id -> (its text, the Decision, since): HubApp.page_words
         self._rows: dict[str, dict] = {}                     # Choice.table() by unit, as of the last second or change
         self._from: OrderedDict = OrderedDict()              # an applied id -> (another station, its own id there)
-        self._kept: OrderedDict = OrderedDict()              # (station, its id) -> (a page or alarm kept, when): _rescue
+        self._kept: OrderedDict = OrderedDict()              # (station, its id) -> (when, the page or alarm kept and its words): _rescue
         self._rescued: OrderedDict = OrderedDict()           # ... applied by _rescue: not again when due() works
         self._down: dict[tuple[str, str], float] = {}        # (unit, its carrier that doesn't work) -> since when
         self._bad = 0
@@ -158,11 +158,12 @@ class Failover:
     def _rescue(self) -> int:
         """The pages and emergencies that wait, as they came."""
         n = 0
-        for key, (d, at) in list(self._kept.items()):
+        for key, (at, those) in list(self._kept.items()):
             was = fence.refused()
             try:
                 if time.time() - at < RESCUE_S:
-                    self._carry_out(d)
+                    for d in those:
+                        self._carry_out(d)
                     self._rescued[key] = True
                     n += 1
                 self._kept.pop(key, None)
@@ -175,8 +176,9 @@ class Failover:
         own = d.cid or str(d.data.get("id") or "")
         key = (d.station, own)
         if d.act == KEEP:
-            if d.kind == "page" or d.kind == "alarm" or d.data.get("emergency") is True:
-                self._kept[key] = (Decision(APPLY, d.station, d.kind, d.data, audio, heard=at, cid=own), now)
+            if d.kind in ALERTS or d.data.get("emergency") is True:
+                self._kept.setdefault(key, (now, []))[1].append(
+                    Decision(APPLY, d.station, d.kind, d.data, audio, heard=at, cid=own))
         else:
             self._kept.pop(key, None)
         if d.act == APPLY and d.kind in ("page", "traffic", "alarm") and d.station != self.hub._primary.id:
