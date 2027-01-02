@@ -4,6 +4,7 @@ links over HTTP. Every id, unit and word here is made up."""
 from __future__ import annotations
 
 import base64
+import shutil
 import sqlite3
 import threading
 import time
@@ -149,25 +150,131 @@ def test_a_choice_survives_a_takeover(hub, tmp_path):
 
 # -- errors ----------------------------------------------------------------------------------------------------------------
 
+def taken(h, evs, token=B, most=5) -> tuple[dict, int]:
+    """Sent again until it is acked, as the station does: the answer, and how often it wasn't."""
+    for n in range(most):
+        code, out = post(h, evs, token=token)
+        if code == 200 and out["acked"] == evs[-1]["seq"]:
+            return out, n
+    raise AssertionError((code, out))
+
+
 def test_what_cannot_be_decided_is_applied_as_it_came(hub, monkeypatch):
     let_in(hub, ago=3600)
     both_up(hub)
     carry(hub, FG, "t")
     monkeypatch.setattr(choice_mod.Choice, "decide", lambda *a, **kw: 1 / 0)
-    now = time.time()
-    assert post(hub, [tx(1, now - 30)])[1]["applied"] == 0                          # another's ordinary traffic isn't
-    assert post(hub, [ev(2, "page", page("st-b", now - 20)), ev(3, "alarm", button("st-b", now - 10))])[1]["applied"] == 2
-    assert post(hub, [tx(1, now - 30)], token=T)[1]["applied"] == 1
+    now, got, apply = time.time(), [], hub.app.apply
+    monkeypatch.setattr(hub.app, "apply", lambda kind, d, audio=None: got.append(d["id"]) or apply(kind, d, audio))
+    evs = [ev(1, "page", page("st-b", now - 20)), ev(2, "alarm", button("st-b", now - 10))]
+    code, out = post(hub, evs)
+    assert code == 503 and got == [evs[0]["data"]["id"]]                            # at once, and not acked
+    assert taken(hub, evs)[1] == 1 and got == [e["data"]["id"] for e in evs]        # ... not for ever: once each
+    assert post(hub, [tx(3, now - 30)])[1]["applied"] == 0                          # another's ordinary traffic isn't
+    assert post(hub, [tx(1, now - 30)], token=T)[1]["applied"] == 1                 # (for a minute none is held)
     assert hub.app.hub.errors == 0 and len(rows(hub, "pages")) == 1
 
 
-def test_an_error_after_it_was_applied_rejects_nothing(hub, monkeypatch):
+def test_an_event_is_not_acked_before_its_done(hub, monkeypatch):
+    """done() fails: applied once, sent again, acked when it is noted. What came before it is acked."""
+    let_in(hub, ago=3600)
+    both_up(hub)
+    carry(hub, FG, "t")
+    now, got, fails, apply, done = time.time(), [], [1, 1], hub.app.apply, choice_mod.Choice.done
+    monkeypatch.setattr(hub.app, "apply", lambda kind, d, audio=None: got.append(d["id"]) or apply(kind, d, audio))
+
+    def broken(self, d, *a, **kw):
+        if d.data["id"] == evs[1]["data"]["id"] and fails:
+            fails.pop()
+            raise sqlite3.OperationalError("disk I/O error")
+        return done(self, d, *a, **kw)
+    monkeypatch.setattr(choice_mod.Choice, "done", broken)
+    evs = [tx(1, now - 30), tx(2, now - 20), tx(3, now - 10)]
+    code, out = post(hub, evs, token=T)
+    assert (code, out["acked"], out.get("rejected")) == (200, 1, None)
+    assert post(hub, evs, token=T)[0] == 503 and hub.app.hub._primary.seq == 1
+    out, _ = taken(hub, evs, T)
+    assert out["acked"] == 3 and not out.get("rejected") and got == [e["data"]["id"] for e in evs]
+
+
+def test_a_done_that_always_fails_stops_nothing(hub, monkeypatch):
     let_in(hub, ago=3600)
     both_up(hub)
     carry(hub, FG, "t")
     monkeypatch.setattr(choice_mod.Choice, "done", lambda *a, **kw: 1 / 0)
-    code, out = post(hub, [tx(1, time.time() - 5)], token=T)
-    assert (code, out["applied"], out["acked"], out.get("rejected")) == (200, 1, 1, None)
+    now = time.time()
+    out, n = taken(hub, [tx(1, now - 30), tx(2, now - 20)], T)
+    assert n == 2 and not out.get("rejected") and len(rows(hub, "traffic")) == 2
+
+
+@pytest.mark.parametrize("path, at", [*((p, at) for p in ("primary", "listening", "kept") for at in ("applied", "done", "cursor")),
+                                      ("rescued", "applied")])
+def test_a_hub_that_dies_loses_no_words(tmp_path, monkeypatch, path, at):
+    """The hub dies after the apply, after done() or after the cursor was written, before it answers. The next one gets
+    what wasn't acked again, and then the words: a mayday is alarmed, a page has its card, each once."""
+    h, dead, saved, noted = run(tmp_path / "one"), tmp_path / "next", [], []
+    sid, tok = ("t", T) if path == "primary" else ("st-b", B)
+    kept = path in ("kept", "rescued")
+    done, save, carry_out = choice_mod.Choice.done, h.app.hub._save_cursor, mod.Failover._carry_out
+
+    def die(now):
+        if now and not saved:                            # (what is on the disk right now)
+            saved.append(1)
+            shutil.copytree(h.dir, dead / "hub", ignore=shutil.ignore_patterns("*-shm"))
+
+    def note(self, d, *a, **kw):
+        die(at == "applied")
+        done(self, d, *a, **kw)
+        noted.append(1)
+        die(at == "done")
+
+    def cursor(me):
+        save(me)
+        die(at == "cursor" and noted)
+    try:
+        let_in(h, ago=3600)
+        both_up(h)
+        for unit in (FG, S2):
+            carry(h, unit, "t" if kept else sid)
+        until(lambda: h.app.hub.failover.carrier(FG) == ("t" if kept else sid))
+        now = time.time()                                # (on the air after the move)
+        if kept:
+            first = ev(1, "page", page(sid, now, 1.0, words="", status="pending"))
+            words = ev(2, "page_text", {**first["data"], "raw": WORDS[1], "status": "done"})
+        else:
+            first = tx(1, now)
+            first["data"].update(text="", status="pending")
+            words = ev(2, "retext", {**first["data"], "text": "mayday mayday mayday", "status": "done"})
+        if path == "rescued":
+            monkeypatch.setattr(choice_mod.Choice, "due", lambda *a, **kw: 1 / 0)
+            monkeypatch.setattr(mod.Failover, "_carry_out", lambda self, d: (carry_out(self, d), die(True)))
+        else:
+            monkeypatch.setattr(choice_mod.Choice, "done", note)
+            monkeypatch.setattr(h.app.hub, "_save_cursor", cursor)
+        assert post(h, [first], token=tok)[0] == 200
+        if kept:
+            until(lambda: noted or saved, 60)            # (it waited for the carrier's)
+            post(h, [], token=tok)
+        assert saved
+    finally:
+        h.close()
+        monkeypatch.undo()
+    h = run(dead)
+    try:
+        both_up(h)
+        until(lambda: all(h.app.hub.station(s).skew_known for s in ("t", "st-b")))
+        taken(h, [first], tok)
+        taken(h, [first, words], tok)
+        if first["type"] == "traffic":
+            until(lambda: h.app.cad.state()["alarms"]["open"], 60)
+            time.sleep(6)
+            assert len(h.app.cad.state()["alarms"]["open"]) == 1 and len(rows(h, "traffic")) == 1
+        else:
+            until(lambda: cards(h), 60)
+            time.sleep(6)
+            assert len(cards(h)) == 1 and list(rows(h, "pages")) == [first["data"]["id"]]
+    finally:
+        h.close()
 
 
 def test_a_refused_write_acks_nothing(hub, monkeypatch):

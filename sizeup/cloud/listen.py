@@ -233,6 +233,7 @@ class Listen:
             if not took_over:
                 hub._epoch(me, epoch)
                 kept = hub.failover.due(now) if on else 0
+                held = False
                 for seq, _i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                     if seq <= me.seq:
                         if on and (me.epoch, seq) in me._rejections:
@@ -240,7 +241,11 @@ class Listen:
                         continue                 # (delivered before)
                     if on and not str(ev.get("type")).startswith(SOURCE) and (
                             (t := began(ev, skew, now)) is None or t >= since):
-                        applied += hub._one(me, p, seq, _i, ev, skew, now, rejected) or 0       # (compared there too)
+                        one = hub._one(me, p, seq, _i, ev, skew, now, rejected)       # (compared there too)
+                        if one is None:
+                            held = True
+                            break                # (not acked: the station sends it again)
+                        applied += one
                         me.seq = seq
                         types[str(ev.get("type"))[:40]] = types.get(str(ev.get("type"))[:40], 0) + 1
                         continue
@@ -254,6 +259,8 @@ class Listen:
                         adapter = max(adapter or 0.0, t)
                     elif kind in COMPARED and isinstance(ev.get("data"), dict):
                         compared.append(ev)
+                if applied or kept or held:
+                    hub.app.sync()               # (before the cursor: what is acked is written)
                 try:
                     if hub.app.mdb.get(h.CURSOR_OF) == me.id:
                         hub._save_cursor(hub._primary)     # (the older builds' keys still say this one's: the primary's now)
@@ -262,12 +269,12 @@ class Listen:
                     if not on:
                         me.epoch, me.seq = was
                     raise
-                if applied or kept:
-                    hub.app.sync()
         if took_over:
             return self._as_primary("events", raw, headers, p)
-        if applied or kept:
+        if applied or kept or held:
             hub._primary.live.on_change()
+        if held and me.seq == (was[1] if was[0] == me.epoch else 0):
+            return hub._not_noted()
         with self._lock:
             c = self._counts(me.id, since)
             first = old and not c["old"]

@@ -32,6 +32,8 @@ TICK_S = 1.0
 HOLD_S, BATCH_S = 0.5, 0.1    # what waited is applied this long at a time: every second, and before a station's batch
 MORE_S = 0.1                 # ... and the rest this much later: what came meanwhile goes first
 CLOCK_WAIT_S = 15.0          # with a unit set, a station's events wait this long at most for the post that says its clock
+HELD_N, HELD_FREE_S = 3, 60.0 # an event whose done() fails is sent again this often, unacked. Then it goes, and for a minute
+                             # none is held for that: a choice.py that always fails must not stop the paging
 BAD_N = 10                   # due() failed this often in a row: what waits is given as it came
 UNCOVERED_S = 60.0           # a set unit without a working carrier this long: an alarm on Health
 RESCUE_S = 600.0             # ... of the last this long
@@ -39,6 +41,14 @@ WORDS_S = 600.0              # another copy's words wait this long at most for t
 PUSH_S = 10.0                # the channel choices looked at this often while the primary posts nothing
 SAID_S = 60.0
 ALERTS = ("page", "page_text", "alarm")
+
+
+class NotNoted(Exception):
+    """choice.py couldn't note what became of an event: it isn't acked (Hub._one), and comes again."""
+
+    def __init__(self, n: int = 0, error: Exception | None = None):
+        super().__init__("not noted")
+        self.n, self.error = n, error                        # applied (1) or not; why it couldn't be applied
 
 
 class Failover:
@@ -57,6 +67,9 @@ class Failover:
         self._from: OrderedDict = OrderedDict()              # an applied id -> (another station, its own id there)
         self._kept: OrderedDict = OrderedDict()              # (station, its id) -> (when, the page or alarm kept and its words): _rescue
         self._rescued: OrderedDict = OrderedDict()           # ... applied by _rescue: not again when due() works
+        self._undone: OrderedDict = OrderedDict()            # (station, kind, its id) -> its data: applied, and not noted
+        self._held: OrderedDict = OrderedDict()              # ... -> how often it was held back for that
+        self._free = 0.0                                     # (monotonic) until then none is
         self._down: dict[tuple[str, str], float] = {}        # (unit, its carrier that doesn't work) -> since when
         self._bad = 0
         self._more = False                                   # due() stopped at its time: there is more
@@ -122,8 +135,28 @@ class Failover:
         return now - me.unheard_since < CLOCK_WAIT_S
 
     def take(self, me, kind: str, data: dict, audio: bytes | None, at: float | None, now: float) -> int:
-        """(_ingest held) One event of a station the hub takes. -> applied (1) or not (0); raises as HubApp.apply does."""
+        """(_ingest held) One event of a station the hub takes. -> applied (1) or not (0); raises as HubApp.apply does.
+        NotNoted: it must not be acked. An event acked without its done() is one that choice.py doesn't know after a
+        takeover: a mayday in its words, sent later, would find nothing."""
         data = self.hub.app.renamed(kind, data)
+        key = (me.id, kind, str(data.get("id") or ""))
+        try:
+            n = self._take(me, kind, data, audio, at, now)
+        except NotNoted as e:
+            tries = self._held.pop(key, 0) + 1
+            if tries < HELD_N and time.monotonic() >= self._free:
+                self._held[key] = tries
+                while len(self._held) > 500:
+                    self._held.popitem(last=False)
+                raise
+            self._free = time.monotonic() + HELD_FREE_S
+            if e.error is not None:
+                raise e.error from None
+            return e.n
+        self._held.pop(key, None)
+        return n
+
+    def _take(self, me, kind: str, data: dict, audio: bytes | None, at: float | None, now: float) -> int:
         was = fence.refused()
         try:
             d = self.choice.decide(me.id, kind, data, at, now, audio)
@@ -131,10 +164,13 @@ class Failover:
             self._fenced(e, was)
             self._say("decide", f"failover: not decided ({kind}): {type(e).__name__}: as it came")
             if not self.hub.is_primary(me) and kind not in ALERTS and data.get("emergency") is not True:
-                return 0
+                raise NotNoted() from e
             d = Decision(APPLY, me.id, kind, data, audio, heard=at)
-            self._carry_out(d)
-            return 1
+            if not self._was_applied(d):
+                as_sent = dict(data)
+                self._carry_out(d)
+                self._applied(d, as_sent)
+            raise NotNoted(1) from e
         if d.act == KEEP:
             self._note(d, now, audio, at)
         return self._settle(d, now)
@@ -147,7 +183,9 @@ class Failover:
         try:
             for d in self.choice.due(now):
                 try:
-                    n += self._settle(d, now)
+                    n += self._settle(d, now, kept=True)
+                except NotNoted as e:                        # (it is given again, and is acked already)
+                    n += e.n
                 except Exception as e:  # noqa: BLE001 - tried again (Choice.done): the others go on
                     self._fenced(e, was)
                     self._say("apply", f"failover: a kept {d.kind} not applied: {type(e).__name__}")
@@ -171,7 +209,8 @@ class Failover:
             try:
                 if time.time() - at < RESCUE_S:
                     for d in those:
-                        self._carry_out(d)
+                        if not self._was_applied(d):
+                            self._carry_out(d)
                     self._rescued[key] = True
                     n += 1
                 self._kept.pop(key, None)
@@ -195,36 +234,64 @@ class Failover:
             while len(box) > n:
                 box.popitem(last=False)
 
-    def _settle(self, d: Decision, now: float) -> int:
+    def _key(self, d: Decision) -> tuple[str, str, str]:
+        return d.station, d.kind, d.cid or str(d.data.get("id") or "")
+
+    def _was_applied(self, d: Decision) -> bool:
+        """It is applied already, and only its done() is missing."""
+        return d.act == APPLY and self._undone.get(self._key(d)) == d.data
+
+    def _applied(self, d: Decision, data: dict) -> None:
+        self._undone[self._key(d)] = data
+        while len(self._undone) > 500:
+            self._undone.popitem(last=False)
+
+    def _settle(self, d: Decision, now: float, kept: bool = False) -> int:
         if d.act != KEEP:
             self._note(d, now)
-        if d.act == APPLY and d.kind in ("page", "alarm", "traffic") and self._rescued.pop((d.station, d.cid or str(d.data.get("id") or "")), None):
+        own = d.station, d.cid or str(d.data.get("id") or "")
+        if d.act == APPLY and d.kind in ("page", "alarm", "traffic") and own in self._rescued:
             self._done(d, True, now)
+            del self._rescued[own]
             return 0
         if d.act != APPLY and not (d.act == JOIN and d.better and d.audio):
             return 0
         was = fence.refused()
+        again, as_sent = self._was_applied(d), dict(d.data)
         try:
-            self._carry_out(d)
+            if not again:
+                self._carry_out(d)
         except Exception as e:  # noqa: BLE001
-            self._done(d, False, now)                        # (always: another station's copy waits for this one's done())
+            try:
+                self._done(d, False, now)                    # (always: another station's copy waits for this one's done())
+            except NotNoted as x:
+                self._fenced(e, was)
+                x.error = e
+                raise
             self._fenced(e, was)
             raise
         if fence.refused() != was or not self.hub.app._may_write_audio():
             self._done(d, False, now)
             raise fence.FencedWrite(f"not the leader: {d.kind} not settled")      # (the next hub gives it again)
+        if not again and d.act == APPLY:
+            self._applied(d, as_sent)
+        if kept and d.kind.startswith("page"):
+            self.hub.app.sync()                              # (acked long ago: nobody sends its row again)
         self._done(d, True, now)
+        self._undone.pop(self._key(d), None)
         if d.filled and d.act == APPLY and d.kind in ("page", "alarm"):
             self.log(f"failover: {d.unit}: a {d.kind} from {d.station}: {d.why}" + (" (may be a repeat)" if d.maybe else ""))
         return int(d.act == APPLY)
 
     def _done(self, d: Decision, ok: bool, now: float) -> None:
+        """NotNoted: it couldn't be noted."""
         was = fence.refused()
         try:
             self.choice.done(d, ok, now)
-        except Exception as e:  # noqa: BLE001 - it is applied all the same
+        except Exception as e:  # noqa: BLE001
             self._fenced(e, was)
-            self._say("done", f"failover: an applied {d.kind} not noted: {type(e).__name__}")
+            self._say("done", f"failover: {d.kind} not noted: {type(e).__name__}")
+            raise NotNoted(int(ok and d.act == APPLY)) from e
 
     def _carry_out(self, d: Decision) -> None:
         app = self.hub.app

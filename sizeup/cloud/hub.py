@@ -125,7 +125,7 @@ from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.choice import PART_S
 from sizeup.cloud.compare import Compare
 from sizeup.cloud.cutoff import CutOff
-from sizeup.cloud.failover import Failover
+from sizeup.cloud.failover import Failover, NotNoted
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
 from sizeup.cloud.listen import COMPARED, Listen, began
@@ -1538,6 +1538,7 @@ class Hub:
             n, kept = 0, self.failover.due(now) if self.failover.on() else 0
             if before is not None:
                 before = self.stations.primary_sent(me.id, self._own_ids(events, before, skew, now))
+            first, held = me.seq, False
             for seq, i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                 if seq <= me.seq:
                     # delivered before (the station retried): already applied. One it couldn't apply is listed again
@@ -1552,23 +1553,32 @@ class Hub:
                     continue
                 one = self._one(me, p, seq, i, ev, skew, now, rejected)
                 if one is None:
+                    held = str(ev.get("type")) not in SOURCE_KINDS
                     break                      # not acked: the station sends it again
                 n += one
                 me.seq = seq
+            if n or kept or held:
+                self.app.sync()                # (before the cursor: what is acked is written)
             self._save_cursor(me)
             if old:
                 me.old += old
                 self.log(f"hub: station {me.id}: {old} event(s) from before it was the hub's station dropped "
                          f"({me.old} so far)")
-            if n or kept:
-                self.app.sync()
+            if n or kept or held:
                 me.live.on_change()         # push the display now, not on its next second
+            if held and me.seq == first:
+                return self._not_noted()
             return _json(200, {"ok": True, "acked": me.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
+
+    @staticmethod
+    def _not_noted() -> tuple[int, bytes, str]:
+        """Its first event must come again: in a second or two, not at once."""
+        return _json(503, {"error": "not noted yet: send it again"})
 
     def _one(self, me: StationState, p: Principal | None, seq: int, i: int, ev: dict, skew: float | None, now: float,
              rejected: list) -> int | None:
-        """(_ingest held) One event of a batch: applied (1) or not (0), one it couldn't apply listed in `rejected`. None: a
-        source_event to be sent again. FencedWrite: neither it nor anything after it is acked."""
+        """(_ingest held) One event of a batch: applied (1) or not (0), one it couldn't apply listed in `rejected`. None: to be
+        sent again (a source_event; one that failover.py couldn't note). FencedWrite: neither it nor anything after it is acked."""
         n = 0
         kind = str(ev.get("type"))
         refused = fence_mod.refused()
@@ -1590,6 +1600,8 @@ class Hub:
                 self.app.apply(kind, data, audio)
                 n = 1
             self.compare(me, kind, data, audio)
+        except NotNoted:
+            return None                # not acked: the station sends it again
         except Exception as e:  # one bad event must not block the ones behind it
             if isinstance(e, fence_mod.FencedWrite) or fence_mod.refused() != refused:
                 raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked") from e
