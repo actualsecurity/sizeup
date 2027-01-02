@@ -168,6 +168,8 @@ class Policy:
                 pass                              # never pushed (held, quiet): an update may push it now
             elif before is None or not escalated(before, ev):
                 return Decision(ev.mode, False, "", prio)
+            elif kind_rose(before, ev):
+                repush = True                     # (#1759: a more serious kind alerts once, whatever the limits)
             elif ev.push_count > self.cfg["max_repush"]:
                 return Decision(ev.mode, False, "merged", prio)
             elif now - ev.pushed_at < self.cfg["repush_min"] * 60 and not self.place_found(before, ev, now):
@@ -207,6 +209,42 @@ class Policy:
             return []
         out, self.held, self.digest_at = self.held, [], now
         return out
+
+
+def join_kind(ev: Event, kind: str, score: float, priority: int, source: str, at: float, lead: bool = False) -> None:
+    """A kind joins an event (#1759): the one place. Whatever saw it (a radio row, another feed): its own score, source
+    and time go into Event.parts. lead: it is the event's category from now (the caller decides: seriousness, its
+    gates); the one that led stays beside it."""
+    parts = dict(ev.parts) or {ev.category: {"score": ev.what_score, "priority": ev.priority, "source": ev.source_key,
+                                             "at": ev.first_at}}
+    had = parts.get(kind)
+    parts[kind] = {"score": round(max(score, had["score"] if had else 0.0), 4), "priority": priority,
+                   "source": had["source"] if had else source, "at": had["at"] if had else at}
+    ev.parts = parts
+    if lead and kind != ev.category:
+        ev.category, ev.priority = kind, priority
+    recombine(ev)
+
+
+def recombine(ev: Event) -> None:
+    """also, what_score and level from Event.parts. Independent sources combine (noisy-OR, as the rules do). One
+    source's kinds are not independent: it counts once, and the lead's own source by the lead's score."""
+    ev.also = sorted((k for k in ev.parts if k != ev.category), key=lambda k: -ev.parts[k]["priority"])
+    by: dict[str, float] = {}
+    for p in ev.parts.values():
+        by[p["source"]] = max(by.get(p["source"], 0.0), p["score"])
+    top = ev.parts[ev.category]
+    by[top["source"]] = top["score"]
+    miss = 1.0
+    for v in by.values():
+        miss *= 1.0 - min(1.0, v)
+    ev.what_score = round(1.0 - miss, 4)
+    ev.level = level(ev.what_score)
+
+
+def kind_rose(before: Event, ev: Event) -> bool:
+    """A more serious kind took the event's lead, the old one kept beside it (#1759)."""
+    return before.category != ev.category and before.category in ev.also and ev.priority > before.priority
 
 
 def escalated(before: Event, ev: Event) -> bool:

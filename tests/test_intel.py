@@ -635,7 +635,7 @@ def test_replay_reads_a_read_only_database_and_writes_nothing(tmp_path, monkeypa
                    "VALUES ('x', 'y', 1, 1, 'c', 'p', 0)")
     ro.close()
     assert e.policy.cfg["per_hour"] == 3
-    assert len({ev.id for ev, _c in sink.events}) == len(TRIGGER)
+    assert len({ev.id for ev, _c in sink.events}) == len(TRIGGER) - 1    # the barricade joins the smoke's address (#1759)
     assert sum(d.would_push for _e, d in sink.pushes) == 3            # 400 s apart: the snapshot's 3 an hour
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
 

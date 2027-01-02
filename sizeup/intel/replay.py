@@ -436,17 +436,19 @@ def metrics(run: Run, incidents: list[dict] | None = None, categories: dict | No
         lb = labelled.get(e.get("id"), {})
         label = lb.get("label")
         rule_ids = {str(r[0] if isinstance(r, (list, tuple)) else r) for r in (e.get("rules") or [])}
-        c = per_cat[str(e.get("category"))]
-        c["events"] += 1
-        c["pushes"] += pushed
+        cats = [per_cat[str(k)] for k in (e.get("category"), *(e.get("also") or []))]      # each kind of it (#1759)
+        for c in cats:
+            c["events"] += 1
+            c["pushes"] += pushed
         for rid in rule_ids:
             per_rule[rid]["events"] += 1
             per_rule[rid]["pushes"] += pushed
         if label in LABELLED:
-            c["labelled"] += 1
-            c["right"] += label in WHAT_RIGHT
-            c["tp"] += label == "tp"
-            c["false_place"] += label == "false_place"
+            for c in cats:
+                c["labelled"] += 1
+                c["right"] += label in WHAT_RIGHT
+                c["tp"] += label == "tp"
+                c["false_place"] += label == "false_place"
             for rid in rule_ids:
                 per_rule[rid]["labelled"] += 1
                 per_rule[rid]["right"] += label in WHAT_RIGHT
@@ -529,6 +531,11 @@ def _round(x):
     return None if x is None else round(x, 3)
 
 
+def _keys(e: dict) -> list[tuple]:
+    """_key for each kind of the event (#1759): a joined kind is still found."""
+    return [_key({**e, "category": k}) for k in (e.get("category"), *(e.get("also") or []))]
+
+
 def _key(e: dict) -> tuple:
     """An event's identity across two rule sets: its category and its earliest transmission."""
     tids = sorted(e.get("traffic_ids") or [])
@@ -536,7 +543,7 @@ def _key(e: dict) -> tuple:
 
 
 def event_keys(run: Run, pushed: bool = False) -> set[tuple]:
-    return {_key(e) for e in run.rec.events.values() if not pushed or run.rec.would_push(str(e.get("id")))}
+    return {k for e in run.rec.events.values() if not pushed or run.rec.would_push(str(e.get("id"))) for k in _keys(e)}
 
 
 def diff(a: Run, b: Run, ma: dict, mb: dict) -> dict:

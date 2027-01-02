@@ -29,6 +29,7 @@ from typing import NamedTuple
 from urllib.parse import unquote
 
 from sizeup import context_bundle, radionames, rbac, sourcekeys
+from sizeup.intel.push import also_labels
 from sizeup.push import service as push_service
 
 from . import audio
@@ -141,12 +142,14 @@ def intel_where(r: dict) -> str:
     return where_text(SimpleNamespace(**{**r, "confirmed": bool(r["confirmed"])})) if r["precision"] != "none" else ""
 
 
-def intel_row(r: dict, name: str, what: str, status: str, ended_at, call, near) -> dict:
+def intel_row(r: dict, name: str, what: str, status: str, ended_at, call, near, also_words=()) -> dict:
     """r: SqlEvents.told's. The pack's and the category's names, the town, the place. call: the one made from it; near: ours
     at its place, which takes nothing over (_call's, _near's)."""
-    return _row(f"{INTEL}:{r['id']}", "intel", r["category"], name, _join(name, what, r["town"]),
+    also = _json(r.get("also"), [])                  # (#1759: the other kinds of the same job)
+    return _row(f"{INTEL}:{r['id']}", "intel", r["category"], name, _join(name, what, *also_words, r["town"]),
                 _join(intel_where(r) or "Location not heard", _plane(_json(r["aircraft"], {}))), r, r["first_at"], status, ended_at,
-                call, {"near_incident_id": sid(near)} if near and near != call else {})
+                call, {**({"also": [str(k) for k in also]} if also else {}),
+                       **({"near_incident_id": sid(near)} if near and near != call else {})})
 
 
 # -- the detail ---------------------------------------------------------------------------------------------------------
@@ -356,13 +359,15 @@ class Prealerts:
         def make(r: dict) -> tuple[dict, float | None]:
             status = "expired" if r["status"] == "open" and r["until"] <= now else r["status"]
             ended_at = min(r["updated_at"], r["until"]) if status != "expired" else r["until"]
-            name, what = intel_words(self._cad.intel.pack(r["pack"]), r)
+            pack = self._cad.intel.pack(r["pack"])
+            name, what = intel_words(pack, r)
+            also = also_labels(pack, _json(r.get("also"), []))
             call = _call(r["incident_id"], status, calls)
             near = _near(r["near_incident"], status, calls) if r["fd"] != "cleared" else None     # (cleared before it: not it)
-            key, made_of = f"{INTEL}:{r['id']}", (r, status, name, what, call, near)
+            key, made_of = f"{INTEL}:{r['id']}", (r, status, name, what, call, near, also)
             hit = self._made.get(key)
             if hit is None or hit[0] != made_of:
-                hit = self._made[key] = (made_of, intel_row(r, name, what, status, ended_at, call, near))
+                hit = self._made[key] = (made_of, intel_row(r, name, what, status, ended_at, call, near, also))
             return hit[1], r["until"] if status == "open" else None
         return self._each(INTEL, rows, make)
 

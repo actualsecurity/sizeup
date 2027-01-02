@@ -113,7 +113,8 @@ def test_rows_read_twenty_minutes_and_three_hours_late_are_kept_at_log_never_pus
         assert pushed(sink) == [] and e.stale == 1
         e.feed(row("n", FD, t + 40))                                   # read at the same time as its neighbour ...
         [fc] = e.feed(row("m", SMELL, t + 30))
-        assert sorted(fc.traffic_ids) == ["m", "n"] and fc.suppressed == "late"   # ... and scored with it
+        assert {"m", "n"} <= set(fc.traffic_ids) and fc.suppressed == "late"      # ... and scored with it,
+        assert (fc.category, fc.also) == ("weapons", ["fire_call"])               # one job at that address (#1759)
         clock.t += 60                                                  # fresh words now: a push of its own
         assert e.feed(row("f", "respond to 100 Example Ave, male with a gun", clock.t - 5)) and len(pushed(sink)) == 1
 

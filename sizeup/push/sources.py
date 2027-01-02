@@ -687,8 +687,8 @@ def radio(cad, now: float, since: float) -> list[Alert]:
     intel = getattr(cad, "intel", None)
     if intel is None or not cad.store.one("SELECT 1 AS x FROM sqlite_master WHERE name = 'intel_events'"):
         return []
-    from sizeup.intel.push import category_label, where_text
-    rows = cad.store.q("SELECT id, pack, category, precision, label_full, town, basis, confirmed, pushed_at, "
+    from sizeup.intel.push import also_labels, category_label, where_text
+    rows = cad.store.q("SELECT id, pack, category, also, precision, label_full, town, basis, confirmed, pushed_at, "
                        "push_count, first_at, last_at FROM intel_events WHERE pushed_at >= ? OR "
                        "(pushed_at IS NULL AND suppressed = 'unsent' AND last_at >= ?)", (since, since))
     out = []
@@ -696,7 +696,11 @@ def radio(cad, now: float, since: float) -> list[Alert]:
         pack = intel.pack(r["pack"])
         label = pack.label if pack else ""
         cat = category_label((pack.category(r["category"]) if pack else None) or {}, label, r["category"])
-        title = " · ".join(x for x in (label, cat, r["town"]) if x)
+        try:
+            also = also_labels(pack, json.loads(r["also"] or "[]"))       # (#1759)
+        except (ValueError, TypeError):
+            also = []
+        title = " · ".join(x for x in (label, cat, *also, r["town"]) if x)
         ev = SimpleNamespace(**{**r, "confirmed": bool(r["confirmed"])})
         where = where_text(ev) if r["precision"] != "none" else ""
         out.append(Alert(f"radio:{r['id']}", "radio", _line(title, TITLE_MAX),

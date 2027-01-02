@@ -78,6 +78,9 @@ class Event:
     domain: str = "police"
     pack: str = ""
     category: str = ""
+    also: list = field(default_factory=list)           # other categories of the same job (#1759, engine.py: "One job,
+                                       # one pre-alert"); category is the most serious
+    parts: dict = field(default_factory=dict)          # when also: {category: {score, priority, source, at}}
     subject: str = ""                  # the dedup key: pack:category:place, else pack:category:source
     source_key: str = ""
     system: str = ""

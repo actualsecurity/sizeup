@@ -41,7 +41,7 @@ from sizeup.intel import rules as rules_mod
 from sizeup.intel.airport import shown as air_shown
 from sizeup.intel.events import VERDICTS, VOTE_PAIRS
 from sizeup.intel.model import MODES, shown_place, talkers_of
-from sizeup.intel.push import category_label
+from sizeup.intel.push import category_label, also_labels
 
 SECTIONS = ("intel", "intel_packs", "intel_rules")
 LIST_S = 24 * 3600
@@ -264,6 +264,7 @@ class IntelAdmin:
         label = category_label(cat, p.label if p else "", e["category"])     # beside its pack's label: never twice
         return {"id": e["id"], "domain": e["domain"], "pack": e["pack"], "pack_label": p.label if p else e["pack"],
                 "category": e["category"], "label": label, "tag": cat.get("tag") or "",
+                **({"also": also_labels(p, e["also"])} if e.get("also") else {}),     # (#1759: their words)
                 "safety": bool(cat.get("safety")), "subject": e["subject"], "source_key": e["source_key"],
                 "first_at": e["first_at"], "last_at": e["last_at"], "until": e["until"], "status": e["status"],
                 "what": e["what_score"], "level": e["level"], "where": e["where_score"], "precision": e["precision"],

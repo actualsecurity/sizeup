@@ -8,6 +8,7 @@ properties:
   id: {type: string, description: "The id of its alert (PushPayload `id`): aircraft:12, radio:45. GET /api/v1/prealerts/{id} has the rest."}
   source: {type: string, description: "airport or intel. Clients must tolerate a value they do not know."}
   kind: {type: string, description: "What it is, as a code of the hub's (alert_level, squawk, emergency, crash ...): for a symbol, never for words. Clients must tolerate a value they do not know."}
+  also: {type: array, items: {type: string}, description: "Radio intel: the other kinds of the same job, as codes like `kind`, which is the most serious (#1759); `title` names them all. The `id` stays when a kind is added or a more serious one becomes `kind`. Left out when there is none."}
   source_name: {type: string, description: "Who it is from, to show: 60 Control, HPN ATC, ADS-B, the radio group's name."}
   title: {type: string, description: "To show: HPN Alert 1 · standby."}
   about: {type: string, description: "One line of what it is about, to show; empty when nothing more is known."}
