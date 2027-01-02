@@ -2825,6 +2825,12 @@ page naming the rig since), the rig is assumed: the console and the app draw it 
 (`schemas/Assignment.yaml`, wherever a call is served: list, snapshot, detail, changes) and a unit of the board
 (`schemas/Unit.yaml`) then carry `assumed: true`; the field is left out otherwise, and on a cleared row. The hub has one
 rule for it (`assumed()` in `sizeup/cad/store.py`), the console's; the app never works it out from times or statuses.
+
+**Rigs in quarters (#1752).** A unit in `GET /api/v1/units` and the snapshot, and a unit still on a call, carry optional
+`quarters`: true (in quarters), false (not), absent (not known: never read as false). One rule, the website's
+(`quarters_of()` in `sizeup/cad/mapview.py`): from the position the rig reports, within 150 m of its firehouse and under
+2 m/s; a rig sent to a call that reports a position is never in quarters. Without a position it is absent. It is not part
+of a unit's or a call's `rev` (the list's ETag does change with it): take it from each fetch.
 It is under the call's and the unit's `rev`, and the change stream announces both when it changes. Neither the alert's
 words nor the push payload changes, and the lock screen card is not asked to mark these rigs.
 

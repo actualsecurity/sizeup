@@ -1200,6 +1200,21 @@ class Cad:
                                        if not mapview.is_placeholder(r["unit"], self.lists)])
         return self._parked_rows[1]
 
+    def quarters(self) -> dict[str, bool]:
+        """unit id -> in quarters or not, for the units it is known of (mapview.quarters_of): the app's units (#1752)."""
+        pos = self._positions(self.clock())
+        if not pos:
+            return {}
+        by_name = {f["name"]: f for f in self.firehouses}
+        out = {}
+        for u in self.store.units():
+            station = by_name.get(u.get("station") or "")
+            known = mapview.quarters_of(mapview.look_of(self.lists.role(u["status"])), station and list(station["ll"]),
+                                        pos.get(u["name"]))
+            if known is not None:
+                out[str(u["id"])] = known
+        return out
+
     def map_places(self) -> list[dict]:
         """The maps' unit markers for the app (GET /api/v1/rigs), and nothing written: state() keys addresses and
         decorates calls as it builds, which a phone asking every few seconds must not do. Where state["map"] has a rig,

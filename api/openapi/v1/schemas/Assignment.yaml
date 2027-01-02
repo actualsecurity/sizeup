@@ -18,6 +18,10 @@ properties:
   enroute_at: {type: [number, "null"]}
   onscene_at: {type: [number, "null"]}
   cleared_at: {type: [number, "null"]}
+  quarters:
+    type: boolean
+    description: >
+      As a Unit's `quarters`, for a rig still on the call. Left out when not known, on a cleared row and by an older hub.
   assumed:
     type: boolean
     description: >

@@ -369,6 +369,20 @@ def _released_with(unit: dict, clear: dict) -> bool:
     return _num(at) and abs(at - clear["cleared_at"]) <= QUARTERS_GRACE_S
 
 
+def quarters_of(look: str, home, fix) -> bool | None:
+    """Whether a rig is in quarters, by its live fix: the one rule, for the website's markers and the app's units (#1752).
+
+    look: look_of(its status's role); home: its firehouse's [lon, lat] or None; fix: a fresh_position() or None.
+    None: not known (no fix, or no firehouse). A rig sent to a call that reports its position is never in quarters (it
+    is drawn), nor one still moving near its firehouse."""
+    if home is None or not fix:
+        return None
+    if look not in ("available", "oos"):
+        return False
+    return (eta.haversine_km([fix["lon"], fix["lat"]], home) <= AT_HOME_KM
+            and not (fix.get("speed") or 0) >= QUARTERS_STILL_MS)
+
+
 def place(unit: dict, role: str, station: dict | None = None, incident: dict | None = None,
           position: dict | None = None, now: float = 0.0, fire: bool | None = None,
           clear: dict | None = None, params: eta.Params | None = None, lists=None) -> dict | None:
@@ -388,7 +402,7 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
     also has returning_from (the call's number), return_ll (the call's point) and cleared_at (routes.py: its way home
     by road, #453); a "position"
     one also has its fix's at, age (s), stale, and heading / speed / source when the fix has them, and run (true)
-    while responding or returning, and quarters (true) when an available or out of service rig stands at its own firehouse."""
+    while responding or returning, and quarters (quarters_of) when it has a firehouse."""
     if is_placeholder(unit, lists):
         return None                                  # a department placeholder (DPT239): not apparatus, never drawn
     fire = is_fire(unit) if fire is None else fire
@@ -414,10 +428,9 @@ def place(unit: dict, role: str, station: dict | None = None, incident: dict | N
             extra["age"] = round(max(0.0, now - fix["at"]), 1)
         if look == "responding" or (look == "available" and loc["on_road"]):
             extra["run"] = True                          # #1661: responding or returning: fire engine red on the maps
-        # #1752: in quarters (not drawn there): an available or out of service rig standing at its own firehouse
-        # (AT_HOME_KM). A sent rig we see is always drawn, and one still moving near the firehouse isn't in yet
-        if not loc["on_road"] and look in ("available", "oos") and not (fix.get("speed") or 0) >= QUARTERS_STILL_MS:
-            extra["quarters"] = True
+        quarters = quarters_of(look, loc.get("home"), fix)
+        if quarters is not None:
+            extra["quarters"] = quarters                 # #1752: true: in quarters, not drawn there
         return dict(spec, place="position", group=f"unit:{unit['name']}", lon=loc["ll"][0], lat=loc["ll"][1],
                     line_to=inc_ll if going else None, at=fix["at"], stale=stale_position(fix, now), **extra)
     if incident is not None and inc_ll is not None and not held and (role == "onscene" or station is None or not fire):
