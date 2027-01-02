@@ -54,6 +54,10 @@ paths:
     $ref: ./paths/map-firehouses.yaml
   /api/v1/map/sites:
     $ref: ./paths/map-sites.yaml
+  /api/v1/map/layers:
+    $ref: ./paths/map-layers.yaml
+  /api/v1/map/layers/{key}:
+    $ref: ./paths/map-layer.yaml
   /api/v1/channels:
     $ref: ./paths/channels.yaml
   /api/v1/channels/{key}/recordings:

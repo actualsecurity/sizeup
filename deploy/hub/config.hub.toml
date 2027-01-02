@@ -150,7 +150,7 @@ critical_alerts = false
 # pull request that finishes the feature. They join the list in SIZEUP_MOBILE_FEATURES once "auth" is in it; "-name"
 # there switches one off without a release. A feature held back has its reason here:
 #   map_base: its file must be built first, and every phone in use needs app version 62
-features_on = ["map_outlines", "map_objects"]
+features_on = ["map_outlines", "map_objects", "map_layers"]
 # max_requests = 8
 # max_streams = 128
 # The app's sign-in (#558, docs/mobile-api.md section 3.3): needs `enabled = true`, `features = ["auth"]` and a token key,

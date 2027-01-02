@@ -1,0 +1,26 @@
+type: object
+required: [layers]
+properties:
+  layers:
+    type: array
+    description: In the order to offer them.
+    items:
+      type: object
+      required: [key, name, group, shape, icon, color, count, version, data_date, data_year, fetched_at, credit]
+      properties:
+        key: {type: string, description: "A key the app does not know is left out."}
+        name: {type: string, description: "As the web map has it."}
+        group: {type: string, description: "As the web map groups it."}
+        shape: {type: string, description: "point | area; a layer of a shape the app does not know is left out."}
+        icon: {type: string, description: "The web map's mark (hospital, nursing-home, school, petroleum, train); \"\": none."}
+        color: {type: string, description: "The web's color by name (ok, warn, err, text-2); an unknown one: any neutral."}
+        count: {type: integer}
+        version: {type: string, pattern: "^[0-9a-f]{16}$", description: "Of the points or outlines alone."}
+        data_date:
+          type: [string, "null"]
+          description: >
+            The date the county states for the data, in its words ("NYS DOH, Sept 2020"). It is the data's, not the hub's:
+            some of it is years old. Null where none is stated.
+        data_year: {type: [integer, "null"], description: "The year of `data_date`, to show under the layer's name."}
+        fetched_at: {type: number, description: "When the hub last read its copy from the county: not the data's date."}
+        credit: {type: string, description: "Shown with the layer."}
