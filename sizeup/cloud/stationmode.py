@@ -41,6 +41,7 @@ from sizeup.cloud.station import StationLink
 from sizeup.config import hub_url_problem
 
 SECURITY = "/usr/bin/security"
+PAGE_STUCK_S = 600.0      # a page on the air longer than this is stuck: it holds no update
 DISPATCH_S = 300.0        # an emergency event of ours this new: its dispatch is under way (no update restarts the station)
 RUN = subprocess.run              # tests replace this: no test ever reads the real Keychain
 # name -> (environment variable, Config field with the config file's value, Config field with the Keychain service)
@@ -86,7 +87,11 @@ def station_hold(app, unread: list | None = None) -> dict:
         unread.append("pages")
         pages = []
     held = getattr(getattr(app, "pagehold", None), "held", None) or {}
-    chans = sorted({str(p.get("channel") or "?") for p in pages} | {str(k) for k in held})
+    now = time.time()
+    on = [(str(p.get("channel") or "?"), p.get("started")) for p in pages]
+    on += [(str(k), getattr(v[0], "start", None) if isinstance(v, tuple) else None) for k, v in held.items()]
+    chans = sorted({c for c, t in on if not (isinstance(t, (int, float)) and now - t > PAGE_STUCK_S)})
+    stuck = sorted({c for c, _ in on} - set(chans))
     if chans:
         hard.append("page on " + ", ".join(chans))
     age = dispatched_ago(app, unread)
@@ -130,7 +135,8 @@ def station_hold(app, unread: list | None = None) -> dict:
     rerun = len(set(getattr(app, "_rerun_ids", ()) or ()) - set(getattr(app, "_catchup_ids", ()) or ()))
     if rerun:
         said.append(f"{rerun} re-run(s) pending")
-    return {"hard": hard, "stt": int(n) + rerun, "said": said}
+    return {"hard": hard, "stt": int(n) + rerun, "said": said,
+            **({"stuck": [f"a page on {c} (on the air over {PAGE_STUCK_S / 60:.0f} min)" for c in stuck]} if stuck else {})}
 
 def dispatched_ago(app, unread: list | None = None) -> float | None:
     """Seconds since the newest emergency event still open was created, within DISPATCH_S (None: none). (The station's
@@ -384,9 +390,13 @@ class StationMode:
                     "update": dict(self.updates.status(), **self.update_hold())}
 
     def update_hold(self) -> dict:
-        """{busy: the text (an updater from before "hold" waits on it), hold: station_hold()}."""
+        """{busy: the text (an updater from before "hold" waits on it), hold: station_hold() and what the hub says of
+        our open calls (StationLink.calls_word; nothing while the link can't run at all: no token, no address)}."""
         h = station_hold(self.app)
-        return {"busy": ", ".join(h["hard"] + h["said"]), "hold": {"hard": h["hard"], "stt": h["stt"]}}
+        word = getattr(getattr(self, "link", None), "calls_word", None) if not getattr(self, "problem", "") else None
+        return {"busy": ", ".join(h["hard"] + h["said"]),
+                "hold": {"hard": h["hard"], "stt": h["stt"], **({"stuck": h["stuck"]} if "stuck" in h else {}),
+                         **(word() if word else {})}}
 
     def hold(self) -> dict:
         return station_hold(self.app)

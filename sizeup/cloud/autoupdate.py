@@ -27,16 +27,23 @@ side by side: the new release is built and checked next to the running one, then
                   "hold"): one switch per burst of hub deploys, never mid-page. In order:
                     settle  the hub's build held still SETTLE_S (a newer one meanwhile: that one is staged and
                             waited for instead, the older one never switched to: "N hub builds in between skipped")
+                    call    no call of ours is open (the hub's count, "open_calls" in its answers; no count for a
+                            while: waited for UNKNOWN_MAX_S at most)
                     busy    nothing the station would cut off: a page coming in or held for its continuation, an
                             emergency event of ours dispatched in the last few minutes, an emergency window, a
                             carrier open, someone talking, a page / Fire-EMS clip waiting for speech-to-text
                     stt     few transcriptions waiting (STT_FEW: 5 at first, more the longer it has waited)
                   CEILING_S behind the hub: no more settling or waiting for a short queue, and no chasing a newer
-                  hub build (the staged one goes; the newer one after it); "busy" then holds it QUIET_MAX_S more at
-                  most (from the ceiling, or from the start of this wait if it got here later), then it goes anyway.
+                  hub build (the staged one goes; the newer one after it); radio traffic alone then holds it QUIET_MAX_S
+                  from when that traffic began, then it goes anyway. A page being received and an open call (the hub
+                  says which count) hold it past that; a page on the air 10 min is stuck and doesn't. A fix (urgent, or
+                  the hub went back to an older build) waits FIX_MAX_S for them, then for a moment without a page,
+                  QUIET_MAX_S more at most. After an hour of a call the run ends (its unit's time limit) and the
+                  timer's next one waits on; an adapter's change ends its run at once. What it waits for is on Health
+                  and in `autoupdate status`; the hub's status and the result line say only "a quiet moment".
                   sizeup-station autoupdate off while it waits: nothing switches (looked at each poll). Urgent (sizeup-station autoupdate now, or a commit
-                  since the running build with a "Station-Update: now" line): no settling, no queue, "busy" holds it
-                  QUIET_MAX_S at most. Each reason is said once in the journal, then every NOTE_S (state.json:
+                  since the running build with a "Station-Update: now" line): no settling, no queue, radio traffic holds
+                  it QUIET_MAX_S at most; the person's "now" goes past an open call at once. Each reason is said once in the journal, then every NOTE_S (state.json:
                   state "deferred", "hold", shown as "staged, switching by HH:MM" on the station's Hub row and the
                   hub, which the deploy check accepts); the result line says what it
                   waited for, why it went and what was in flight at the switch. Clips still waiting for
@@ -119,7 +126,10 @@ TURN_LATE_S = 6 * 3600.0   # behind for this long and still waiting for its turn
 PASS_AGAIN_S, PASS_LEFT_S = 60.0, 2700.0       # a pass for the builds: asked for this often at most, with less than this left
 NO_PASS_S = 3600.0         # ... this often from a hub that has none to give
 WANT_MAX_AGE_S = 3600.0    # an older want (the hub out of reach): ignored
-QUIET_MAX_S = 300.0        # urgent or past the ceiling: a page / carrier / dispatch holds it this long at most
+QUIET_MAX_S = 300.0        # urgent or past the ceiling: radio chatter holds it this long at most (a page or an open call: no such end)
+FIX_MAX_S = 600.0          # a fix (an urgent build, the hub gone back) waits this long for a page or an open call, in all
+NO_WORD_S = 120.0          # the station silent: its last word on a page or an open call stands this long
+UNKNOWN_MAX_S = 3600.0     # no count of open calls from the hub (the station says for how long): waited for this long at most
 QUIET_POLL_S = 5.0
 SETTLE_S = 600.0           # the hub's build held still this long before the switch: a burst of deploys, one restart
 SETTLE_POLL_S = 15.0       # (settling: the want file is looked at this often)
@@ -424,31 +434,57 @@ def hold_of(upd: dict | None) -> dict:
     h = upd.get("hold")
     if not isinstance(h, dict):
         return {"hard": [busy] if busy else [], "stt": 0, "text": busy}
-    n = h.get("stt")
-    return {"hard": [str(x)[:120] for x in (h.get("hard") or []) if x][:10],
-            "stt": int(n) if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else 0, "text": busy}
+    n, calls = h.get("stt"), h.get("calls")
+    out = {"hard": [str(x)[:120] for x in (h.get("hard") or []) if x][:10],
+           "stt": int(n) if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else 0, "text": busy}
+    if isinstance(calls, int) and not isinstance(calls, bool):       # (none: the station doesn't know)
+        out["calls"] = max(0, calls)
+    unknown = h.get("calls_unknown_s")
+    if isinstance(unknown, (int, float)) and not isinstance(unknown, bool):
+        out["calls_unknown_s"] = max(0, unknown)
+    if isinstance(h.get("stuck"), list) and h["stuck"]:
+        out["stuck"] = [str(x)[:120] for x in h["stuck"]][:10]
+    return out
 
 
 def moment(now: float, seen: float, behind: float, hold: dict, urgent_at: float | None = None, *,
-           start: float | None = None, settle_s: float = SETTLE_S, ceiling_s: float = CEILING_S,
-           quiet_max_s: float = QUIET_MAX_S, few: tuple = STT_FEW) -> tuple[str, str]:
+           settle_s: float = SETTLE_S, ceiling_s: float = CEILING_S, quiet_max_s: float = QUIET_MAX_S,
+           few: tuple = STT_FEW, asked_at: float | None = None, fix_at: float | None = None,
+           traffic_at: float | None = None, fix_max_s: float = FIX_MAX_S) -> tuple[str, str]:
     """Switch now? ("", why it goes) or (phase, why it waits): "settle" (the hub's build, seen at `seen`, hasn't held
-    still settle_s), "busy" (hold["hard"]: a page, a dispatch, a carrier, someone talking), "stt" (more transcriptions
-    waiting than STT_FEW allows yet). behind: since when the station has been behind the hub; past ceiling_s neither
-    settling nor the queue holds it, and "busy" quiet_max_s more at most, counted from the ceiling or from `start`
-    (when this wait began), whichever is later: a station that gets here already late (a long build, a retried stage,
-    a build that failed before) still never switches mid-page at once. urgent_at: since when it is urgent (no
-    settling, no queue, "busy" quiet_max_s at most)."""
+    still settle_s), "call" (hold["calls"]: a call of ours is open; or, for UNKNOWN_MAX_S, the hub hasn't said), "busy"
+    (hold["hard"]: a page, a dispatch, a carrier, someone talking), "stt" (more transcriptions waiting than STT_FEW
+    allows yet). behind: since when the station has been behind the hub; past ceiling_s neither settling nor the queue
+    holds it. urgent_at: since when it is urgent (no settling, no queue). Past the ceiling or urgent, radio traffic
+    alone holds it quiet_max_s from when that traffic began (traffic_at); a page and an open call are not overruled that
+    way. fix_at: since when a fix waits (an urgent build, the hub gone back): after fix_max_s no call holds it, and a
+    page quiet_max_s more. asked_at: since when a person asked for now: no call holds it, a page or carrier quiet_max_s."""
     hard = [h for h in hold.get("hard") or [] if h]
     stt = int(hold.get("stt") or 0)
     late = now - behind >= ceiling_s
     if urgent_at is None and not late and now - seen < settle_s:
         return "settle", f"the hub's build is {_mins(now - seen)} old: switching once it has held still {_mins(settle_s)}"
+    if asked_at is None:
+        page = any(h.startswith("page on ") for h in hard)
+        if fix_at is not None and now - fix_at >= fix_max_s:
+            if page and now - fix_at < fix_max_s + quiet_max_s:
+                return "busy", ", ".join(hard)
+            return "", f"a fix has waited {_mins(now - fix_at)}: switching" + (f" with {', '.join(hard)}" if hard else "")
+        if hold.get("calls"):
+            return "call", "an open call of ours"
+        unknown = hold.get("calls_unknown_s")
+        if "calls" not in hold and unknown is not None and unknown < UNKNOWN_MAX_S:
+            return "call", "no word from the hub on open calls"
+        if page:
+            return "busy", ", ".join(hard)
     if hard:
-        since = urgent_at if urgent_at is not None else max(behind + ceiling_s, start or 0.0) if late else None
+        since = asked_at if asked_at is not None else None
+        if since is None and (urgent_at is not None or late):
+            since = now if traffic_at is None else traffic_at
         if since is None or now - since < quiet_max_s:
             return "busy", ", ".join(hard)
-        return "", f"still {', '.join(hard)} after {_mins(now - since)}: switching anyway"
+        what = "asked for now" if asked_at is not None else "only radio traffic"
+        return "", f"still {', '.join(hard)} after {_mins(now - since)}, {what}: switching anyway"
     waiting = f", {stt} transcription(s) waiting" if stt else ""
     if urgent_at is not None:
         return "", f"urgent{waiting}"
@@ -491,14 +527,16 @@ def describe(build: str, hub: str, upd: dict | None, now: float | None = None) -
     until = float(hold.get("until") or 0) if isinstance(hold.get("until"), (int, float)) else 0.0
     if upd.get("state") == "deferred" and same_build(upd.get("to"), hub) and now < until + 120:
         # built and checked, the switch waits for its moment (moment()): bounded, so not "behind"
-        why = str(hold.get("why") or "")[:100]
+        why = str(hold.get("why") or "").split("; stuck")[0][:100]      # (a stuck page: not for the public log)
         if hold.get("phase") == "turn":
             behind = hold.get("behind")
             long = isinstance(behind, (int, float)) and now - behind >= TURN_LATE_S
             return {"state": "behind" if long else "deferred", "text": f"updating {short(build)} -> {short(hub)}: ready, one station at a time"
                                                  + (f" ({why})" if why else "") + win}
-        return {"state": "deferred", "text": f"updating {short(build)} -> {short(hub)}: staged, switching by "
-                                             f"{_clock(until)}" + (f" ({why})" if why else "") + win}
+        # (the deploy check prints this into a public log: never what it waits for. Health and status say: waiting_text)
+        by = "" if hold.get("phase") == "call" else f", switching by {_clock(until)}"
+        return {"state": "deferred", "text": f"updating {short(build)} -> {short(hub)}: staged{by} "
+                                             f"(waiting for a quiet moment){win}"}
     if (upd.get("state") in ("waiting", "updating") and same_build(upd.get("to"), hub)
             and now - (float(upd["since"]) if isinstance(upd.get("since"), (int, float)) else 0.0) < STALE_ATTEMPT_S):
         wait = " (waiting for a quiet moment)" if upd.get("state") == "waiting" else ""
@@ -516,6 +554,21 @@ def describe(build: str, hub: str, upd: dict | None, now: float | None = None) -
     if upd.get("paused"):
         return {"state": "paused", "text": f"on {short(build)}, the hub runs {short(hub)}: {upd['paused']}{win}"}
     return {"state": "behind", "text": f"on {short(build)}, the hub runs {short(hub)}{win}"}
+
+
+def waiting_text(upd: dict | None) -> str:
+    """What a staged update waits for and since when, for Health and `autoupdate status` only ("" = not waiting)."""
+    upd = upd if isinstance(upd, dict) else {}
+    h = upd.get("hold") if isinstance(upd.get("hold"), dict) else {}
+    if upd.get("state") != "deferred" or not h.get("why"):
+        return ""
+    return f"waiting since {_clock(h.get('since'), '%a %H:%M')}: {str(h['why'])[:200]}"
+
+
+def quiet_words(how: dict) -> str:
+    """What the switch waited for and why it went: the station's log only, never the result line."""
+    return ((f"{how['held']}; " if how.get("held") else "") + f"went: {how['why']}"
+            + (f"; at the switch: {how['busy']}" if how.get("busy") else ""))
 
 
 def read_state(path: Path | str) -> dict:
@@ -906,7 +959,9 @@ class Updater:
 
     def hold(self) -> dict:
         """What the station is in the middle of (hold_of(): {hard, stt, text}; quiet when it doesn't answer)."""
-        d = self._get("/api/station-mode") or {}
+        d = self._get("/api/station-mode")
+        if d is None:
+            return dict(hold_of({}), silent=True)
         return hold_of(d.get("update") if isinstance(d.get("update"), dict) else {})
 
     def asked_now(self) -> str:
@@ -1835,7 +1890,8 @@ class Updater:
                 return busy_rc
             return fn()
 
-    turn_waited = 0.0                   # in this run, over all the builds it went on to (its unit has 3 h)
+    fix_since: float | None = None      # in this run: since when a fix waits (FIX_MAX_S is for all its builds)
+    turn_waited = 0.0                   # for its turn or an open call, in this run over all builds (its unit has 3 h)
 
     def run(self) -> int:
         rc = 0
@@ -1862,7 +1918,10 @@ class Updater:
         if action in ("current", "paused", "failed-before", "none"):
             # (failed-before: it stays put on purpose, so the ceiling starts again once the hub moves on; and a "now"
             # left from before never makes a later, unrelated update urgent)
-            self.p.now_mark.unlink(missing_ok=True)
+            if st.get("adapter_waiting"):       # (its run ended on a call: a "now" since then is for it)
+                self.save(st, adapter_waiting=None)
+            else:
+                self.p.now_mark.unlink(missing_ok=True)
             if "pending" in st:
                 self.save(st, pending=None)
         if action == "none":
@@ -1912,8 +1971,14 @@ class Updater:
         pend = st.get("pending") if isinstance(st.get("pending"), dict) and not only else {}
         seen = float(pend.get("seen") or t0) if not only else t0 - self.settle_s     # (an adapter rebuild: no settling)
         behind = min(float(pend.get("behind") or seen), seen) if not only else t0
-        until = max(behind + self.ceiling_s, t0) + self.quiet_max_s      # (see moment(): the grace from the later)
-        urgent, urgent_at = "", None
+        urgent, urgent_at, asked_at = "", None, None
+        back = not only and self.older(build, sha)
+        fix = False                      # (this build is itself a fix: only then does fix_since count)
+        heard, silent_since = False, None    # (has the station answered a look of this wait)
+        traffic_at = None                # (since when radio traffic alone has been on)
+        calls_said, pages_said = (0, -1e18), ([], -1e18)      # (the station's last word, and when)
+        was = st.get("hold") if isinstance(st.get("hold"), dict) else {}      # (a run before this one: the same wait)
+        since = float(was["since"]) if was.get("for") == tag and float(was.get("until") or 0) > t0 else t0
         spent: dict[str, float] = {}
         noted: set[str] = set()
         ahead: set[str] = set()          # newer hub builds after the staged one, not chased once late
@@ -1923,7 +1988,7 @@ class Updater:
             now = self.clock()
             if phase:
                 spent[phase] = spent.get(phase, 0.0) + now - prev
-                if phase == "turn":
+                if phase in ("turn", "call"):
                     self.turn_waited += now - prev
             prev = now
             # sizeup-station autoupdate off (or [station] auto_update = false) while it waits: nothing switches
@@ -1938,7 +2003,7 @@ class Updater:
             # chased (the staged one goes first); the hub going back (to this station's build) or elsewhere still
             # stops this switch
             w = self.read_want() if not only else ""
-            chase = phase == "turn"      # (only its turn holds it, for who knows how long: always the newest build then)
+            chase = phase in ("turn", "call")     # (that can hold it for hours: always the newest build then)
             if w and not same_build(w, want) and (chase or not (late and w in ahead)):
                 if late and not chase and not same_build(w, build) and self.descends(w, sha):
                     ahead.add(w)
@@ -1957,34 +2022,78 @@ class Updater:
                     return False, {"waited": now - t0}
             if urgent_at is None:
                 urgent = self.asked_now() if phase else self.urgent(build, sha)    # (git: on the first look only)
+                if back and not urgent.startswith("urgent"):
+                    urgent = "the hub went back to an older build"
                 if urgent:
                     urgent_at = now
                     self.note(f"auto-update: {tag}: {urgent}: no settling, no waiting for the queue")
+                    fix = not only and (back or urgent.startswith("urgent"))
+                if not phase:            # (fixes in a row share one limit; any other build ends it)
+                    self.fix_since = (now if self.fix_since is None else self.fix_since) if fix else None
+            if asked_at is None and self.asked_now():
+                asked_at, urgent_at = now, now if urgent_at is None else urgent_at
             if urgent_at is not None or late or now - seen >= self.settle_s:
                 hold = self.hold()
-            ph, why = moment(now, seen, behind, hold, urgent_at, start=t0, settle_s=self.settle_s,
-                             ceiling_s=self.ceiling_s, quiet_max_s=self.quiet_max_s)
+                if not hold.get("silent"):
+                    heard = True
+                elif silent_since is None:
+                    silent_since = now
+                if "calls" in hold:
+                    calls_said = (hold["calls"], now)
+                elif hold.get("silent") and now - calls_said[1] < NO_WORD_S:
+                    hold = dict(hold, calls=calls_said[0])
+                pages = [h for h in hold["hard"] if h.startswith("page on ")]
+                if pages:
+                    pages_said = (pages, now)
+                elif hold.get("silent") and now - pages_said[1] < NO_WORD_S:
+                    hold = dict(hold, hard=pages_said[0])
+                if not hold["hard"] or pages or hold.get("calls"):
+                    traffic_at = None
+                elif traffic_at is None:
+                    traffic_at = now
+            ph, why = moment(now, seen, behind, hold, urgent_at, settle_s=self.settle_s, ceiling_s=self.ceiling_s,
+                             quiet_max_s=self.quiet_max_s, asked_at=asked_at,
+                             fix_at=self.fix_since if fix else None, traffic_at=traffic_at)
+            # never asked yet: a call or a page may be on (a service that stays down holds it NO_WORD_S only)
+            if not ph and not heard and asked_at is None and silent_since is not None and now - silent_since < NO_WORD_S:
+                ph, why = "busy", "no word from the station yet"
+            stuck = f"; stuck, not waited for: {', '.join(hold['stuck'])}" if hold.get("stuck") else ""
             if not ph:                                       # (last, so a turn is asked for only by who is ready)
                 ph, not_yet = self.read_turn(sha)
                 if not ph:
                     break
-                why, until = not_yet, now + 3600.0
+                why = not_yet
                 if self.turn_waited >= TURN_WAIT_S:
                     self.note(f"auto-update: {tag}: still waiting for its turn ({why}): going on at the next check")
                     self.save(st, state="behind", current=build, hold=None)
                     return False, {"waited": now - t0}
+            why += stuck
             # the journal: each reason the first time, then where it stands every NOTE_S (a carrier coming and going
             # every few seconds is not a line each time); state.json: a change of reason, at most every 15 s
             if ph not in noted or now - said >= NOTE_S:
                 self.note(f"auto-update: {tag}: {'still ' if ph in noted else ''}waiting ({ph}): {why}")
                 noted.add(ph)
                 said = now
+            until = now + 3600.0 if ph in ("call", "turn") else max(behind + self.ceiling_s, t0) + self.quiet_max_s
+            held_by = {"phase": ph, "why": public(why)[:200], "since": since, "until": until, "behind": behind, "for": tag}
+            if ph == "call" and only:     # (an adapter's change never holds the lock for a call: an urgent build may come)
+                self.note(f"auto-update: {tag}: {why}: the timer's next run tries again")
+                self.save(st, hold=held_by, adapter_waiting=True)
+                return False, {"waited": now - t0}
             if not saved_ph or (ph != saved_ph and now - saved >= 15) or now - saved >= HOLD_SAVE_S:
-                self.save(st, hold={"phase": ph, "why": public(why)[:200], "since": t0, "until": until, "behind": behind})
+                self.save(st, hold=held_by)
                 saved_ph, saved = ph, now
             phase = ph
+            if ph == "call" and self.turn_waited >= TURN_WAIT_S:     # (its unit has 3 h: the timer's next run waits on)
+                self.save(st, hold=held_by)
+                return False, {"waited": now - t0}
             self.sleep(SETTLE_POLL_S if ph == "settle" else QUIET_POLL_S)
         self.p.now_mark.unlink(missing_ok=True)
+        why += stuck
+        self.fix_since = None            # (switching: the next fix has its own limit)
+        st.pop("adapter_waiting", None)
+        if hold.get("calls"):
+            hold = dict(hold, text=", ".join(x for x in ("an open call of ours", hold.get("text")) if x))
         waited = self.clock() - t0
         held = ", ".join(f"{k} {_mins(v)}" for k, v in spent.items() if v >= 1)
         skipped = [short(x) for x in pend.get("skipped") or []]
@@ -1994,6 +2103,20 @@ class Updater:
                   + (f"; {len(skipped)} hub build(s) in between skipped: {', '.join(skipped)}" if skipped else ""))
         return True, {"waited": waited, "held": held, "why": why, "busy": hold.get("text") or "",
                       "stt": hold.get("stt", 0), "skipped": skipped}
+
+    def ran_before(self, sha: str) -> bool:
+        return any(same_build(self.build_of(name), sha) for name in self.history())
+
+    def older(self, build: str, sha: str) -> bool:
+        """The hub went back: sha is from before build on main. Where git can't tell: a build this station ran before."""
+        if not norm(build) or same_build(build, sha):
+            return False
+        if FULL_SHA.fullmatch(build):
+            if self.is_ancestor(build, sha):
+                return False
+            if self.is_ancestor(sha, build):
+                return True
+        return self.ran_before(sha)
 
     def descends(self, w: str, sha: str) -> bool:
         """The hub's build w comes after sha on main (fetched first, briefly, when this clone doesn't have it yet). A
@@ -2176,15 +2299,15 @@ class Updater:
             win = self.windows()
             secs = self.clock() - t0
             gap = f"web back {up:.0f} s after the switch" + (f", radios {radios:.0f} s" if radios is not None else "")
-            self.result(f"{tag}: ok in {secs:.0f} s (built {staged:.0f} s, waited {_mins(waited)}"
-                        + (f": {how['held']}" if how.get("held") else "") + f"; went: {how['why']}"
-                        + (f"; at the switch: {how['busy']}" if how.get("busy") else "")
+            self.result(f"{tag}: ok in {secs:.0f} s (built {staged:.0f} s, waited {_mins(waited)} for a quiet moment"
                         + (f"; {len(how['skipped'])} hub build(s) in between skipped" if how.get("skipped") else "")
                         + f"; {gap})" + (f" · {win}" if win else "")
                         + ((" · the adapter's newer commit didn't build; " + ("the one before runs" if got else
                                                                             "running without it"))
                            if last.get("adapter_why") else ""),
-                        detail=f"{last['adapter_why']}; adapter {got[:7] or 'none'} runs" if last.get("adapter_why") else "")
+                        detail="; ".join(x for x in (
+                            quiet_words(how),
+                            f"{last['adapter_why']}; adapter {got[:7] or 'none'} runs" if last.get("adapter_why") else "") if x))
             self.save(st, state="current", current=sha, windows=win, **({} if only else {"hub": want, "pending": None}),
                       last=dict(last, result="ok", why="", seconds=round(secs), staged_s=round(staged),
                                 waited_s=round(waited), held=how.get("held") or "", went=public(how["why"])[:200],
@@ -2423,6 +2546,11 @@ def status_lines(r: dict) -> list[str]:
                    + (f" in {last['seconds']} s" if last.get("seconds") is not None else "")
                    + (f"; web back after {last['up_s']} s" if last.get("up_s") is not None else "")
                    + (f", radios after {last['radios_s']} s" if last.get("radios_s") is not None else ""))
+        went = str(last.get("went", ""))
+        if went.startswith(("still ", "a fix ")) or "stuck" in went:      # (it went ahead of something: why)
+            out.append(f"went ahead:  {went}")
+    if waiting := waiting_text(r.get("record")):
+        out.append(f"update:    {waiting}")
     if r.get("windows"):
         out.append(f"windows:   {r['windows']}")
     ad = _dict(r.get("adapter"))
@@ -2817,6 +2945,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "now":                      # the update waiting for its moment goes now (sizeup-station autoupdate now)
         u.p.work.mkdir(parents=True, exist_ok=True)
         u.p.now_mark.touch()
+        h = u.hold()
+        open_ = (["an open call of ours"] if h.get("calls") else []) + h["hard"]
+        if open_:
+            print(f"open now: {', '.join(open_)}. Switching as asked" +
+                  (f" (a busy radio: {_mins(u.quiet_max_s)} at most)" if h["hard"] else ""))
         return 0
     if a.cmd == "prune":
         def prune() -> int:

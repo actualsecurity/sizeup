@@ -1234,8 +1234,16 @@ class Hub:
                            "pool": self.app.pool_word(sid or (p.id if p is not None else "")),
                            "services": dict(getattr(getattr(self.app, "cad", None), "radio_services", None) or {}),
                            "turn": self.turns.word(me),       # (#1618; to go on an answer it got: never kept by it)
+                           **self._open_calls(),              # (#1574: no update while a call of ours is open)
                            **({"station": sid or p.id} if p is not None and (sid or p.id) else {}),
                            **({"refused": refused, "reason": "; ".join(why)} if refused else {})})
+
+    def _open_calls(self) -> dict:
+        """{open_calls: n} for a station's answer; {} when the CAD can't say."""
+        try:
+            return {"open_calls": self.app.cad.store.open_calls()}
+        except Exception:  # noqa: BLE001 - never in the way of the station's post
+            return {}
 
     def _take_talkgroups(self, tgs: list, me: StationState | None = None) -> None:
         me = me or self._primary

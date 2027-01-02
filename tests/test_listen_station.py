@@ -244,6 +244,7 @@ def test_it_updates_when_it_is_ready_and_nobody_waits_for_it(hub):
     ready = {"build": "a" * 40, "update": {"state": "deferred", "to": "b" * 40, "hold": {"phase": "turn", "why": "", "since": 5.0}}}
     assert post_state(hub, version=ready)[1]["turn"] == {"on": False}
     assert post_state(hub, token=T, sid="t", version=ready)[1]["turn"] == {"on": False}
+    assert post_state(hub)[1]["open_calls"] == 0                 # it waits for our open calls like the other (#1574)
     assert not hub.app.mdb.get("update_turns", "")
 
 

@@ -246,6 +246,7 @@ def _is_num(v) -> bool:
 ANSWER = {
     "build": (lambda v: isinstance(v, str), "a string"),
     "turn": (lambda v: isinstance(v, dict), "an object"),
+    "open_calls": (_is_int, "an integer"),
     "caps": (lambda v: isinstance(v, list) and all(isinstance(c, str) for c in v), "a list of strings"),
     "services": (lambda v: isinstance(v, dict), "an object"),
     "pool": (lambda v: isinstance(v, dict), "an object"),
@@ -259,6 +260,9 @@ POOL = {"on": (lambda v: isinstance(v, bool), "true or false"), "worker": (lambd
         "ready": (_is_int, "an integer"), "max_s": (_is_num, "a number"),
         "gpu_idle": (lambda v: isinstance(v, bool), "true or false"), "gpu_idle_n": (_is_int, "an integer"),
         "gpu_ready": (_is_int, "an integer"), "gpu_bg": (lambda v: isinstance(v, bool), "true or false")}
+
+
+CALLS_GOOD_S = 300.0      # the hub's count of our open calls stands this long after the answer that had it
 
 
 def _cpu_pct() -> float | None:
@@ -371,6 +375,9 @@ class StationLink:
         # the hub's speech-to-text pool (#639 phase 2): its word (on, may this station's whisper claim, how many others
         # could take a clip now: its state answer's "pool"), and this station's whisper as one of its workers
         self.pool: dict = {}
+        # our calls open on the hub, as it last counted them, and when (calls_word(): the updater waits on it)
+        self.open_calls, self.calls_at, self.answered = 0, None, False
+        self.calls_since = time.monotonic()
         from sizeup.cloud.stationworker import StationWorker
         self.pool_worker = StationWorker(app, self, self._client, log, cpu=_cpu_pct)
         self.stt_refused = 0                    # the hub refused them for good (a bad one: never sent again)
@@ -483,17 +490,32 @@ class StationLink:
                 self._good(f"pool.{k}")
         self.pool = out
 
+    def _set_open_calls(self, n: int) -> None:
+        self.open_calls, self.calls_at = n, time.monotonic()
+
+    def calls_word(self) -> dict:
+        """For the updater: {"calls": n} while the hub's count is CALLS_GOOD_S old at most, then {"calls_unknown_s":
+        for how long}; {} for a hub that counts none (older) or doesn't take this station."""
+        if self.not_taken or self.calls_at is None and self.answered:
+            return {}
+        now = time.monotonic()
+        if self.calls_at is not None and now - self.calls_at <= CALLS_GOOD_S:
+            return {"calls": self.open_calls}
+        return {"calls_unknown_s": int(now - (self.calls_since if self.calls_at is None else self.calls_at + CALLS_GOOD_S))}
+
     def apply_answer(self, r) -> None:
         """The hub's answer to a state post, field by field: a field of another type is ignored (the last good value
         stays, ANSWER); one that fails to apply never stops the others, nor the thread (said once per field)."""
         if not isinstance(r, dict):
             return self._wrong("answer")
         self._good("answer")
+        self.answered = True
         for field, apply in (("turn", self.updates.turn),     # (#1618; before the build: autoupdate.py read_turn)
                              ("build", self.updates.hub), ("caps", self._set_caps),
                              ("services", self._set_services),     # (a hub before this sends none: kept as they were)
                              ("pool", self._set_pool),             # (#639 phase 2; older: none)
                              ("station", self.adopt),
+                             ("open_calls", self._set_open_calls),
                              ("live_want", self._take_want_doc)):  # (#986; absent: the lease runs down)
             v = r.get(field)
             if v is not None and not ANSWER[field][0](v):
