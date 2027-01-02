@@ -73,6 +73,15 @@ def swap(h, old="t", ago=0.0, silent=0.0) -> float:
     return at - OVERLAP_S
 
 
+def swapped(h) -> None:
+    """swap(), and the new one's first state post. Both clocks are right: a slow post on a busy machine reads as skew, and
+    a copy is told by 1.5 s."""
+    h.app.hub.station("t").skew = 0.0
+    swap(h)
+    post_state(h)
+    h.app.hub.station("st-b").skew = 0.0
+
+
 def refused(h, clock=0.0):
     assert post(h, [ev(1, time.time() - 7200)])[0] == 409
 
@@ -170,34 +179,6 @@ def heard_page(tmp_path, url) -> list[dict]:
         app.stop()
 
 
-def copied(evs, pid: str, later: float) -> list[dict]:
-    """Another station's copy: its own id, started a moment apart."""
-    return [{**e, "audio": base64.b64encode(e["audio"]).decode() if e["audio"] else None, "data": {**e["data"], "id": pid, "start": e["data"]["start"] + later, "end": e["data"]["end"] + later}}
-            for e in evs]
-
-
-@pytest.mark.parametrize("read", [True, False])
-def test_a_page_both_heard(tmp_path, read):
-    """read: the old one's copy was read and made the call: the second adds nothing. Else the second is the one read."""
-    h = HubRun(hub_cfg(tmp_path))
-    enrol(h.app.hub.stations, B, primary=False)
-    try:
-        evs = heard_page(tmp_path, h.url)
-        assert [e["type"] for e in evs] == ["page", "page_text"]
-        assert post_state(h, token=T, sid="t") == 200
-        assert post(h, copied(evs, "South2-1", 0.0) if read else copied(evs, "South2-1", 0.0)[:1], token=T)[0] == 200
-        queued = lambda: [i for i in h.app.cad.state()["incidents"] if i["status"] == "queued"]     # noqa: E731
-        assert wait(lambda: len(queued()) == int(read), 20)
-        swap(h)
-        post_state(h)
-        assert post(h, copied(evs, "South2-2", 0.4))[1]["applied"] == (0 if read else 2)
-        assert wait(lambda: len(queued()) == 1, 20)
-        (inc,) = h.app.store.incidents
-        assert inc.pages == ["South2-1" if read else "South2-2"]
-    finally:
-        h.close()
-
-
 def test_a_button_both_heard_raises_one_alarm(tmp_path):
     """Also once the first was acknowledged, when the same radio's button would be a new alarm."""
     h = HubRun(hub_cfg(tmp_path))
@@ -213,8 +194,7 @@ def test_a_button_both_heard_raises_one_alarm(tmp_path):
         post_state(h, token=T, sid="t")
         assert post(h, [press("FG1-1", now - 20)], token=T)[1]["applied"] == 1 and len(alarms()) == 1
         h.app.cad.store.db.execute("UPDATE alarms SET ack_at = ?", (now,))
-        swap(h)
-        post_state(h)
+        swapped(h)
         assert post(h, [press("FG1-2", now - 19.6)])[1]["applied"] == 0 and len(alarms()) == 1
         assert post(h, [{**press("FG1-3", now - 5), "seq": 2}])[1]["applied"] == 1 and len(alarms()) == 2     # (pressed again)
     finally:
@@ -255,8 +235,7 @@ def test_the_words_of_a_button_the_old_one_alarmed(real, state, sent):
     assert len(rows(real)) == 1
     if state:
         real.app.cad.store.db.execute(f"UPDATE alarms SET {state} = ?", (now,))
-    swap(real)
-    post_state(real)
+    swapped(real)
     evs = [tx(1, "alarm", "FG1-2", now - 19.6), tx(2, "traffic", "FG1-2", now - 19.6, text=MAYDAY)]
     assert post(real, evs)[1]["applied"] == (0 if sent else 1)
     got = rows(real)
@@ -269,8 +248,7 @@ def test_words_that_say_more_than_the_old_ones(real):
     """The old one's clip was cut short, or read without the mayday."""
     now = time.time()
     post(real, [tx(1, "alarm", "FG1-1", now - 20), tx(2, "traffic", "FG1-1", now - 20, text="Engine to command")], token=T)
-    swap(real)
-    post_state(real)
+    swapped(real)
     assert post(real, [tx(1, "alarm", "FG1-2", now - 20), tx(2, "traffic", "FG1-2", now - 20, text=MAYDAY)])[1]["applied"] == 1
     (a,) = rows(real)
     assert a["text"] == MAYDAY and len(rows(real, "radio_traffic")) == 2
@@ -282,8 +260,7 @@ def test_two_people_within_a_second(real, old, new, words):
     """Two known radios are two people, and a radio not known may be another."""
     now = time.time()
     post(real, [tx(1, "alarm", "FG1-1", now - 20, old), tx(2, "traffic", "FG1-1", now - 20, old, "Made up words")], token=T)
-    swap(real)
-    post_state(real)
+    swapped(real)
     second = tx(1, "traffic", "FG1-2", now - 18.9, new, MAYDAY, False) if words else tx(1, "alarm", "FG1-2", now - 18.9, new)
     assert post(real, [second])[1]["applied"] == 1
     assert [a["radio_id"] for a in rows(real)] == [old, new]
@@ -295,8 +272,7 @@ def test_two_that_only_the_new_one_heard(tmp_path, restart):
     h = HubRun(hub_cfg(tmp_path))
     enrol(h.app.hub.stations, B, primary=False)
     post_state(h, token=T, sid="t")
-    swap(h)
-    post_state(h)
+    swapped(h)
     now = time.time()
     d = json.loads(h.app.mdb.get(META_BEFORE))
     h.app.mdb.put(META_BEFORE, json.dumps({**d, "deleted": now + 60}))        # (told apart by their ids alone)
@@ -305,6 +281,7 @@ def test_two_that_only_the_new_one_heard(tmp_path, restart):
         h.close()
         h = HubRun(hub_cfg(tmp_path))
         post_state(h)
+        h.app.hub.station("st-b").skew = 0.0
     h.app.cad.store.db.execute("UPDATE alarms SET ack_at = ?", (now,))
     assert post(h, [tx(3, "alarm", "FG1-2", now - 19)])[1]["applied"] == 1 and len(rows(h)) == 2
     h.close()
@@ -315,8 +292,7 @@ def test_one_of_the_old_ones_is_one_copy(real):
     now = time.time()
     post(real, [tx(1, "alarm", "FG1-1", now - 20)], token=T)
     real.app.cad.store.db.execute("UPDATE alarms SET ack_at = ?", (now,))
-    swap(real)
-    post_state(real)
+    swapped(real)
     assert post(real, [tx(1, "alarm", "FG1-2", now - 20), tx(2, "alarm", "FG1-3", now - 18.8)])[1]["applied"] == 1
     assert len(rows(real)) == 2
 
@@ -347,53 +323,47 @@ def test_two_pages_within_five_seconds(real, tmp_path, first):
     if first == "old":
         post(real, [{**e, "seq": k + 1} for k, e in enumerate(a)], token=T)
         assert on() == {"South2-1"}
-    swap(real)
-    post_state(real)
+    swapped(real)
     if first == "new":
         post(real, [{**e, "seq": k + 1} for k, e in enumerate(a)])
     assert post(real, [{**e, "seq": k + 3} for k, e in enumerate(b)])[1]["applied"] == 2
     assert on() == {"South2-1", "South2-2"}
 
 
-BAD = {"none": "", "number": "20 West Chester Avenue"}      # how the old one read 200 West Chester Avenue
+GOOD = "Port Chester Fire Department, respond to a structure fire, people trapped. {}, Port Chester. Time out 1432."
+MISREAD = {"same": GOOD.format("200 West Chester Avenue"), "no address": GOOD.replace("{}, ", ""),
+           "wrong number": GOOD.format("20 West Chester Avenue"),
+           "no type": "Port Chester Fire Department, respond to 200 West Chester Avenue, Port Chester. Time out 1432.",
+           "wrong type": GOOD.format("200 West Chester Avenue").replace("structure fire, people trapped", "commercial alarm")}
 
 
-@pytest.mark.parametrize("read", BAD)
-@pytest.mark.parametrize("stt", ["", "aws"])
-def test_a_page_the_old_one_misread(real, tmp_path, read, stt):
-    """The new one's good reading is applied, with its clip. stt aws: the hub reads the new one's, so its page stays."""
-    evs, now = heard_page(tmp_path, real.url), time.time()
-    old = page_of(evs, "South2-1", now - 20, "Port Chester FD", BAD[read])
-    new = page_of(evs, "South2-2", now - 19.6, "Port Chester FD", "200 West Chester Avenue")
-    new[0]["audio"] = base64.b64encode(evs[0]["audio"]).decode()
+@pytest.mark.parametrize("read", MISREAD)
+def test_a_page_both_heard(real, page_events, read):
+    """However the old one read it, the new one's words are on a card."""
+    now = time.time()
+    old, new = (page_of(page_events, f"South2-{k}", now - 20 + 0.4 * k, "Port Chester FD", "") for k in (1, 2))
+    old[1]["data"]["raw"], new[1]["data"]["raw"] = MISREAD[read], MISREAD["same"]
     post(real, [{**e, "seq": k + 1} for k, e in enumerate(old)], token=T)
     assert real.app.store.incidents[0].pages == ["South2-1"]
-    swap(real)
-    post_state(real)
-    if stt:
-        new = new[:1]
-        new[0]["data"]["stt"], new[0]["data"]["status"] = "aws", "remote"
-    for k, e in enumerate(new):
-        assert post(real, [{**e, "seq": k + 1}])[0] == 200
-    assert real.app.audio.has("South2-2")
-    assert any(p.id == "South2-2" for p in real.app.pages)
-    if not stt:
-        cards = real.app.store.incidents
-        assert {p for i in cards for p in i.pages} == {"South2-1", "South2-2"}
-        assert any("200 West Chester Avenue" in t for i in cards for t in i.page_text)
+    swapped(real)
+    assert post(real, [{**e, "seq": k + 1} for k, e in enumerate(new)])[1]["applied"] == 2
+    assert any("South2-2" in i.pages and MISREAD["same"] in i.page_text for i in real.app.store.incidents)
 
 
-@pytest.mark.parametrize("first, cards", [("", 1), ("4 Dummerford Avenue", 1)])
-def test_phones_after_a_misread_page_read_right(tmp_path, first, cards):
-    """No address, or a wrong number, and then the right one."""
+@pytest.mark.parametrize("read", MISREAD)
+def test_phones_for_a_page_both_heard(tmp_path, read):
+    """One sound, and the usual second one when the call turns out to be a worse type."""
     n = Nest(tmp_path)
     store = IncidentStore({"Port Chester FD"}, geocode=lambda d: None, clock=n.rig.clock)
-    at = n.rig.clock.t
-    for k, where in enumerate((first, WHERE)):
-        n.rig.cad.from_monitor(store.on_page(f"p{k}", ["Port Chester FD"], parse(say(where)), at=at + 0.4 * k))
+    at, words = n.rig.clock.t, lambda k: MISREAD[k].replace("West Chester", "Dummerford")     # noqa: E731
+    for k, text in enumerate((words(read), words("same"))):
+        n.rig.cad.from_monitor(store.on_page(f"p{k}", ["Port Chester FD"], parse(text), at=at + 0.4 * k))
         for _ in range(3):
             n.look()
-    assert len(store.incidents) == cards and sounds(n.hub).count(True) == cards, (store.incidents, sounds(n.hub))
+    assert any(words("same") in i.page_text for i in store.incidents)
+    assert len(store.incidents) == 1
+    later = [p["aps"]["alert"]["title"] for _, p, _ in n.hub.sns.sent if "sound" in p["aps"]][1:]
+    assert later == (["Now: Structure fire, people trapped"] if read in ("no type", "wrong type") else [])
 
 
 @pytest.fixture(scope="module")
@@ -404,10 +374,9 @@ def page_events(tmp_path_factory):
 @pytest.mark.parametrize("seed", range(12))
 def test_nothing_anyone_heard_is_missing(real, page_events, seed):
     """Pages, buttons and maydays of several radios in the overlap, heard by the old one, the new one or both, delivered by
-    the old one or not (its button may be in and its words refused). Repeats are only counted, but never of a page that the
-    old one delivered."""
+    the old one or not (its button may be in and its words refused). Repeats are only counted."""
     rng, until = random.Random(seed), time.time()
-    olds, news, heard, last, bad = [], [], [], {}, set()
+    olds, news, heard, last = [], [], [], {}
     t = until - 90
     while t < until - 12:
         t += rng.choice([0.3, 1.1, 3.0, 6.0])
@@ -430,7 +399,6 @@ def test_nothing_anyone_heard_is_missing(real, page_events, seed):
                 evs = [tx(0, "alarm", f"FG1-{n}{who}", at, rid)] if what != "mayday" else []
                 evs.append(tx(0, "traffic", f"FG1-{n}{who}", at, rid, text, what != "mayday"))
             if what == "page" and who == "o" and rng.random() < 0.3:       # (misread)
-                bad.add(n)
                 wrong = rng.choice(["", f"{30 + n} West Chester Avenue"])
                 evs = page_of(page_events, f"South2-{n}o", at, dept, wrong)
             got = evs if who == "n" else evs[:rng.choice([0, 1, 2, 2])]
@@ -439,8 +407,7 @@ def test_nothing_anyone_heard_is_missing(real, page_events, seed):
         heard.append((n, what, word, arrived))
     for k, box in ((T, olds), (B, news)):
         if k == B:
-            swap(real)
-            post_state(real)
+            swapped(real)
         box.sort(key=lambda e: e["at"])
         evs, size = [{**e, "seq": i + 1} for i, e in enumerate(box)], rng.choice([1, 3, 50])
         for i in range(0, len(evs), size):
@@ -454,11 +421,8 @@ def test_nothing_anyone_heard_is_missing(real, page_events, seed):
             continue
         if what == "page":
             mine = [p for p in pages if p in (f"South2-{n}o", f"South2-{n}n")]
-            if n in bad and any(who == "n" for who, *_ in sent):
-                assert f"South2-{n}n" in mine, (n, sent)
-                continue
-            whole = any(who == "o" and every for who, _, _, every in sent)
-            assert mine == [f"South2-{n}o"] if whole else mine or not any(every for *_, every in sent), (n, sent)
+            for who, _, _, every in sent:
+                assert f"South2-{n}{who}" in mine or not every, (n, sent)
             continue
         if any(e["type"] == "traffic" for a in sent for e in a[2]):
             assert word in words, (n, sent)

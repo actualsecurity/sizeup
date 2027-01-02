@@ -1000,9 +1000,10 @@ that has no token yet still stands: Add that id (the card's Add form starts with
 The new one's outbox may hold what it heard before. Events that began more than 2 min before the old one's Revoke are
 acked and dropped, never applied as new. If the old one was silent by then, it is 2 min before it was last heard, or 12
 min before the Revoke when that was longer ago or this hub process never heard it. In those 2 min both may have sent the
-same page or button. A repeat is better than a loss, so the second copy is dropped only when it is surely one the old
-station sent: same channel and moment, and for a page the same departments and address and the first on a call, for a button or a
-transmission the same known radio and an alarm raised before the Delete. Words the old one never sent go to that alarm.
+same page or button. A repeat is better than a loss. Pages are always applied: the old one may have misread it, and a
+second copy joins the call. Phones sound again only if it changes the call's type. A button or a transmission is dropped
+only when it is surely one the old station sent: same channel, moment and known radio, and an alarm raised before the
+Delete. Words the old one never sent go to that alarm.
 An event without a usable time is applied. Its events get a 503 until its first state post says its clock, a minute at
 most. The rule (`hub.sqlite` meta `station_primary_before`) ends once its outbox is empty, when its clock is set (by more
 than 60 s, or before its first post after a reboot), or an hour after its first state post as the hub's station. It
