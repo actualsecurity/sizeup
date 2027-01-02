@@ -45,8 +45,8 @@ def test_pd_tac_is_watched_clear_and_second_for_a_recorder():
     # priority 2: the last free recorder of a side stays PD Dispatch's / EMS's (1); a starved PD Tac says "no recorder"
     assert (row["Alpha Tag"], row["Mode"], row["Priority"], row["Tier"]) == ("PD Tac", "T", "2", "text")
     assert not MRRS.talkgroups[PD_TAC]["encrypted"]
-    assert trunkrecd.watched_talkgroups(TR / "systems" / "mrrs") == {PD: "PD Dispatch", PD_TAC: "PD Tac",
-                                                                      EMS: "PC-Rye EMS"}
+    got = trunkrecd.watched_talkgroups(TR / "systems" / "mrrs")
+    assert {t: got[t] for t in (PD, PD_TAC, EMS)} == {PD: "PD Dispatch", PD_TAC: "PD Tac", EMS: "PC-Rye EMS"}
     assert trunkrecd.watched_talkgroups(TR) == {}                       # the county's: no watch list
     assert trunkrecd.watched_talkgroups(TR / "nowhere") == {}
 
@@ -200,7 +200,7 @@ def test_watched_grants_are_counted_by_what_became_of_them(tmp_path):
                  encrypted(OTHER), grant(OTHER)):
         a.feed_line(line)
     w = {x["tg"]: x for x in a.state()["watched"]}
-    assert set(w) == {PD, PD_TAC, EMS}
+    assert set(w) == {PD, PD_TAC, EMS, *MRRS.reception["watch_log"]}
     assert {k: w[PD_TAC][k] for k in ("name", "grants", "recording", "encrypted", "no_recorder", "off", "no_source")} == {
         "name": "PD Tac", "grants": 4, "recording": 1, "encrypted": 2, "no_recorder": 1, "off": 0, "no_source": 0}
     assert (w[EMS]["grants"], w[EMS]["recording"], w[PD]["grants"]) == (1, 1, 0)
@@ -211,6 +211,19 @@ def test_watched_grants_are_counted_by_what_became_of_them(tmp_path):
     js = (TR.parent.parent / "sizeup" / "web" / "static" / "radio-controls.js").read_text()
     assert "(x.watched || []).filter((w) => w.encrypted).map((w) => ` · TG ${w.tg} encrypted ×${w.encrypted}`)" in js
     assert "+ watched(x) + split(x)).join" in js and "${w.recording} recorded, ${w.encrypted} encrypted" in js
+
+
+def test_the_seldom_heard_talkgroups_are_logged_and_counted_but_no_reception_test_waits_for_them(tmp_path):
+    """#1765: Metro-North's and the interop ones, never heard yet: a grant not recorded must leave a line, and no grant
+    counted then means none was decoded."""
+    log_only = [9122, 9127, 9128, 9406, 6091, 8000, 8002]
+    assert MRRS.reception["watch_log"] == log_only and not set(log_only) & set(MRRS.reception["watch"])
+    assert all(trunkrecd.watched_talkgroups(TR / "systems" / "mrrs")[t] for t in log_only)     # each has its name
+    a = systems.Activity(MRRS, prefs(tmp_path))
+    assert [w["tg"] for w in a.state()["watched"]] == [PD, PD_TAC, EMS, *log_only]
+    a.feed_line(no_recorder(9122))
+    w = {x["tg"]: x for x in a.state()["watched"]}
+    assert (w[9122]["grants"], w[9122]["no_recorder"], w[9127]["grants"]) == (1, 1, 0)
 
 
 def test_a_config_it_cannot_read_watches_nothing(tmp_path):
