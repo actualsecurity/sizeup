@@ -42,12 +42,11 @@ jobs:
             echo "the newest already"; echo "newer=no" >> "$GITHUB_OUTPUT"; exit 0
           fi
           cat > /tmp/pin/versions.nix <<'E'
-          { rev }:
-          let p = (builtins.getFlake "github:NixOS/nixpkgs/${rev}").legacyPackages.x86_64-linux; in
+          let p = (builtins.getFlake "github:NixOS/nixpkgs/${builtins.getEnv "REV"}").legacyPackages.x86_64-linux; in
           { linux = p.linuxPackages.kernel.version; } // builtins.listToAttrs (map (n: { name = n; value = p.${n}.version; })
             [ "systemd" "glibc" "openssl" "curl" "iwd" "chrony" "python3" "sqlite" "gnuradio" "libusb1" "ffmpeg" "nix" ])
           E
-          versions() { nix eval --json --impure --file /tmp/pin/versions.nix --argstr rev "$(jq -er .nodes.nixpkgs.locked.rev "$1")"; }
+          versions() { REV=$(jq -er .nodes.nixpkgs.locked.rev "$1") nix eval --json --impure --file /tmp/pin/versions.nix; }
           versions /tmp/pin/old.lock > /tmp/pin/old.json
           versions /tmp/pin/flake.lock > /tmp/pin/new.json
           python3 tools/station_system.py text /tmp/pin/old.lock /tmp/pin/flake.lock /tmp/pin/old.json /tmp/pin/new.json > /tmp/pin/text.md
