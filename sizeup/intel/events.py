@@ -239,7 +239,7 @@ class MemoryEvents:
     def bound(self, tid: str, pack: str, category: str) -> bool:
         """This row is already one of an event's of this pack and category (SqlEvents.bound; never one withdrawn)."""
         with self._lock:
-            return any(e.pack == pack and category in (e.category, *e.also) and tid in e.traffic_ids
+            return any(e.pack == pack and e.category == category and tid in e.traffic_ids
                        and e.note != "source withdrawn" for e in self.rows.values())
 
     def delivered(self, eid: int, outcome: dict) -> None:

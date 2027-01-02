@@ -561,7 +561,7 @@ def test_intel_never_writes_incidents_links_incoming_or_alarms(live):
         cad.intel.consider(tid)
     cad.intel.drain()
     cad.intel.tick(cad.clock() + 10 ** 6)
-    assert len(n.sent) >= len(TRIGGER) - 1
+    assert len(n.sent) == len(TRIGGER) - 1     # all but aided (map only): the barricade, joining the smoke, alerts too
     assert counts(cad) == before
 
 

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from sizeup.intel import rules as rules_mod
-from sizeup.intel.engine import IntelEngine, LiveSink
+from sizeup.intel.engine import IntelEngine, LiveSink, RecordingSink, _defers
 from sizeup.intel.events import SqlEvents
 from sizeup.intel.model import Event, Place
 from sizeup.intel.policy import join_kind
@@ -68,17 +68,91 @@ def test_a_later_more_serious_kind_takes_the_lead_and_alerts_once():
     assert len(pushed(sink)) == 2 and len(e.events.all()) == 1
 
 
-def test_a_later_less_serious_kind_adds_its_word_silently():
+def test_a_later_less_serious_kind_at_the_same_place_alerts_once_at_its_own_priority():
     clock = Clock()
     e, sink = engine(clock=clock)
     e.feed(row("t1", BARRICADE, 1000))
-    before = only(e)
-    score, level = before.what_score, before.level
+    first = only(e)
+    score, level = first.what_score, first.level
+    clock.t = 1070
+    e.feed(row("t2", EDP, 1060))                        # within repush_min: all the same
+    ev = only(e)
+    assert ev.id == first.id and kinds(ev) == ["barricade", "edp"] and (ev.what_score, ev.level, ev.priority) == (score, level, 5)
+    d = pushed(sink)[-1]
+    assert len(pushed(sink)) == 2 and d.priority == d.message["priority"] == 3
+    assert d.message["title"] == "PD · Barricade · EDP · Port Chester"
+    clock.t = 1100
+    e.feed(row("t3", EDP, 1090))                        # heard again: no further alert
+    assert len(pushed(sink)) == 2 and len(e.events.all()) == 1
+
+
+def test_a_later_kind_that_would_not_push_only_adds_its_word():
+    clock = Clock()
+    e, sink = engine(settings={"intel_packs": {"police": {"categories": {"edp": {"mode": "log"}}}}}, clock=clock)
+    e.feed(row("t1", BARRICADE, 1000))
     clock.t = 1070
     e.feed(row("t2", EDP, 1060))
+    assert kinds(only(e)) == ["barricade", "edp"] and len(pushed(sink)) == 1
+
+
+@pytest.mark.parametrize("first, second, kind", [
+    (BARRICADE, "shots fired at 100 Example Ave", "weapons"),
+    (f"car 3, {BARRICADE}", "car 3, officer down", "officer"),
+    (BARRICADE, "officer down", "officer"),
+    (f"car 3, {BARRICADE}", "car 3, smoke showing", "fire_report"),
+    (BARRICADE, "smoke showing", "fire_report"),
+    (BARRICADE, "smoke showing at 100 Example Ave", "fire_report"),
+    (f"car 3, {BARRICADE}", "car 3, emotionally disturbed male", "edp"),
+])
+def test_after_a_pushed_barricade_the_next_thing_heard_still_alerts(first, second, kind):
+    clock = Clock()
+    e, sink = engine(clock=clock)
+    e.feed(row("t1", first, 1000))
+    clock.t = 1070
+    e.feed(row("t2", second, 1060))
+    assert len(pushed(sink)) == 2
+    assert any(kind in kinds(x) for x in e.events.all())
+
+
+def test_a_second_job_beside_an_open_one_of_both_kinds_raises_and_pushes():
+    clock = Clock()
+    e, sink = engine(clock=clock)
+    e.feed(row("t1", BOTH, 1000))
+    clock.t = 1070
+    e.feed(row("t2", "barricaded subject at 100 Example Ave. Also respond to Sample St and Test Rd for an "
+                     "emotionally disturbed male", 1060))
+    assert sorted(kinds(x) for x in e.events.all()) == [["barricade", "edp"], ["edp"]]
+    assert len(pushed(sink)) == 2 and "EDP" in pushed(sink)[-1].message["title"]
+
+
+@pytest.mark.parametrize("second", ["male with a gun at 30 Test Avenue", "male being assaulted at 30 Test Avenue"])
+def test_a_kind_that_is_not_the_fds_never_goes_out_as_its_fyi(second):
+    from tests.test_intel_fd_present import NOW, SCHOOL, inc
+    from tests.test_intel_fd_present import engine as fd_engine
+    e, sink = fd_engine(inc(n=42, label="30 Test Ave", dlat=0.02, typ="ALARM", fd="dispatched"))
+    e.feed(row("t1", f"{SCHOOL}, an employee is still inside", NOW))
+    assert pushed(sink)[-1].message["title"].startswith("FYI · ")
+    e.clock.t = NOW + 70
+    e.feed(row("t2", second, NOW + 60))
     ev = only(e)
-    assert kinds(ev) == ["barricade", "edp"] and (ev.what_score, ev.level, ev.priority) == (score, level, 5)
-    assert len(pushed(sink)) == 1 and sink.events[-1][1] == "updated"
+    d = pushed(sink)[-1]
+    assert len(pushed(sink)) == 2 and ev.fd == "" and ev.category in ("weapons", "dispute")
+    assert not d.message["title"].startswith("FYI") and "FD " not in d.message["body"]
+    assert d.priority == ev.priority == (5 if ev.category == "weapons" else 3)
+
+
+@pytest.mark.parametrize("second", ["shots fired at 100 Example Ave",
+                                    "emotionally disturbed male at 100 Example Ave"])
+def test_a_new_kind_heard_after_a_nameless_disregard_clears_possibly_cancelled(second):
+    clock = Clock()
+    e, sink = engine(clock=clock)
+    e.feed(row("t1", BARRICADE, 1000))
+    clock.t = 1040
+    e.feed(row("t2", "disregard", 1030))
+    assert only(e).note == "possibly cancelled"
+    clock.t = 1070
+    e.feed(row("t3", second, 1060))
+    assert only(e).note != "possibly cancelled" and len(pushed(sink)) == 2
 
 
 @pytest.mark.parametrize("second", [
@@ -169,6 +243,108 @@ def test_the_store_keeps_the_kinds_and_the_app_and_phone_have_one_row(tmp_path):
     assert got["title"] == "PD · Barricade · EDP · Port Chester"
 
 
+@pytest.mark.parametrize("old_table", [False, True])
+def test_after_a_restart_a_new_kind_still_alerts_once(tmp_path, old_table):
+    from tests.test_cad import make_cad
+    clock = Clock()
+    cad = make_cad(tmp_path, clock=clock)
+
+    def start():
+        sink = RecordingSink()
+        return IntelEngine(settings={}, events=SqlEvents(cad.store), locate=example_locate, thread=False, clock=clock,
+                           sink=sink, store=cad.store), sink
+    e, sink = start()
+    e.feed(row("t1", BARRICADE, 1000))
+    [first] = e.events.open_events()
+    assert len(pushed(sink)) == 1
+    if old_table:                                       # a row written before the new columns
+        for c in ("also", "parts"):
+            cad.store.db.execute(f"ALTER TABLE intel_events DROP COLUMN {c}")
+    e, sink = start()
+    clock.t = 1070
+    e.feed(row("t2", "shots fired at 100 Example Ave", 1060))
+    [ev] = e.events.open_events()
+    assert ev.id == first.id and kinds(ev) == ["barricade", "weapons"] and len(pushed(sink)) == 1
+    e, sink = start()
+    clock.t = 1100
+    e.feed(row("t3", "shots fired at 100 Example Ave", 1090))
+    e.feed(row("t4", BARRICADE, 1095))
+    assert pushed(sink) == []
+
+
+# -- every pair of pushing kinds --------------------------------------------------------------------------------------
+
+# words that push each police kind on its own (the rules' own phrases)
+PHRASE = {"weapons": "shots fired", "officer": "officer down", "barricade": "barricaded subject",
+          "water_rescue": "person in the water", "fire_report": "smoke showing",
+          "fire_call": "smell of smoke, notify the fd", "mva_injury": "accident with injuries", "hazmat": "odor of gas",
+          "wires_down": "wires down", "pursuit": "in pursuit", "edp": "emotionally disturbed male",
+          "dispute": "male being assaulted", "assault": "caller states i was assaulted", "alarm": "fire alarm activation"}
+FIRE_PAIR = {"fire_report", "fire_call"}             # one is the other (defer_to): never a second alert, as before
+
+
+# pd.assault stays silent beside "officer down" and an assault in progress: these two pairs are built otherwise
+TOGETHER = {("assault", "officer"): "officer needs help at 100 Example Ave, the victim was punched, caller states i was assaulted",
+            ("assault", "dispute"): "domestic has turned physical at 100 Example Ave, caller states i was assaulted"}
+
+
+def two_streets(text, scope):
+    if "200 sample" in text.lower():
+        return Place("address", 41.05, -73.61, 25.0, "200 Sample St, Port Chester", "Port Chester", True, 0.9)
+    return example_locate(text, scope)
+
+
+def pair_engine(clock):
+    e, sink = engine(clock=clock, locate=two_streets)
+    e.policy.cfg.update(per_hour=100, per_category_hour=100)
+    return e, sink
+
+
+def test_the_phrases_are_every_pushing_police_kind():
+    e, _sink = engine()
+    pack = e.pack("police")
+    assert set(PHRASE) == {k for k in pack.categories if pack.category(k).get("mode") == "push"}
+
+
+@pytest.mark.parametrize("where", [" at 100 Example Ave", " at 200 Sample St", ""])
+def test_every_kind_after_every_other_still_alerts(where):
+    silent = []
+    for a in PHRASE:
+        for b in PHRASE:
+            if a == b:
+                continue
+            clock = Clock()
+            e, sink = pair_engine(clock)
+            e.feed(row("t1", f"{PHRASE[a]} at 100 Example Ave", 1000))
+            n = len(pushed(sink))
+            clock.t = 1070
+            e.feed(row("t2", PHRASE[b] + where, 1060))
+            if not (n == 1 and len(pushed(sink)) == 2):
+                silent.append((a, b))
+    # a burning smell with no place is held for one, and one job's fire is not raised twice: both as before
+    expect = {(a, b) for a in PHRASE for b in PHRASE
+              if a != b and ((b == "fire_call" and where == "") or ({a, b} == FIRE_PAIR and where != " at 200 Sample St"))}
+    assert set(silent) == expect
+
+
+def test_every_pair_in_one_transmission_is_one_alert_naming_both():
+    wrong = []
+    for a in PHRASE:
+        for b in PHRASE:
+            if a >= b:
+                continue
+            e, sink = pair_engine(Clock())
+            e.feed(row("t1", TOGETHER.get((a, b)) or f"{PHRASE[a]} at 100 Example Ave, {PHRASE[b]}", 1000))
+            pack = e.pack("police")
+            # a kind that defers to the other (the pack's own pairs) is not named: one call, as before
+            names = [pack.category(k)["label"] for k, o in ((a, b), (b, a))
+                     if o not in _defers(pack, k)]
+            got = [d.message["title"] for d in pushed(sink)]
+            if len(got) != 1 or len(e.events.all()) != 1 or not all(n in got[0] for n in names):
+                wrong.append((a, b, got))
+    assert wrong == []
+
+
 def test_an_older_table_gets_the_columns(tmp_path):
     from tests.test_cad import make_cad
     cad = make_cad(tmp_path)
@@ -179,7 +355,7 @@ def test_an_older_table_gets_the_columns(tmp_path):
     assert SqlEvents(cad.store).get(ev.id).also == []
 
 
-def test_through_the_push_service_one_alert_sounds_again_only_for_a_more_serious_kind(tmp_path):
+def test_through_the_push_service_one_alert_sounds_once_more_for_each_new_kind(tmp_path):
     from sizeup.push import service
     from tests.test_push import Hub
     hub = Hub(tmp_path)
@@ -205,12 +381,13 @@ def test_through_the_push_service_one_alert_sounds_again_only_for_a_more_serious
         assert len(say("t3", BARRICADE)) == 2
         [ev] = e.events.open_events()
         assert alert == f"radio:{ev.id}"
-        # a less serious kind on an open one: its words change silently
+        # a less serious kind on an open one: the same notification, one more sound; heard again, none
         other = say("t4", "barricaded subject at Sample St and Test Rd")[-1]
         assert other[0] != alert
         n = len(hub.sns.sent)
         after = say("t5", "emotionally disturbed male at Sample St and Test Rd")
-        assert after[n:] == [(other[0], "PD · Barricade · EDP · Rye", False)]
+        assert after[n:] == [(other[0], "PD · Barricade · EDP · Rye", True)]
+        assert len(say("t6", "emotionally disturbed male at Sample St and Test Rd")) == len(after)
         assert len(hub.svc.store.q("SELECT id FROM push_alerts WHERE kind = 'radio'")) == 2
     finally:
         hub.svc.store.close()

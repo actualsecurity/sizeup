@@ -117,6 +117,9 @@ def test_rows_read_twenty_minutes_and_three_hours_late_are_kept_at_log_never_pus
         assert (fc.category, fc.also) == ("weapons", ["fire_call"])               # one job at that address (#1759)
         clock.t += 60                                                  # fresh words now: a push of its own
         assert e.feed(row("f", "respond to 100 Example Ave, male with a gun", clock.t - 5)) and len(pushed(sink)) == 1
+        clock.t += 60                                                  # ... and the smell heard again there alerts too
+        e.feed(row("g", f"{SMELL}, {FD}", clock.t - 5))
+        assert len(pushed(sink)) == 2
 
 
 def test_an_old_row_never_reopens_or_pushes_an_event_again():

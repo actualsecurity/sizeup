@@ -1115,8 +1115,8 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   `ended_at`, `end_code` with fixed `end_text` (`context_bundle.ended`'s, as the console's, #1462), `incident_id`, and `alarm_id` where an ADS-B alarm says the same.
 - **One job, one row** (#1759): a radio intel job of two kinds (a barricaded person in crisis) is one pre-alert. `kind` is
   the most serious, `also` (left out when there is none) the others' codes, and `title` names them all. The `id` stays when
-  a kind is added or a more serious one takes `kind`, so a phone changes the same notification: a more serious one sounds
-  once more, a less serious one updates it silently.
+  a kind is added or a more serious one takes `kind`, so a phone changes the same notification, and it sounds once more
+  for each kind heard later that would have alerted on its own.
 - **Above the calls**: `status` is `open` and `incident_id` is null. A call made from it takes it over, and
   closing that call doesn't give it back. Only when the call is dismissed (never a real call) is the open pre-alert back on
   top. When the call is merged, `incident_id` is the one it went into, open or closed; null when that one was dismissed. `near_incident_id` says a call of ours is at its place; such a pre-alert
