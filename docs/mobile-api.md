@@ -1036,6 +1036,38 @@ log). A report that beats the log, after a publish that timed out, is dropped. A
 `Retry-After`. Both are pruned hourly by the leader, also with push switched off. On Health: one row per kind in Feeds,
 "Alert time: &lt;kind>", as median / slowest (count).
 
+#### Lock screen card
+
+One Live Activity per phone for all open calls. It is beside the dispatch alert, which stays what wakes people: the card
+never delays or replaces it. Features `live_card` (updates and the end of a card the app started; needs `push` and
+`auth`) and `live_card_start` (started by push; needs `live_card`, and stays off until a phone has shown that the start's
+own alert is no second banner beside the critical one). Both off. **As built: registration only**; nothing is sent.
+
+| Endpoint | What |
+|---|---|
+| `PUT`/`DELETE /api/v1/me/card` | the card's update token, with `activity_id`, `incident`, `environment` |
+| `PUT`/`DELETE /api/v1/me/card-start` | the phone's push-to-start token, with `environment` |
+
+Both need the phone registered for alerts and die with that registration; the newest token wins; tokens are never
+answered or logged. They are kept as they are in hub.sqlite (the device token is not: SNS keeps that one).
+
+**On the card:** type, street (never an apartment; only a place on the map), running time, my answer, how many are
+coming, the rigs, a mayday line, "as of". Two calls, then "+N". Never a name, radio words or a comment. The rigs line
+names only rigs on scene or responding ("E1 on scene · E2 responding", "not confirmed" in words); when too long, on
+scene first, then "+N". Notices never.
+
+**Who, when started by push:** everyone the dispatch alert goes to, after it; not one who said "Not coming" unless the
+call turns emergency; only a phone with no card registered.
+
+**Sending.** Every push carries the whole state and a timestamp. At once, priority 10 (counts against Apple's hourly
+budget): start, a second call, the address, mayday, all clear, closed. Gathered 15 s, priority 5 (does not count): answers,
+counts, rigs. A newer state replaces one still waiting. `stale-date` 8 min ahead, refreshed every 5 min while open: past
+it the card says "Tap to update · as of HH:MM". `apns-expiration`: counts, rigs and refresh 60 s; start 2 min; address,
+mayday, all clear 5 min; end 4 h; one attempt 10 s. State and attributes under 1 KB (Apple's limit 4 KB).
+
+**Limits.** iOS ends a Live Activity after 8 h (gone from the lock screen within 12); opening the app starts a new one.
+Apple says nothing of Low Power, a force-quit app or a reboot before unlock: to be tried on a phone.
+
 ### 4.4 Device push: as built (#563)
 
 The hub side of 4.3 is `sizeup/push/`, started from #656 by @bentdoug. It is idle until ALL of: the app's sign-in is

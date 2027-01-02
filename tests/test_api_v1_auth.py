@@ -957,6 +957,8 @@ def test_the_route_table_declares_who_what_flag_and_role_for_every_route(rig):
                 else "response_location" if r.path.endswith("/rig/sharing")
                 else "rigs" if "/rig" in r.path else "site_info" if "/site" in r.path
                 else "profiles" if r.path.endswith("/profile") else "alert_times" if r.path.endswith("/alert-times")
+                else "live_card" if r.path.endswith("/me/card")
+                else "live_card_start" if r.path.endswith("/card-start")
                 else "push" if r.path.startswith("/api/v1/me/")
                 else "documents" if r.path.startswith("/api/v1/documents/") else "reads")
         assert r.flag == flag, (r.method, r.path)

@@ -8,6 +8,7 @@ an older release never reads them.
     push_outbox    one row per alert and phone, updated in place when the alert changes
     push_sends     with `alert_times` (#1431): one row per send SNS took or may have taken, 2 days
     push_times     ... and how long one took to reach a phone, 30 days: nobody and no call named
+    push_cards     with `live_card`: the tokens of a phone's lock screen card. SECRETS: never logged or answered
 
 hub.sqlite is replicated, and writes go through the fence (sizeup/fence.py): a task that is not the leader refuses."""
 from __future__ import annotations
@@ -59,6 +60,12 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS push_times (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, level TEXT NOT NULL, app_version TEXT NOT NULL, day INTEGER NOT NULL,
   received_s REAL, delivered_s REAL)""",
+    # what: "start" (push-to-start, one per phone) or "card" (the update token of the phone's one card, with its activity
+    # and the call it was started for). Unlike the device token these are kept as they are: no SNS endpoint stands for
+    # them yet. Gone with the phone's row
+    """CREATE TABLE IF NOT EXISTS push_cards (
+  device_id TEXT NOT NULL, what TEXT NOT NULL, env TEXT NOT NULL, token TEXT NOT NULL, activity TEXT NOT NULL DEFAULT '',
+  incident INTEGER, updated REAL NOT NULL, PRIMARY KEY (device_id, what))""",
     "CREATE INDEX IF NOT EXISTS push_times_day ON push_times (day)",
     "CREATE INDEX IF NOT EXISTS push_sends_at ON push_sends (sent_at)",
 )

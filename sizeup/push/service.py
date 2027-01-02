@@ -47,6 +47,10 @@ NOTIFICATIONS = ("authorized", "provisional", "denied", "not_determined")
 CRITICAL_STATES = ("authorized", "denied", "not_determined", "not_supported")
 TOKEN = re.compile(r"[0-9a-fA-F]{64,400}")
 KEY = re.compile(r"[A-Za-z0-9-]{8,36}")
+# ActivityKit's tokens (the lock screen card): their length is not the device token's, and Apple states none
+CARD_TOKEN = re.compile(r"[0-9a-fA-F]{64,512}")
+ACTIVITY = re.compile(r"[A-Za-z0-9-]{8,64}")
+CARD_MAX_S = 12 * 3600          # iOS keeps a card no longer (8 h live, then 4 h on the lock screen)
 LOUD = ("dispatch", "prealert", "emergency")          # critical by default; a person may lower them
 KINDS = (*LOUD, "aircraft", "radio")
 DEFAULT_CHOICES = {"dispatch": "critical", "prealert": "critical", "emergency": "critical",
@@ -365,6 +369,7 @@ class PushService:
                     self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (other["device_id"],))
                     self.store.run("DELETE FROM push_given WHERE device_id = ?", (other["device_id"],))
                     self.store.run("DELETE FROM push_sends WHERE device_id = ?", (other["device_id"],))
+                    self.store.run("DELETE FROM push_cards WHERE device_id = ?", (other["device_id"],))
                 self.store.run("INSERT INTO push_phones (device_id, email, env, endpoint, app, notifications, critical, "
                                "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device_id) DO UPDATE "
                                "SET email = excluded.email, env = excluded.env, endpoint = excluded.endpoint, "
@@ -409,8 +414,39 @@ class PushService:
         self.store.run("DELETE FROM push_outbox WHERE device_id = ?", (device_id,))
         self.store.run("DELETE FROM push_given WHERE device_id = ?", (device_id,))
         self.store.run("DELETE FROM push_sends WHERE device_id = ?", (device_id,))
+        self.store.run("DELETE FROM push_cards WHERE device_id = ?", (device_id,))
         self._delete(r["endpoint"])
         return True
+
+    # -- the lock screen card's tokens (`live_card`) -----------------------------------------------------------------
+
+    def keep_card(self, device_id: str, what: str, env: str, token: str, activity: str = "",
+                  incident: int | None = None) -> None:
+        """Register or replace (newest wins) this phone's push-to-start token ("start") or its card's update token
+        ("card"). PushError 409: the phone is not registered for alerts, whose row these live and die with."""
+        with self._endpoint_lock:
+            if self.store.one("SELECT 1 AS x FROM push_phones WHERE device_id = ?", (device_id,)) is None:
+                raise PushError(409, "not_registered", "this phone is not registered for alerts")
+            with self.store.locked():
+                if self.store.has("push_cards"):       # one token, one phone
+                    self.store.run("DELETE FROM push_cards WHERE token = ? AND device_id != ?", (token, device_id))
+                self.store.run("INSERT INTO push_cards (device_id, what, env, token, activity, incident, updated) VALUES "
+                               "(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device_id, what) DO UPDATE SET env = excluded.env, "
+                               "token = excluded.token, activity = excluded.activity, incident = excluded.incident, "
+                               "updated = excluded.updated",
+                               (device_id, what, env, token, activity, incident, self.clock()))
+
+    def drop_card(self, device_id: str, what: str) -> None:
+        if self.store.has("push_cards"):
+            self.store.run("DELETE FROM push_cards WHERE device_id = ? AND what = ?", (device_id, what))
+
+    def card_tokens(self, device_id: str) -> dict[str, dict]:
+        """This phone's tokens by "start" and "card", for the sender. A card older than iOS keeps one is not one."""
+        if not self.store.has("push_cards"):
+            return {}
+        rows = self.store.q("SELECT c.* FROM push_cards c JOIN push_phones p ON p.device_id = c.device_id "
+                            "WHERE c.device_id = ?", (device_id,))
+        return {r["what"]: r for r in rows if r["what"] == "start" or self.clock() - r["updated"] < CARD_MAX_S}
 
     # -- the test alert ---------------------------------------------------------------------------------------------
 
@@ -600,6 +636,8 @@ class PushService:
         self.store.run("DELETE FROM push_given WHERE call NOT IN (SELECT id FROM push_alerts)")
         self.store.run("DELETE FROM push_outbox WHERE updated < ?", (now - KEEP_S,))
         self.store.run("DELETE FROM push_state WHERE key LIKE 'due:%' AND at < ?", (now - GAP_MAX_S - 86400,))
+        if self.store.has("push_cards"):
+            self.store.run("DELETE FROM push_cards WHERE what = 'card' AND updated < ?", (now - CARD_MAX_S,))
         phones = (self.store.one("SELECT COUNT(*) AS n FROM push_phones") or {"n": 0})["n"]
         dead = self.store.q("SELECT device_id FROM push_phones WHERE disabled < ?", (now - DISABLED_KEEP_S,))
         if len(dead) * 2 <= phones:                    # most of them at once is a fault of ours, not dead phones

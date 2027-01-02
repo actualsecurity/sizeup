@@ -156,6 +156,11 @@ ROUTES: list[Route] = [
     Route("DELETE", "/api/v1/me/push", push.delete_push, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push-choices", push.put_choices, "device", "push", "read"),
     Route("PUT", "/api/v1/me/push-tests/{key}", push.put_test, "device", "push", "app"),
+    # the lock screen card's tokens (docs/mobile-api.md "Lock screen card")
+    Route("PUT", "/api/v1/me/card", push.put_card, "device", "live_card", "read"),
+    Route("DELETE", "/api/v1/me/card", push.delete_card, "device", "live_card", "read"),
+    Route("PUT", "/api/v1/me/card-start", push.put_card_start, "device", "live_card_start", "read"),
+    Route("DELETE", "/api/v1/me/card-start", push.delete_card_start, "device", "live_card_start", "read"),
     # how long alerts took to reach the token's own phone (#1431)
     Route("PUT", "/api/v1/me/alert-times", push.put_alert_times, "device", "alert_times", "read"),
     # the incoming-page button (#1229): the role is the floor; who may press is a permission of the person, asked by the

@@ -165,7 +165,8 @@ def test_every_route_declares_its_flag_its_role_and_who_may_call_it():
                              "lookup", "listen", "documents", "site_info", "auto_answers", "profiles", "area",
                              "dispatching", "listen_clips", "response_location",
                              "rig_follow", "chief_cars", "driver_lists", "manning", "alert_times", "rig_signs",
-                             "map_objects", "map_outlines", "map_base"}
+                             "map_objects", "map_outlines", "map_base",
+                             "live_card", "live_card_start"}
 
 
 # -- the catch-all ----------------------------------------------------------------------------------------------

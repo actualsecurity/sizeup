@@ -1,0 +1,11 @@
+type: object
+additionalProperties: false
+required: [token, environment]
+properties:
+  token:
+    type: string
+    pattern: "^[0-9a-fA-F]{64,512}$"
+    description: "The ActivityKit push token, as hexadecimal."
+  environment:
+    type: string
+    enum: [sandbox, production]

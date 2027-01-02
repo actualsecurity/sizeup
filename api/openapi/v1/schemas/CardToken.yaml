@@ -1,0 +1,19 @@
+type: object
+additionalProperties: false
+required: [token, environment, activity_id, incident]
+properties:
+  token:
+    type: string
+    pattern: "^[0-9a-fA-F]{64,512}$"
+    description: "The ActivityKit push token, as hexadecimal."
+  environment:
+    type: string
+    enum: [sandbox, production]
+  activity_id:
+    type: string
+    pattern: "^[A-Za-z0-9-]{8,64}$"
+    description: "The Live Activity's id."
+  incident:
+    type: integer
+    minimum: 1
+    description: "The call the card was started for."

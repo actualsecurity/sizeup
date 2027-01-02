@@ -1,5 +1,6 @@
 """The app's push routes (#563, docs/mobile-api.md section 4.3): /api/v1/me/push, /me/push-choices,
-/me/push-tests/{key} and /me/alert-times (#1431). The phone is the bearer token's device and the person is the token's: no id is sent, so nobody
+/me/push-tests/{key}, /me/alert-times (#1431),
+/me/card and /me/card-start (the lock screen card's tokens). The phone is the bearer token's device and the person is the token's: no id is sent, so nobody
 can act for another. This module imports no database: the service is sizeup/push/service.py."""
 from __future__ import annotations
 
@@ -65,6 +66,51 @@ def delete_push(ctx):
     def act(s, device, email):
         s.unregister(device)
         return 200, s.state(device, email)
+    return _answer(ctx, act)
+
+
+# The lock screen card's tokens (`live_card`, `live_card_start`). Secrets: taken, never answered and never logged.
+
+def _card_token(d: dict) -> None:
+    if not isinstance(d["token"], str) or not svc.CARD_TOKEN.fullmatch(d["token"]):
+        raise svc.PushError(400, "bad_request", "token: the ActivityKit push token, hexadecimal")
+    if d["environment"] not in svc.ENVIRONMENTS:
+        raise svc.PushError(400, "bad_request", f"environment: one of {', '.join(svc.ENVIRONMENTS)}")
+
+
+def put_card(ctx):
+    def act(s, device, email):
+        d = _body(ctx, {"token", "environment", "activity_id", "incident"})
+        _card_token(d)
+        if not isinstance(d["activity_id"], str) or not svc.ACTIVITY.fullmatch(d["activity_id"]):
+            raise svc.PushError(400, "bad_request", "activity_id: the Live Activity's id")
+        if not (isinstance(d["incident"], int) and not isinstance(d["incident"], bool) and 1 <= d["incident"] <= 1e15):
+            raise svc.PushError(400, "bad_request", "incident: the id of the call the card was started for")
+        s.keep_card(device, "card", d["environment"], d["token"], d["activity_id"], d["incident"])
+        return 204, None
+    return _answer(ctx, act)
+
+
+def put_card_start(ctx):
+    def act(s, device, email):
+        d = _body(ctx, {"token", "environment"})
+        _card_token(d)
+        s.keep_card(device, "start", d["environment"], d["token"])
+        return 204, None
+    return _answer(ctx, act)
+
+
+def delete_card(ctx):
+    def act(s, device, email):
+        s.drop_card(device, "card")
+        return 204, None
+    return _answer(ctx, act)
+
+
+def delete_card_start(ctx):
+    def act(s, device, email):
+        s.drop_card(device, "start")
+        return 204, None
     return _answer(ctx, act)
 
 
