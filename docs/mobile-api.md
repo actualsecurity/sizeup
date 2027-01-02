@@ -1569,12 +1569,16 @@ The slow-changing points the web map shows that the app does not ship with (`siz
 
 | Key | Points | Kinds | The hub's copy | About |
 |---|---|---|---|---|
-| `rail-poles` | catenary structure numbers | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, 28 KB, 5 KB gzipped |
+| `rail-poles` | catenary structures: number, and the line across the tracks | `pole` | the rail assets copy (`[trains]`, `sizeup/railassets.py`) | 450 points, about 65 KB with the lines |
 | `rail-mileposts` | rail mileposts and tenths | `milepost`, `tenth` | the same | 220 points, 15 KB, 3 KB gzipped |
 | `highway-mileposts` | highway reference markers and tenth-mileposts, with `route` and `dir` | `milepost`, `tenth` | the gazetteer's mile markers in the `[roads]` area | 780 points, 68 KB, 9 KB gzipped |
 
 - **The app keeps its own copy** of each layer. It reads the list (at sign-in and now and then), then only the layers
   whose version differs from its copy's. A layer no longer listed is not a reason to drop the copy.
+- **A structure's line** (`tick`, two points) is the one the web map draws square across the tracks, worked out by
+  the hub from the track data (`railassets.RailRef`). It is left out where there is none: a structure away from the
+  line, or before the trains' line is loaded. The version covers it, so the app reads the layer again when a line
+  appears or moves. Older apps ignore the field.
 - **Nothing about the phone.** No bbox, address or call number in either request: a layer is read whole.
 - **Version and ETag.** The version is made from the points alone, in a fixed order, so a restart, a deploy hand-over or
   a re-read of the same data does not change it. The layer's ETag is that version. The list has its own ETag. Both
