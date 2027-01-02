@@ -3678,7 +3678,7 @@ coming" never takes the place of an answer to another call):
 | The answer | Counts for | State until there | Once there |
 |---|---|---|---|
 | to the station with a rig picked | that rig only, no longer their company's or any other | `coming` | `manned` |
-| to the station at a firehouse, no rig picked | the unit they count for, if it is kept at that firehouse (the rig's own or their company's home) and they drive it; nothing else there | `coming` | `manned` |
+| to the station at a firehouse, no rig picked | the unit they count for, if it is kept at that firehouse (the rig's own or their company's home) and they drive it; nothing else there | nothing of the answer's own: they are taking no rig | `manned` |
 | to the scene | nothing: they are on a call | | |
 
 - **There:** they said they arrived, their phone was seen at the firehouse (6.2's finding, which a chief's car already
