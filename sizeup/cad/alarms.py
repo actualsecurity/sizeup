@@ -1181,6 +1181,8 @@ class Alarms:
         if chk is None and v.action == proof.RAISE:
             return v                                   # (proof at once: no check)
         if chk is None:
+            if v.action == proof.WAIT:                 # (before the row is there: settle(), on its own thread, would
+                self._asked.add(tid)                   #  take it for another process' and raise it at once)
             with self.store.tx() as db:
                 db.execute("INSERT INTO mayday_checks (traffic_id, at, channel, created_at, t, model, state) VALUES "
                            "(?, ?, ?, ?, ?, ?, 'pending')",
