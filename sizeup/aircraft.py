@@ -204,6 +204,7 @@ ARRIVAL_NM = 15.0             # inbound, descending and low enough this close: a
 RECEIVER_POLL_S = 2.0         # our receiver's files: cheap, local (the API feeds' rates: PRIMARY_S, SECONDARY_S below)
 DEMAND_S = 60.0               # a viewer's ask keeps the feed coming this long
 WAIT_FIRST_S = 5.0            # an ask with nothing fresh waits this long for the read it wakes
+QUIET_STOP_S = 300.0          # an emergency last heard this long before a start: its ending then is silent
 STALE_S = 15.0                # a position older than this is drawn hollow, with its age
 DROP_S = 60.0                 # ... and gone after this (shortfinal's drop_after_s)
 FEED_STALE_S = 30.0           # a receiver file whose own clock is older than this: its decoder has stopped
@@ -2077,6 +2078,7 @@ class AircraftLayer:
         self.ended: dict[str, float] = {}           # key -> when it ended (no re-alarm within REALARM_S)
         self.ended_prealert: dict[str, bool] = {}   # key -> it had a pre-alert (reopened if it comes back in that time)
         self._restored = False                      # the alarms open at the start are in emerg (_restore)
+        self._started = self.clock()
         self.raised: deque = deque()                # when each aircraft alarm was raised (MAX_ALARMS an hour)
         # key -> {first (hub time), msgs [(feed, message time on that feed's clock)], track, code, meaning,
         # contradicted}: a squawk seen, not confirmed yet (CONFIRM_S); recheck: the feeds to read again for them
@@ -2836,7 +2838,7 @@ class AircraftLayer:
     def _restore(self, now: float) -> None:
         """Once, at the first good answer after a start: the alarms still on, as they were last heard, so the watch keeps
         or ends them the ordinary way. One not heard for REALARM_S is ended at once (a new squawk is a new alarm); an
-        ending of one not heard since the start is silent."""
+        ending of one not heard since the start, and last heard over QUIET_STOP_S before it, is silent."""
         if self._restored or self.on_restore is None:
             return
         try:
@@ -2847,7 +2849,8 @@ class AircraftLayer:
         self._restored = True
         for ev, aid, heard in rows:
             key = f"{ev.get('hex')}:{ev.get('code')}"
-            cur = {"event": ev, "alarm": aid, "since": heard, "seen": heard, "from": now, "quiet": True,
+            cur = {"event": ev, "alarm": aid, "since": heard, "seen": heard, "from": now,
+                   "quiet": self._started - heard > QUIET_STOP_S,     # (a short stop: an ordinary ending, with sound)
                    "prealert": self.prealerts is not None, "updated": 0.0}
             if now - heard > REALARM_S:
                 self._end(key, cur, why="no longer reported")

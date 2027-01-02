@@ -345,10 +345,11 @@ def test_landed_while_the_hub_was_down_and_the_next_squawk_is_a_new_loud_alarm(h
     after.silent(5400 - down if down < 5400 else 90)
     a = hub.cad.alarms.get(first)
     assert a["ended_at"] and a["ended_at"] < hub.clock.t - down + 30          # when it was heard, not now
-    assert [p for _, p in after.words()[1:]] == [2] and sum(sounds(hub)) == 1
+    quiet = down > A.QUIET_STOP_S
+    assert [p for _, p in after.words()[1:]] == [2 if quiet else 3] and sum(sounds(hub)) == (1 if quiet else 2)
     n = len(sky.push.got)
     after.heard(30)
-    assert len(hub.cad.alarms.history()) == 2 and after.words()[n:] == [ON] and sum(sounds(hub)) == 2
+    assert len(hub.cad.alarms.history()) == 2 and after.words()[n:] == [ON] and sum(sounds(hub)) == (2 if quiet else 3)
 
 
 def test_the_new_squawk_is_the_first_answer_after_a_long_stop(hub):
@@ -449,3 +450,44 @@ def test_the_loss_does_not_sound_where_the_kind_is_off(hub):
     hub.svc.set_choices("pat@example.org", {**service.DEFAULT_CHOICES, "aircraft": "off"})
     sky.silent()
     assert len(hub.sns.sent) == 1
+
+
+def test_lost_during_a_short_restart_is_an_ordinary_first_loss_with_sound(hub):
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    hub.clock.t += 30
+    after = Loud(hub, sky.push)
+    after.silent()
+    assert after.words() == [ON, LOST] and sum(sounds(hub)) == 2 and last(hub) == (GONE, True, "active")
+
+
+def test_a_silent_ending_at_a_start_uses_up_no_sound(hub):
+    """A partial feed at the first answer after a long stop: ended silently, heard again, and then really lost."""
+    hub.phone()
+    sky = Loud(hub)
+    sky.heard()
+    hub.clock.t += 400
+    after = Loud(hub, sky.push)
+    after.silent(90)
+    assert after.words() == [ON, ("No longer heard", 2)] and sum(sounds(hub)) == 1
+    after.heard(rule.RESOUND_S)
+    n = sum(sounds(hub))
+    after.silent(rule.RESOUND_S)
+    assert after.words()[-1] == LOST and sum(sounds(hub)) == n + 1 and last(hub) == (GONE, True, "active")
+
+
+def test_a_failed_write_of_the_heard_time_holds_no_alert_up(hub):
+    hub.phone()
+    hub.cad.store.db.execute("CREATE TRIGGER nope BEFORE UPDATE OF heard_at ON alarms BEGIN SELECT RAISE(ABORT, 'no'); END")
+    sky = Loud(hub)
+    sky.heard()
+    assert sky.words() == [ON] and sounds(hub) == [True]
+
+
+def test_the_heard_time_is_no_change_of_the_consoles_state(hub):
+    sky = Loud(hub)
+    sky.heard()
+    before = hub.cad.store.state_rev
+    hub.cad.alarms.aircraft_heard(alarm(hub)["id"], {"hex": "a5bf1b"})
+    assert hub.cad.store.state_rev == before
