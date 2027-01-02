@@ -6,9 +6,12 @@ from __future__ import annotations
 import contextlib
 import json
 import threading
+import time
 
 import pytest
 
+from sizeup.cad import service as cad_service
+from sizeup.push import sources
 from tests.test_incident_sources import T0, Rig
 from tests.test_page_nest import FEED_AT, say, streets  # noqa: F401 - the invented street map
 from tests.test_street_only import feed_event
@@ -166,3 +169,56 @@ def test_a_nested_page_merged_into_its_call_sends_no_second_alert(nest, monkeypa
         nest.look()
     assert nest.rig.cad.store.incident(page)["status"] == "dismissed"
     assert sounds(nest.hub).count(True) == 1 and "Cancelled" not in titles(nest.hub), titles(nest.hub)
+
+
+# -- what is new goes at once (#1764) ------------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def looking_at_every_commit(nest):
+    """The watcher's first look as soon as it can after each commit, on a thread of its own, as on a hub."""
+    svc, woken, stop = nest.hub.svc, threading.Event(), threading.Event()
+
+    def run():
+        while not stop.is_set():
+            if woken.wait(0.05):
+                woken.clear()
+                svc._first()
+    nest.rig.cad.store.db.watch = (sources.WATCHED, woken.set)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    try:
+        yield
+        while woken.is_set():
+            time.sleep(0.01)
+    finally:
+        stop.set()
+        t.join(60)
+
+
+@pytest.mark.parametrize("first", ["page", "county"])
+def test_a_page_and_its_county_call_in_one_burst_are_one_notification(nest, first):
+    with looking_at_every_commit(nest):
+        for what in (("page", "county") if first == "page" else ("county", "page")):
+            getattr(nest, what)()
+            time.sleep(0.1)
+    for _ in range(5):
+        nest.look()
+    sent = nest.hub.sns.sent
+    assert sum("sound" in p["aps"] for _, p, _ in sent) == 1
+    assert len({a["AWS.SNS.MOBILE.APNS.COLLAPSE_ID"] for *_, a in sent}) == 1
+    assert not nest.hub.svc.problem
+
+
+def test_an_upgrade_pages_card_says_upgrade_at_its_first_send(nest, monkeypatch):
+    real, looks = cad_service.Cad._page_upgraded, []
+
+    def upgraded(self, *a, **kw):
+        nest.hub.svc._first()
+        looks.append(len(nest.hub.sns.sent))
+        return real(self, *a, **kw)
+    monkeypatch.setattr(cad_service.Cad, "_page_upgraded", upgraded)
+    nest.rig.page("p1", "Port Chester Fire Department, this is an upgrade of your last alarm, full department response "
+                        "to 47 Dummerford Avenue for a structure fire. Time out 1431.")
+    nest.hub.svc._first()
+    assert looks == [0]
+    assert nest.hub.sns.sent[0][1]["aps"]["alert"]["title"].startswith("Upgrade: ")
