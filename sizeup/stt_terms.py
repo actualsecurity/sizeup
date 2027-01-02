@@ -376,9 +376,27 @@ def _send(method: str, url: str, headers: dict, timeout: float) -> tuple[int, di
         return e.code, dict(e.headers.items()) if e.headers else {}, e.read(1 << 14)
 
 
+# A list in the bucket that can't be meant (#1732: on 2026-12-30 a one-line placeholder was uploaded, and the fire model
+# wrote its one term into 99 live transcripts): fewer terms than MIN_TERMS, or under MIN_KEPT of the one in use. Not
+# used; the one in use stays. A list taken away on purpose is a 404: that is done as asked. (A folder's: any size.)
+MIN_TERMS = 20
+MIN_KEPT = 0.25
+
+
+def refused(n: int, had: int, least: int = MIN_TERMS) -> str:
+    """Why a list of n terms isn't used in place of one of had (0: none), "" when it is."""
+    if n < least:
+        return f"refused: {n} term(s), under {least}"
+    if least and n < had * MIN_KEPT:
+        return f"refused: {n} terms, the one in use has {had}"
+    return ""
+
+
 class S3Files:
     """s3://<bucket>/<prefix>/<name>.txt, by a conditional GET (If-None-Match: 304 when unchanged). The hub's task role
     may already read every key of its backups bucket (sizeup-aws/2-iam.sh, policy "backups"): no IAM change."""
+
+    min_terms = MIN_TERMS                 # (refused(): a placeholder is never used)
 
     def __init__(self, bucket: str, prefix: str, region: str = "", endpoint: str = "",
                  send: Callable[[str, str, dict, float], tuple[int, dict, bytes]] | None = None,
@@ -479,7 +497,12 @@ class TermStore:
             elif status == 200:
                 try:
                     text = data.decode("utf-8")
-                    lists[name], secs[name] = (new_tag, parse(text)), sections(text)
+                    terms = parse(text)
+                    why = refused(len(terms), len(lists.get(name, ("", []))[1]), getattr(self.files, "min_terms", 0))
+                    if why:
+                        errors.append(f"{name}: {why}")
+                        continue
+                    lists[name], secs[name] = (new_tag, terms), sections(text)
                 except UnicodeDecodeError:
                     errors.append(f"{name}: not UTF-8")
         sets = build_sets({n: self.keep(t) for n, (_tag, t) in lists.items()})
@@ -504,7 +527,7 @@ class TermStore:
             self.log(f"speech-to-text terms: a change at {self.files.where()}: used once it is the same "
                      f"{SETTLE_S:g} s from now")
         if errors:
-            self.log(f"speech-to-text terms: {len(errors)} list(s) not read")
+            self.log(f"speech-to-text terms: {len(errors)} list(s) not read or refused")
         if changed:
             self.log("speech-to-text terms: " + (", ".join(f"{s.own} {len(s.terms)} ({s.v})" for s in sets.values())
                                                  or "none") + f" from {self.files.where()}")
