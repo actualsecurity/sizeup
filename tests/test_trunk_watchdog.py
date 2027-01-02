@@ -197,7 +197,7 @@ def go(r: Rig, t0: float, t1: float, each=None, cc: float | None = 40.0, every: 
     return t1
 
 
-def busy(r: Rig, cc: float | None = 40.0) -> float:
+def busy(r: Rig, cc: float | None = 40.0, every: float = 30.0) -> float:
     """3 h with a call a minute (the 15 min limit); returns its end."""
     nxt = [T0]
 
@@ -206,7 +206,7 @@ def busy(r: Rig, cc: float | None = 40.0) -> float:
             grant(r, t, "recording")
             r.call(t)
             nxt[0] += MIN
-    return go(r, T0, T0 + 3 * 3600, call, cc)
+    return go(r, T0, T0 + 3 * 3600, call, cc, every)
 
 
 def test_a_quiet_night_with_the_control_channel_decoded_is_left_alone_for_an_hour(tmp_path):
@@ -249,14 +249,116 @@ def test_calls_that_end_without_a_file_restart_it_after_two_minutes(tmp_path):
         grant(r, at, "recording")
         grant(r, at, "done")
     t1 = go(r, t, t + 120, dead)                                           # 4 in 90 s
-    assert r.starts == 1
-    go(r, t1, t1 + 31, dead)                                               # the 5th, and 2 min since the first
+    dead(t1)
+    r.step(t1 + 1)                                                         # the 5th: its file may still come
+    assert r.watchdog_lines() == []
+    r.step(t1 + trunkrecd.CALL_AFTER_S)
+    r.step(t1 + trunkrecd.CALL_AFTER_S + 1)
     (line,) = r.watchdog_lines()
     assert line == ("p25: watchdog: 5 calls recorded and no call file in 2 min: restarting trunk-recorder "
                     "(1 of 3 this hour)")
-    assert r.starts == 2 and r.s.watchdog.quiet == 1                       # it waits longer the next time
-    since = r.s.status["watchdog"]["since_file"]
-    assert since["concluded"] <= 1                                         # the new one is judged afresh
+    assert r.starts == 2
+    # it didn't help: no second quick one, the old limit doubled, so a restart is left for a hung decoder
+    t2 = go(r, t1 + 30, t1 + 29 * MIN, dead)
+    assert r.starts == 2
+    assert r.s.status["watchdog"]["since_file"]["concluded"] >= 60          # the hub hears of all of them, both runs
+    t3 = go(r, t2, t2 + 3 * MIN, dead)
+    assert r.starts == 3 and "no new call file for 30 min" in r.watchdog_lines()[-1]
+    go(r, t3, t3 + 3 * MIN, cc=None)                                       # (and then it hangs)
+    assert r.starts == 4 and "decoder hung?" in r.watchdog_lines()[-1]
+
+
+def test_never_a_second_quick_restart_without_a_file_between():
+    wd = trunkrecd.Watchdog()
+    for k in range(trunkrecd.WATCH_STUCK_N):
+        wd.line(HEAD.format(level="info") + "Concluding Recorded Call - Last Update: 4s", 100.0 + k)
+    assert wd.stuck(300.0) == "5 calls recorded and no call file in 3 min"
+    wd.quiet = 1                                                           # restarted for it, no file since
+    assert wd.stuck(300.0) == "" and wd.stuck(9000.0) == ""
+
+
+def test_a_stuck_one_is_restarted_quickly_once_an_hour(tmp_path):
+    r = Rig(tmp_path)
+    t = busy(r)
+
+    def dead(at):
+        grant(r, at, "done")
+    for k in range(3):                                                     # a file now and then, else nothing
+        r.call(t)
+        r.step(t + 31)
+        t = go(r, t + 40, t + 5 * MIN, dead)
+    assert r.starts == 2
+    t = go(r, t, t + 50 * MIN, r.call)
+    go(r, t + 10, t + 5 * MIN, dead)
+    assert r.starts == 3
+
+
+@pytest.mark.parametrize("after", [14 * MIN, 40 * MIN])
+def test_the_first_calls_after_a_quiet_stretch_never_restart_it(tmp_path, after):
+    """The limit of a system with calls counts from the end of the quiet, not from the last file before it."""
+    r = Rig(tmp_path)
+    t = busy(r)
+    t = go(r, t, t + after)
+    for k in range(3):
+        grant(r, t + k, "recording")                                       # three at once, still talking
+    t = go(r, t + 3, t + trunkrecd.WATCH_MIN_S - 60, every=10.0)
+    assert r.starts == 1
+    go(r, t, t + 2 * MIN)                                                  # never a file: now the 15 min are up
+    assert r.starts == 2 and "3 recording(s) begun" in r.watchdog_lines()[-1]
+
+
+@pytest.mark.parametrize("phase", range(0, 30, 5))
+def test_a_dialogue_after_a_quiet_stretch_is_seen_before_any_verdict(tmp_path, phase):
+    r = Rig(tmp_path)
+    t = go(r, busy(r), T0 + 3 * 3600 + 40 * MIN + phase)
+    for k in range(0, 120):                                                # a 7 s call every 9 s, each with its file
+        at = t + k
+        if k % 3 == 0:
+            rate(r, at, 40)
+        if k % 9 == 0:
+            grant(r, at, "recording")
+        if k % 9 == 7:
+            r.call(at)
+        r.step(at)
+    assert r.starts == 1
+
+
+@pytest.mark.parametrize("cc", [None, 1.0])
+def test_a_short_gap_of_the_control_channel_in_a_quiet_night_is_no_restart(tmp_path, cc):
+    r = Rig(tmp_path)
+    t = busy(r)
+    t = go(r, t, t + 40 * MIN)
+    t = go(r, t, t + 80, cc=cc, every=5.0)                                 # under 2 min without a rate, or one too low
+    t = go(r, t, t + 5 * MIN, every=5.0)
+    assert r.starts == 1
+
+
+@pytest.mark.parametrize("lull", [95, 110, 122])
+def test_files_not_yet_looked_at_are_no_stuck_recorder(tmp_path, lull):
+    """An empty call, a lull, then good calls seconds apart: their files came after the last look."""
+    for phase in range(0, 30, 6):
+        (tmp_path / f"{phase}").mkdir()
+        r = Rig(tmp_path / f"{phase}")
+        t = busy(r, every=MIN)
+        rate(r, t + 40, 40)
+        r.step(t + 40 + phase)
+        t += 75 + phase
+        grant(r, t, "done")
+        for k in range(1, lull + 40):
+            if k >= lull and (k - lull) % 6 == 0:
+                r.call(t + k)
+            if k % 3 == 0:
+                rate(r, t + k, 40)
+            r.step(t + k)
+        assert r.starts == 1, phase
+
+
+def test_a_restart_in_a_quiet_night_doubles_the_hour(tmp_path):
+    r = Rig(tmp_path)
+    t = busy(r)
+    last = r.s.watchdog.last_call
+    go(r, t, last + 3600 + 2 * 3600 - 60)
+    assert r.starts == 2
 
 
 def test_four_calls_with_nothing_in_them_are_no_stuck_recorder(tmp_path):
@@ -270,9 +372,9 @@ def test_four_calls_with_nothing_in_them_are_no_stuck_recorder(tmp_path):
         grant(r, t + 42 + k, "done")
     go(r, t + 60, last + trunkrecd.WATCH_MIN_S - 1)
     assert r.starts == 1 and r.watchdog_lines() == []
-    go(r, last + trunkrecd.WATCH_MIN_S, last + trunkrecd.WATCH_MIN_S + 31)
+    go(r, last + trunkrecd.WATCH_MIN_S, t + 40 + trunkrecd.WATCH_MIN_S + 31)
     (line,) = r.watchdog_lines()
-    assert "no new call file for 15 min, 4 recording(s) begun, 0 other grant(s) (limit 15 min" in line
+    assert "min, 4 recording(s) begun, 0 other grant(s) (limit 15 min" in line
 
 
 def test_one_long_call_is_no_stuck_recorder(tmp_path):
@@ -289,11 +391,10 @@ def test_no_recorder_free_is_not_quiet(tmp_path):
     """Every recorder hung: each grant finds none free."""
     r = Rig(tmp_path)
     t = busy(r)
-    last = r.s.watchdog.last_call
     r.step(t + 40)
     for k in range(3):
         grant(r, t + 41 + k, "no_recorder")
-    go(r, t + 60, last + trunkrecd.WATCH_MIN_S + 31)
+    go(r, t + 60, t + 40 + trunkrecd.WATCH_MIN_S + 31)
     (line,) = r.watchdog_lines()
     assert "0 recording(s) begun, 3 with no recorder free, 0 other grant(s)" in line and r.starts == 2
 

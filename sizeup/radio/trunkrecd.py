@@ -64,9 +64,11 @@ restarted (Watchdog). Faults, each judged from trunk-recorder's start at the ear
               WATCH_BASE_MIN (10) calls in those 3 h (a quiet night, a service just installed) the longest. Each restart
               with no call since the last one doubles it, so a really quiet 4 am is restarted at most once or twice.
               Its own lines say which silence it is (#1705, Grants: what it did with each grant since the last file):
-                stuck   WATCH_STUCK_N (5) calls it concluded and no file, over WATCH_STUCK_S (2 min): restarted then
+                stuck   WATCH_STUCK_N (5) calls it concluded and no file, over WATCH_STUCK_S (2 min): restarted then,
+                        once an hour at most and not twice without a file between (then the limit above, doubled)
                 quiet   under WATCH_WANTED_N (3) grants it should have recorded and the control channel decoded: nobody
-                        talks. Never sooner than WATCH_QUIET_S (1 h; it could also hang without a line), said once
+                        talks. Never sooner than WATCH_QUIET_S (1 h; it could also hang without a line), said once.
+                        When it ends (calls again, the control channel gone) the limit above counts from there
     decoder   with "controlWarnRate": -1 trunk-recorder logs its control channel's decode rate every 3 s; once such a line
               has said the rate is healthy (so it logs them all), none for CC_SILENT_S (2 min) is a hung decoder
     control   the decode rate under CC_LOW (2/s) for CC_LOST_RESTART_S (10 min): trunk-recorder's own retunes didn't help
@@ -673,6 +675,12 @@ class Grants:
         self.n: dict[str, int] = {}                  # CALL_KINDS' kind -> how many
         self.done = 0                                # calls it concluded (each should have left a file)
         self.done_at: float | None = None            # (mono) the first of them
+        self.full_at: float | None = None            # (mono) the WATCH_STUCK_Nth
+
+    def add(self, more: "Grants") -> None:
+        for k, n in more.n.items():
+            self.n[k] = self.n.get(k, 0) + n
+        self.done += more.done
 
     @property
     def wanted(self) -> int:
@@ -709,6 +717,9 @@ class Watchdog:
         self.scanned: float | None = None
         self._lock = threading.Lock()
         self.grants = Grants()                               # (#1705) since the last call file, or the start
+        self.before = Grants()                               # ... of the runs before this one, no call file since
+        self.quiet_at: float | None = None                   # (mono) last judged a quiet system, in this silence
+        self.stuck_at: float | None = None                   # (mono) the last restart of a stuck one
         self.quiet_said = False                              # this silence said to be a quiet one (once)
         self.restarts: deque[float] = deque()                # watchdog restarts, the last hour (mono)
         self.quiet = 0                                       # call-file restarts since the last new call file
@@ -736,12 +747,15 @@ class Watchdog:
         self.cc_at = self.cc_low_since = self.cc_last_low = self.cc_ok_since = self.cc_rate = None
         self.cc_warn_off = False
         self.capped = False
-        self._new_file()
+        with self._lock:
+            self.before.add(self.grants)                     # (the hub's alert: what was heard since the last file)
+            self.grants = Grants()
+        self.quiet_said, self.quiet_at = False, None
 
     def _new_file(self) -> None:
         with self._lock:
-            self.grants = Grants()
-        self.quiet_said = False
+            self.grants, self.before = Grants(), Grants()
+        self.quiet_said, self.quiet_at = False, None
 
     def scan(self, now: float, force: bool = False) -> bool:
         """The capture directory's last change (every WATCH_SCAN_S): its newest call JSON, or the newest change of a
@@ -819,6 +833,8 @@ class Watchdog:
                 self.grants.done += 1
                 if self.grants.done_at is None:
                     self.grants.done_at = now
+                if self.grants.done == WATCH_STUCK_N:
+                    self.grants.full_at = now
                 while self.calls and self.calls[0] < now - WATCH_BASE_S:
                     self.calls.popleft()
             return
@@ -885,13 +901,14 @@ class Watchdog:
         return max(lim, min(floor, WATCH_DOUBLE_MAX_S)), why, True
 
     def stuck(self, mono: float) -> str:
-        """Why it is stuck ("" it isn't): it concludes calls and writes no file (#1705). Each restart that didn't help
-        doubles the wait, as limit()'s."""
-        with self._lock:
-            n, at = self.grants.done, self.grants.done_at
-        wait = min(WATCH_STUCK_S * 2 ** self.quiet, WATCH_DOUBLE_MAX_S)
-        if n < WATCH_STUCK_N or at is None or mono - at < wait:
+        """Why it is stuck ("" it isn't): it concludes calls and writes no file (#1705). Once: a restart that brought no
+        file didn't help, and one an hour, so the other faults keep theirs of the hour's."""
+        if self.quiet or (self.stuck_at is not None and mono - self.stuck_at < 3600):
             return ""
+        with self._lock:
+            n, at, full = self.grants.done, self.grants.done_at, self.grants.full_at
+        if at is None or full is None or mono - at < WATCH_STUCK_S or mono - full < CALL_AFTER_S:
+            return ""                                        # (the last one's file may still be on its way)
         return f"{n} calls recorded and no call file in {_dur(mono - at)}"
 
     def quiet_line(self, now: float, mono: float, started: float, cfg: dict) -> str:
@@ -927,8 +944,12 @@ class Watchdog:
         if self.root:
             since = max(self.last_call or started, started)
             if why := self.stuck(mono):
-                return "calls", why
-            lim, why, _ = self.silence(mono, cfg)
+                return "stuck", why
+            lim, why, quiet = self.silence(mono, cfg)
+            if quiet:
+                self.quiet_at = mono
+            elif self.quiet_at is not None and mono - self.quiet_at < lim:
+                return "", ""                                # the quiet ended: the limit counts from there
             if now - since >= lim:
                 with self._lock:
                     what = self.grants.text()
@@ -943,7 +964,9 @@ class Watchdog:
     def restarted(self, now: float, mono: float, kind: str, why: str) -> None:
         self.restarts.append(mono)
         self.last = {"at": now, "why": why}
-        if kind == "calls":
+        if kind == "stuck":
+            self.stuck_at = mono
+        if kind in ("calls", "stuck"):
             self.quiet += 1
         elif kind == "control":
             self.lost_n += 1
@@ -961,7 +984,10 @@ class Watchdog:
         lim = self.silence(mono, cfg)[0] if cfg and self.root else None
         with self._lock:
             n = sum(1 for t in self.calls if mono - t < WATCH_BASE_S)
-            since = {**self.grants.n, "concluded": self.grants.done}      # (#1705) since the last call file
+            heard = Grants()                                 # (#1705) since the last call file, over its restarts
+            heard.add(self.before)
+            heard.add(self.grants)
+            since = {**heard.n, "concluded": heard.done}
         return {"last_call": self.last_call, "limit_s": lim, "calls_3h": n, "since_file": since,
                 "restarts_1h": sum(1 for t in self.restarts if mono - t < 3600), "last": self.last,
                 "decode_rate_s": round(mono - self.cc_at, 1) if self.cc_at is not None else None}
@@ -1867,6 +1893,9 @@ class Supervisor:
             return False
         wd.scan(self._m)
         kind, why = wd.fault(now, self._m, self.started_at, self.started_mono, cfg)
+        if kind in ("calls", "stuck"):                       # never on a look up to WATCH_SCAN_S old
+            wd.scan(self._m, force=True)
+            kind, why = wd.fault(now, self._m, self.started_at, self.started_mono, cfg)
         if not why:
             wd.capped = False
             if said := wd.quiet_line(now, self._m, self.started_at, cfg):

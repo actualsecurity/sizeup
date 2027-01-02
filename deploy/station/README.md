@@ -757,7 +757,7 @@ channel, and the Fire/EMS 15 row stays "ok" through the update.
   `p25: watchdog: <why>: restarting trunk-recorder` line in the journal each time: no new call file for 10 times the
   system's own mean gap between calls over the 3 h before the last call (15 min to 3 h; 3 h with fewer than 10 calls;
   doubled after each restart with no call since; #1705: 5 calls ended and not one file is a stuck one, restarted after
-  2 min; under 3 calls to record with the control channel decoded is a quiet system, not restarted before 1 h, and the
+  2 min, once an hour at most; under 3 calls to record with the control channel decoded is a quiet system, not restarted before 1 h, and the
   journal says so once: `no new call file for ..., 0 recording(s) begun, ...: quiet`),
   no control channel decode rate logged for 2 min (`config.json` has
   `"controlWarnRate": -1`: one every 3 s), or the control channel under 2 msg/s for 10 min (doubled after each restart

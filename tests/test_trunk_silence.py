@@ -144,6 +144,29 @@ def test_the_alert_says_what_trunk_recorder_heard_meanwhile():
         assert a["title"] == "P25 trunk silent" and a["text"].endswith(text)
 
 
+def test_the_grants_heard_go_from_the_stations_service_to_the_alert(tmp_path):
+    import json
+    import time as _time
+    from sizeup.radio.recorder import UnitRecorder
+    sp = tmp_path / "s.json"
+    rec = UnitRecorder("trunk-recorder --config=config.json", str(tmp_path), state_path=str(tmp_path / "w.json"),
+                       status_path=str(sp), wait_s=0.0)
+    st = {"state": "ok", "detail": "", "at": _time.time(), "on": True,
+          "watchdog": {"since_file": {"recording": 7, "concluded": 6, "encrypted": 4}}}
+    sp.write_text(json.dumps(st))
+    app = SimpleNamespace(shared=False, assign={}, receivers=[], systems={}, recorder=rec, p25=object())
+    row = station_metrics(app, SimpleNamespace(sample=lambda: {}))["recorder"]
+    assert row["grants"] == {"wanted": 7, "other": 4}
+    r = Rig()
+    s = p25(0)
+    s["health"]["recorder"]["grants"] = row["grants"]
+    r.at(0, s)
+    r.at(21 * 60, s)
+    assert "grants meanwhile: 7 to record, 4 other" in r.alerts()[0]["text"]
+    sp.write_text(json.dumps({k: v for k, v in st.items() if k != "watchdog"}))    # a service from before it
+    assert "grants" not in station_metrics(app, SimpleNamespace(sample=lambda: {}))["recorder"]
+
+
 def test_the_night_window_and_the_learned_one(monkeypatch):
     r = Rig()
     monkeypatch.setattr(healthmod, "_part", lambda t: NIGHT)
