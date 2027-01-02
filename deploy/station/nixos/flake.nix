@@ -49,10 +49,11 @@
       # A station on a PC, as the stick installs it.
       nixosConfigurations.pc = pc [ ];
 
-      # The station in a virtual machine: started, restarted, power cut, updated (test.nix).
+      # The station in a virtual machine: started, restarted, power cut, updated (test.nix), and Wi-Fi (test-wifi.nix).
       checks = each (pkgs: {
         station = import ./test.nix { inherit pkgs; station = self.nixosModules.station; };
         updates = import ./test-updates.nix { inherit pkgs; station = self.nixosModules.station; };
+        wifi = import ./test-wifi.nix { inherit pkgs; station = self.nixosModules.station; };
       });
     };
 }

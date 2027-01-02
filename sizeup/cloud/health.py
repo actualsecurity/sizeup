@@ -77,6 +77,8 @@ notice when it clears:
                   MIN_LITESTREAM, SIZEUP_LITESTREAM_WARNING): an image with the old pin
     replication_checks  the hub runs with SIZEUP_HANDOFF_SKIP_REPLICATION_CHECKS=1 (docs/cloud.md: an       warning
                   operator's override for a false positive, to be removed)
+    adapter_twice:<id>  a listening station (sizeup/cloud/listen.py) sends incident-source events: its        critical
+                  adapter polls beside the primary's. Dropped, never applied
     tapout:<what> the ring detector posting to the hub (sizeup/prealert.py health_alert): detector (stuck or   critical
                   not armed) and ntfy (the crew page refused) are critical; page:<ring> (a ring not paged), silent and fault are warnings
 
@@ -266,7 +268,7 @@ REPLICA_STALE = 3.0         # the Replicas row says "stale" when the last check 
 
 def hub_own(key: str) -> bool:
     """Decided on the hub's own data (the replicas too: "replica:cad"), the station silent or not."""
-    return key in HUB_OWN or str(key).startswith(("replica:", "tapout:"))
+    return key in HUB_OWN or str(key).startswith(("replica:", "tapout:", "adapter_twice:"))
 MUTE_SECTION = "alert_mutes"    # the CAD settings section of the mutes (sizeup/cad/settings.py _mutes_op)
 # The alert kinds an admin may mute (#340): the part of an alert's key before ":" (aws_budget80 is aws_budget's).
 MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "stt_backlog": "Speech-to-text behind",
@@ -282,9 +284,9 @@ MUTE_KINDS = {"adsb": "ADS-B receiver down", "whisper": "Speech-to-text down", "
               "transcribe": "Amazon Transcribe failing", "aws_budget": "Amazon Transcribe monthly limit",
               "hub_errors": "Hub errors", "litestream": "Litestream too old",
               "replication_checks": "Takeover checks skipped",
-              "tapout": "Tapout ring detector",
+              "tapout": "Tapout ring detector", "adapter_twice": "Incident adapter on a second station",
               "metrics_shift": "Signal shift warnings"}   # #606: Health hints only, never pushed; muted: not shown
-MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off", "tapout")   # critical ones: muted for a time
+MUTE_TIMED_ONLY = ("silent", "id_mismatch", "trunk", "job", "rejected", "cover", "p25down", "off", "tapout", "adapter_twice")   # critical ones: muted for a time
                                                                                    # only, never until unmuted
 # the mute list's hover (Settings > Platform > Alerts > Pushes > Mute alerts)
 MUTE_HINTS = {"cover": "Fire/EMS 15 or paging lost 5 min: urgent push. Muting its causes (SDR gone, trunk-recorder down, "
@@ -1374,6 +1376,8 @@ class StationHealth:
             out["hints"].append({"channel": "Stations", "level": "warn",
                                  "text": f"{', '.join(sorted(others))} refused: multi-station isn't on yet"})
         live = reg.live_ids() if reg is not None and hasattr(reg, "live_ids") else []
+        if len(live) > 1 and hasattr(reg, "listening"):
+            live = [s for s in live if s not in reg.listening()]
         if len(live) > 1:
             out["hints"].append({"channel": "Stations",
                                  "text": f"the hub takes {reg.primary_id()} only: multi-station isn't on yet"})
@@ -1538,6 +1542,12 @@ class StationHealth:
                 "text": f"{mm['n']} post(s) refused since {_hhmm(mm['since'])} · Settings > Platform > Stations: "
                         "enrol the id it says, or set its [station] id to the token's",
                 "since": float(mm["since"])}
+        listen = getattr(self.hub, "listen", None)
+        for sid, t in (listen.adapters(now) if listen is not None else {}).items():
+            out[f"adapter_twice:{sid}"] = {
+                "severity": "critical", "title": f"Incident adapter on a second station ({sid})",
+                "text": f"{sid} only listens, its reports are dropped · turn its adapter off", "since": t,
+                "who": {"station": sid}}
         # the hub's station's token refused for another reason now (revoked, unknown): said on "silent"
         rf = None
         if not mm and reg is not None and hasattr(reg, "refusals") and hasattr(reg, "primary_id"):
@@ -2095,6 +2105,8 @@ class StationHealth:
         kind, _, arg = key.partition(":")
         if kind == "replica":
             return {}                                    # the hub's own files: no station in it
+        if kind == "adapter_twice":
+            return {"station": arg}
         w: dict = {"station": m["station"]["name"] or m["station"]["id"] or "the station"}
         if kind == "silent":
             last = self.hub.last_state

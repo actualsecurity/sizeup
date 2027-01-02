@@ -1,6 +1,6 @@
 // Settings > Station > Stations (sizeup/cloud/stations.py): each station's own token, admins, the hub only.
 // GET /api/cad/stations: the stations (id, name, last used, revoked) and which is the hub's ("primary"); never a token or
-// a hash. POST /api/cad/stations {action: add | rename | rotate | revoke | delete}. The primary's former ids
+// a hash. POST /api/cad/stations {action: add | rename | rotate | revoke | delete | listen | stop}. The primary's former ids
 // ("aliases") are still taken from it. add and rotate answer the new token and its status token, shown here ONCE (kept
 // in this page's memory until Done, never stored) with a copy button. Its own card and poll, so typing is never wiped
 // by another panel's render.
@@ -101,10 +101,14 @@ const StationsCard = (() => {
     const st = lv.state;
     // (offline: since when, in the cell: "offline 14:02")
     const rf = lv.refusal;
-    out.push(cell(st === "offline" && lv.seen ? `${st} ${ago(lv.seen)}` : st, "t " + (st === "online" ? "hl-ok" : st === "never" ? "dim" : "hl-bad"), [
+    const on = lv.listening;                // (a second station let in: its posts taken, nothing applied)
+    const heard = on ? Object.entries(on.events || {}).map(([k, n]) => `${k} ${n}`).join(" · ") : "";
+    out.push(cell((st === "offline" && lv.seen ? `${st} ${ago(lv.seen)}` : st) + (on ? " · listening" : ""), "t " + (st === "online" ? "hl-ok" : st === "never" ? "dim" : "hl-bad"), [
       lv.seen ? `Last seen ${when(lv.seen)}` : "", lv.host ? `Host ${lv.host}` : "",
       st === "refused" ? (rf && rf.reason !== "multi_station_off" ? `Refused: ${REASON[rf.reason] || rf.reason}`
         : "Multi-station isn't on yet: this hub takes one station; its posts are refused (409)") : "",
+      on ? `Listening since ${when(on.at)}: nothing it hears is applied` : "", heard ? `Events: ${heard}` : "",
+      on && on.old ? `${on.old} from before that dropped` : "",
     ].filter(Boolean).join("\n")));
     const bh = lv.behind, cur = lv.build && lv.hub_build && lv.build === lv.hub_build;
     const u = lv.update || {};
@@ -209,8 +213,8 @@ const StationsCard = (() => {
     warnP = el("p", "small hl-bad st-warn");
     warnP.hidden = true;
     form.append(l1, l2, addBtn);
-    hint = el("p", "dim small", "One station until multi-station: another id is refused");
-    hint.title = "Per-station state, outbox and jobs come with the multi-station work. Until then the hub takes one station";
+    hint = el("p", "dim small", "Another station is refused until you let it listen");
+    hint.title = "The hub uses one station. Another may listen: its posts are taken, nothing it hears changes anything";
   }
 
   function showWarn() {
@@ -310,11 +314,15 @@ const StationsCard = (() => {
             if (await UI.confirm(`Delete ${s.id}? Its entry and its signal metrics go; its token stays refused.${more}`, { ok: "Delete" })) act({ action: "delete", id: s.id }, `${s.id} deleted`);
           } }];
         const items = [];
-        if (s.pool_whisper !== undefined) {               // its whisper in the STT pool (#639 phase 2), off by default
+        if (s.pool_whisper !== undefined && (isHubs || s.pool_whisper)) {     // its whisper in the STT pool
+          // (#639 phase 2), off by default; on another station only to take it out again
           items.push({ label: "Whisper in pool", checked: !!s.pool_whisper,
             hint: "Its whisper takes other stations' clips while it has none of its own",
             run: () => act({ action: "pool_whisper", id: s.id, on: !s.pool_whisper }, "") }, "-");
         }
+        if (lv.listening) items.push({ label: "Stop listening", hint: "Its posts are refused again", run: () => act({ action: "stop", id: s.id }, "") });
+        else if (d.primary && !isHubs) items.push({ label: "Let it listen", hint: "Takes its posts; nothing it hears changes anything",
+          run: () => act({ action: "listen", id: s.id }, "") });
         items.push({ label: "Rename", run: () => { editing = s.id; render(); } },
           { label: "Rotate", run: async () => {
             if (await UI.confirm(`New token and status token for ${s.id}? The old token works until the station uses the new one (${graceWords(d.grace_s || 86400)} at most). A leaked token: Revoke.`,
@@ -366,7 +374,7 @@ const StationsCard = (() => {
     const wrap = el("div", "tscroll");          // (13 columns: scrolls sideways on a narrow screen, never cut off)
     wrap.append(t);
     const kids = [head, wrap];
-    if (d.primary && (d.stations || []).filter((s) => !s.revoked).length > 1)
+    if (d.primary && (d.stations || []).filter((s) => !s.revoked && !(s.live || {}).listening).length > 1)
       kids.push(el("p", "dim small", `The hub takes ${d.primary} only: multi-station isn't on yet`));
     if (said) kids.push(el("p", "dim small", said));
     kids.push(el("p", "dim small", `hub.sqlite · ${when(d.at)}`));

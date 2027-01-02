@@ -33,7 +33,7 @@ new key, or a new schema, behind a capability string.
 | schema | status | version | what |
 |---|---|---|---|
 | `station-state` | as built | 5 | the body of `POST /api/station/state`: who is talking, the page going out, and about every 5 s the station's status |
-| `station-state-answer` | as built | 4 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station`, `turn`, `open_calls` |
+| `station-state-answer` | as built | 5 | the hub's 200 answer: `ok`, `build`, `caps`, `pool`, `services`, `station`, `turn`, `role`, `open_calls` |
 | `station-hello-answer` | as built | 2 | the hub's 200 answer to `GET /api/station/hello` |
 | `station-builds-answer` | as built | 1 | `GET /api/station/builds`: a pass of an hour for the private storage of the NixOS builds (secret) |
 | `station-error` | as built | 3 | the body of a 4xx / 5xx for a station's token: `error`, `reason` (and the events post's `max_bytes`) |

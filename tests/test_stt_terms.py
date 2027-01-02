@@ -266,6 +266,31 @@ class FakeS3:
         return 200, {"ETag": etag}, body
 
 
+def test_a_placeholder_or_a_list_that_shrank_is_refused_and_the_one_in_use_stays(monkeypatch):
+    """(#1732) one made-up term, live for two days, was written into 99 transcripts."""
+    for k, v in (("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"), ("AWS_SECRET_ACCESS_KEY", "secret")):
+        monkeypatch.setenv(k, v)
+    key = "sizeup-hub/vocab/county_fire.txt"
+    full = "\n".join(f"Sample{chr(97 + i // 26)}{chr(97 + i % 26)} Avenue" for i in range(200))
+    s3, said = FakeS3({key: b"# a comment\nExample Avenue\n"}), []
+    files = stt_terms.files_from({"LITESTREAM_BUCKET": "b", "LITESTREAM_PATH": "sizeup-hub", "LITESTREAM_REGION": "us-east-1"})
+    files.send = s3.send
+    store = TermStore(files, log=said.append)
+    assert not store.refresh() and store.sets() == {}                       # a first read: none rather than that one
+    assert "county_fire: refused: 1 term(s), under 20" in store.error and "Example" not in " ".join([*said, store.error])
+    s3.objects[key] = full.encode()
+    store.refresh(), store.refresh()
+    n = len(store.get("county_fire").terms)
+    assert n > 100 and store.error == ""
+    for bad in ("Example Avenue\n", "\n".join(full.split("\n")[:30])):      # the placeholder; under a quarter of it
+        s3.objects[key] = bad.encode()
+        store.refresh(), store.refresh()
+        assert len(store.get("county_fire").terms) == n and "refused" in store.error
+    del s3.objects[key]                                                     # taken away on purpose: done
+    store.refresh(), store.refresh()
+    assert store.sets() == {} and store.error == ""
+
+
 def test_the_hub_reads_the_lists_from_its_backups_bucket(monkeypatch):
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
@@ -273,6 +298,7 @@ def test_the_hub_reads_the_lists_from_its_backups_bucket(monkeypatch):
     assert isinstance(files, S3Files) and files.where() == "s3://example-backups/sizeup-hub/vocab/"
     s3 = FakeS3({"sizeup-hub/vocab/county_fire.txt": FIRE.encode(), "sizeup-hub/vocab/places.txt": PLACES.encode()})
     files.send = s3.send
+    files.min_terms = 0                                       # (the test's lists are short ones)
     store = TermStore(files, log=lambda m: None)
     assert store.refresh() and set(store.sets()) == {"county_fire"}
     assert not store.refresh()

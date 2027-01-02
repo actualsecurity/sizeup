@@ -111,18 +111,13 @@ def manning(units: list[dict], people: dict, duty: dict, area: set, answers: dic
         if pid in area and counts is not None and counts["car"] and counts["name"] not in no:
             home_car.add(counts["name"])
 
-        # an answer to a firehouse with no rig picked: the unit they count for, if it is kept there, and only that
+        # there, at a firehouse they answered for with no rig picked: the unit they count for, if it is kept there. On the
+        # way a firehouse alone says nothing: they are taking no rig (sizeup-ios#126)
         if live.get("to") == "station" and place and counts is not None and counts["name"] in drives \
-                and place in (counts["house"], p["home"]):
-            code = counts["name"]
-            if there(counts):
-                manned.setdefault(code, set()).add(pid)
-                at[pid] = place
-                in_area = False
-            else:
-                coming.setdefault(code, {})[pid] = {"person": pid, "at": live["at"],
-                                                    **({"eta_at": live["eta_at"]} if live.get("eta_at") else {})}
-                on_way.add(pid)
+                and place in (counts["house"], p["home"]) and there(counts):
+            manned.setdefault(counts["name"], set()).add(pid)
+            at[pid] = place
+            in_area = False
 
         if pid in on_way or not (on or in_area):          # coming: nothing else is said of them
             continue

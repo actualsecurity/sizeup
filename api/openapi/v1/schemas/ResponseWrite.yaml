@@ -29,7 +29,8 @@ properties:
     type: string
     maxLength: 32
     description: >
-      Optional, only with responding to the station: the firehouse's id, from `rig_choice.places`. An id the hub does
+      Optional, only with responding to the station: the firehouse's id, from `rig_choice.places`, with a `rig` or
+      without one (somebody not taking a rig says which station they are going to). An id the hub does
       not know is left out; the answer stands. Arrived keeps what was said while responding.
   rig:
     type: string
