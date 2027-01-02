@@ -441,11 +441,14 @@ class PushService:
             self.store.run("DELETE FROM push_cards WHERE device_id = ? AND what = ?", (device_id, what))
 
     def card_tokens(self, device_id: str) -> dict[str, dict]:
-        """This phone's tokens by "start" and "card", for the sender. A card older than iOS keeps one is not one."""
+        """This phone's tokens by "start" and "card", for the sender. None for a card older than iOS keeps one, or while
+        the sign-in or its person may not be sent anything (a session that ran out leaves its rows)."""
         if not self.store.has("push_cards"):
             return {}
-        rows = self.store.q("SELECT c.* FROM push_cards c JOIN push_phones p ON p.device_id = c.device_id "
+        rows = self.store.q("SELECT c.*, p.email FROM push_cards c JOIN push_phones p ON p.device_id = c.device_id "
                             "WHERE c.device_id = ?", (device_id,))
+        if not rows or not self._may(device_id, rows[0]["email"])[0]:
+            return {}
         return {r["what"]: r for r in rows if r["what"] == "start" or self.clock() - r["updated"] < CARD_MAX_S}
 
     # -- the test alert ---------------------------------------------------------------------------------------------

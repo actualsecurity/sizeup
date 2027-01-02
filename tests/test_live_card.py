@@ -3,6 +3,8 @@ and removed by the phone that has them, kept with its push registration, never a
 from __future__ import annotations
 
 import json
+import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +13,7 @@ from sizeup.push import service
 from tests import openapi_spec as oas
 from tests import test_api_v1_push_signin as push_signin
 from tests.test_api_v1_auth import CASEY, RIVA, http
+from tests.test_api_v1_push_signin import admin_revokes, sign_out
 from tests.test_api_v1_responders_spec import errors
 from tests.test_push import no_street_lists  # noqa: F401
 
@@ -82,6 +85,56 @@ def test_the_tokens_go_with_the_registration_and_a_token_is_one_phones(served):
     assert len(served.all_rows()) == 1
     served.call("PUT", "card", riva, CARD)
     assert served.call("DELETE", "push", riva)[0] == 200                   # sign-out's removal
+    assert served.all_rows() == []
+
+
+def _with_tokens(served):
+    tok = _phone(served)
+    assert served.call("PUT", "card", tok, CARD)[0] == 204
+    assert served.call("PUT", "card-start", tok, START)[0] == 204
+    return tok, served.all_rows()[0]["device_id"]
+
+
+def test_the_tokens_go_with_the_sign_out(served):
+    tok, did = _with_tokens(served)
+    sign_out(served, tok)
+    assert served.all_rows() == [] and served.push.card_tokens(did) == {}
+
+
+def test_the_tokens_go_with_a_revoked_device(served):
+    tok, _ = _with_tokens(served)
+    admin_revokes(served, tok)
+    assert served.all_rows() == []
+
+
+def test_the_sender_gets_nothing_for_a_sign_in_that_ran_out(served, monkeypatch):
+    _, did = _with_tokens(served)
+    monkeypatch.setattr(served.push.signin, "session_live", lambda _: False)
+    assert served.push.card_tokens(did) == {}
+
+
+def test_a_token_is_in_push_cards_and_nowhere_else(served, capsys):
+    tok, did = _with_tokens(served)
+    served.call("PUT", "card", tok, {**CARD, "incident": "412"})        # refused: nor in that answer or its log line
+    served.ring()
+    mine = (CARD["token"], START["token"])
+    out = capsys.readouterr()
+    assert not any(t in out.out + out.err for t in mine)
+    assert not any(t in json.dumps(served.app.health.feeds(), default=str) for t in mine)
+    folder = Path(served.push.store.path).parent
+    found = []
+    for file in folder.glob("*.sqlite"):                               # cad.sqlite holds all that exports are made of
+        db = sqlite3.connect(file)
+        try:
+            for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                rows = db.execute(f'SELECT * FROM "{table}"').fetchall()
+                if any(t in str(rows) for t in mine):
+                    found.append((file.name, table))
+        finally:
+            db.close()
+    assert found == [("hub.sqlite", "push_cards")]
+    served.call("DELETE", "card", tok)
+    served.call("DELETE", "card-start", tok)
     assert served.all_rows() == []
 
 
