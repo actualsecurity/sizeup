@@ -18,6 +18,7 @@ class Given(NamedTuple):
     level: int = SILENT                # the loudest it has heard; SILENT: it has nothing of this call
     step: int = 0                      # the latest new thing it heard (a mayday, an airport level, a repeat push)
     sound_at: float = 0.0              # when it last heard a sound
+    lost: bool = False                 # it has heard this one's loss (Call.loss)
 
 
 class Call(NamedTuple):
@@ -29,10 +30,13 @@ class Call(NamedTuple):
     ended: bool
     ttl: float                         # how long after either of those a sound is still news
     held: float = 0.0                  # an open mayday: news until then instead (HOLD_S after it was heard), 0: no
+    loss: float = 0.0                  # ended only for want of the aircraft, the first time: since when, 0: no
 
 
 def sound(given: Given, call: Call, now: float) -> int:
     """SILENT, NORMAL or LOUD for a send made now. SILENT to a phone with nothing of the call: nothing to send."""
+    if call.ended and call.loss and given.level and not given.lost and now < call.loss + call.ttl:
+        return NORMAL                  # (once, never loud, and only to a phone that had the alert)
     if call.ended or now >= (call.held or max(call.fresh, call.reopened) + call.ttl):
         return SILENT
     if call.level > given.level or call.step > given.step:

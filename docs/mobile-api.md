@@ -1161,6 +1161,32 @@ detail, `source` (`airport`, `intel`) says which. Code: `sizeup/api/v1/prealerts
   time, 0.9 ms and 3 when nothing in it changed, none from the cache; a detail with 31 transmissions, tied to no
   call, 2.3 ms and 16 queries.
 
+**The alert's aircraft, live (#1464).** Behind `alert_aircraft` (needs `reads`):
+`GET /api/v1/prealerts/{id}/aircraft` (`sizeup/api/v1/alertplane.py`), to who may read the pre-alert, also by an
+emergency's alarm id (`aircraft:squawk-7`). It is the console's aircraft for that alert, with the same "probable", never
+a guess of the API's own: position, altitude, speed, the time of the fix, the trail as the console draws it (at most 300
+points) and the console's line. `live` only while the picture is fresh; otherwise the last known, with its time. Read it
+again every `every_s` while `open`. A read fetches nothing; while the alert is open it counts as a web page looking.
+
+**An emergency's end (#1467, #1235).** An alarm of an aircraft has `ended_at` once the squawk ends, whoever
+acknowledged it. Alarms from before have none. Only a squawk changed or a landing is said as ended; an ending for want
+of hearing is "no longer heard", with the time and altitude last heard. An aircraft still showing an emergency code
+outside the watched area is never "ended": "left the area, still squawking 7700", with its place, altitude and time.
+The app's alert is rewritten on phones that had it. The alarm's first "no longer heard" or "left the area" sounds once,
+as an ordinary notification (`active`, never time-sensitive or critical; `phase` stays `ended`); later ones and a real
+end are silent.
+
+The same emergency heard again (inside the area) within 30 minutes of that, a restart in between or not, is the same
+alarm on again: `ended_at` is gone, an acknowledgement its ending made is taken back (never a person's), and the app's
+alert is rewritten, with its sound only when the phone last heard it 10 minutes ago or more (as a call reopened).
+
+ntfy follows: a real end at once, silent. The first "No longer heard" or "Left the area" with sound, later ones silent.
+These and "Heard again" together are at most one message in 10 minutes per alarm, and what was held back is said when
+that is over if it still differs from the last message.
+
+At a start the watch takes up the alarms still on, as last heard, from the first good answer of a feed. One not heard
+for 30 minutes is ended then (a new squawk is a new alarm); an ending of one not heard since the start is silent.
+
 ## 5. Audio, video and maps
 
 | Media | Today | For the app |

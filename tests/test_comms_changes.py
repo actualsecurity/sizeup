@@ -35,6 +35,8 @@ WRITE = re.compile(r"(INSERT( OR [A-Z]+)? INTO|UPDATE|DELETE FROM) (radio_traffi
 # before a start is told to reload: it names another run, Comms.cursor)
 AT_OPEN = {("store.py", "_operator_identity"),      # the schema migrations (the def above them in the file)
            ("alarms.py", "__init__")}               # alarms past their retention, dropped at the start
+# ... and what no page shows, on an aircraft's alarm (never a radio row): the watch's heard time, ntfy's last word
+NOT_SHOWN = {("alarms.py", "aircraft_heard"), ("alarms.py", "_aircraft_word")}
 
 
 def other(tid, start, tg=9001, text="words"):
@@ -171,7 +173,7 @@ def test_every_function_that_writes_the_radio_log_notes_the_change():
             j = k + 1
             while j < len(lines) and (not lines[j].strip() or len(lines[j]) - len(lines[j].lstrip()) > indent):
                 j += 1
-            if "touch" not in "\n".join(lines[k:j]) and (f.name, name) not in AT_OPEN:
+            if "touch" not in "\n".join(lines[k:j]) and (f.name, name) not in AT_OPEN | NOT_SHOWN:
                 missing.append(f"{f.name}:{i + 1} {name}()")
     assert not missing, "writes the radio log without Comms.touch (the Radio page would show it late): " + ", ".join(missing)
     public = {n for n in dir(Comms) if not n.startswith("_") and callable(getattr(Comms, n))}

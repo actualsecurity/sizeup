@@ -133,7 +133,7 @@ def test_a_new_code_pushes_again_once_and_the_end_is_a_cleared_update(tmp_path):
     assert len(r.events()) == 1                            # one event: the same aircraft's episode
     for _ in range(4):                                     # back to a normal code: the 7600 and 7700 keys end
         r.msg(plane(squawk="1200"), dt=25)
-    assert r.intel.sent[-1]["title"] == "HPN · Squawk cleared (now 1200) · N123SA" and r.intel.sent[-1]["priority"] == 3
+    assert r.intel.sent[-1]["title"] == "HPN · Squawk cleared (now 1200) · N123SA" and r.intel.sent[-1]["priority"] == 2
     assert len(r.intel.sent) == 3 and r.alerts.sent == []
     assert r.cad.intel.events.rows("pack = 'airport'", (), 5)[0]["status"] == "ended"
 
@@ -236,7 +236,7 @@ def test_one_message_then_silence_pages_at_the_end_of_the_window(tmp_path):
     assert [m["title"] for m in r.intel.sent] == [START] and len(r.cad.alarms.history()) == 1
     for _ in range(5):
         r.msg(plane(seen=40.0), dt=20)                     # its last message ages out: no longer reported
-    assert r.intel.sent[-1]["title"] == "HPN · Ended: no longer reported · N123SA" and r.alerts.sent == []
+    assert r.intel.sent[-1]["title"] == "HPN · No longer heard · N123SA" and r.alerts.sent == []
 
 
 def test_a_garbled_one_is_never_paged_by_the_fail_safe(tmp_path):
@@ -405,3 +405,20 @@ def test_the_end_is_worded_by_its_reason():
     assert air.end_words("emergency ended") == "Emergency cleared"
     assert air.end_words("no longer reported") == "Ended: no longer reported"
     assert air.end_words("") == "Ended: no longer reported"
+
+
+def test_lost_and_heard_again_stays_intels_and_is_never_a_second_page(tmp_path):
+    """The end and "Heard again" through the path that paged, one word in ten minutes (#1467)."""
+    r = Rig(tmp_path)
+    r.msg(plane())
+    r.msg(plane())
+    for _ in range(15):                                        # 30 minutes of a lost / heard cycle
+        for _ in range(3):
+            r.msg(plane(), dt=5)
+        for _ in range(25):
+            r.msg(None, dt=5)
+    titles = [m["title"] for m in r.intel.sent]
+    assert titles[:3] == [START, "HPN · No longer heard · N123SA",
+                          "HPN · Heard again: squawk 7700 (emergency) · N123SA"]
+    assert len(titles) <= 4 and r.alerts.sent == [] and len(r.cad.alarms.history()) == 1
+    assert [m["priority"] for m in r.intel.sent] == [5, 3, 5, 2][:len(titles)]

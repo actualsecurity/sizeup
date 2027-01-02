@@ -452,5 +452,6 @@ def alarm(a: dict, state: str) -> dict:
             "has_clip": bool(a.get("has_clip")), "quiet": bool(a.get("quiet")),
             "ack_by": name_of(a.get("ack_by")), "ack_at": a.get("ack_at"),
             "clear_by": name_of(a.get("clear_by")), "clear_at": a.get("clear_at"),
+            **({"ended_at": a["ended_at"]} if a.get("ended_at") else {}),
             # (an all clear a person gave settles it: only the hub's own ending keeps the mark)
             **(_unconfirmed(a) if not a.get("clear_at") or a.get("clear_by") == ENDED_BY_HUB else {})}

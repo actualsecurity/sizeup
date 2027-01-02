@@ -29,7 +29,7 @@ from sizeup import sourcekeys
 from sizeup import rbac
 from sizeup.cad.store import CadError         # the CAD's own exception for no such row or a refusal, nothing else
 
-from . import audio, documents, listen, paging, prealerts, rigs
+from . import alertplane, audio, documents, listen, paging, prealerts, rigs
 from .errors import error
 from .limits import Lookups
 from .paging import BadRequest
@@ -364,6 +364,9 @@ class Reads:
             return error(404, "not_found", "no such pre-alert")
         return paging.answer(headers, {**body, "server_time": self.clock()}, body["rev"])
 
+    def alert_aircraft(self, raw_id: str, principal, headers) -> tuple:
+        return alertplane.answer(self, raw_id, principal, headers, CadError)
+
     def incidents(self, query: dict, headers) -> tuple:
         limit = paging.limit_of(query)
         want = paging.one(query, "state")
@@ -670,6 +673,12 @@ def snapshot(ctx):
 
 def prealert(ctx):
     return _serve(ctx, lambda r: r.prealert(ctx.params["id"], ctx.principal, ctx.headers))
+
+
+def alert_aircraft(ctx):
+    if not (ctx.features or {}).get("reads"):
+        return error(404, "not_found", "no such path")
+    return _serve(ctx, lambda r: r.alert_aircraft(ctx.params["id"], ctx.principal, ctx.headers))
 
 
 def incidents(ctx):

@@ -1,0 +1,14 @@
+type: object
+required: [version, open, stale, every_s, line, aircraft, credits]
+properties:
+  version: {type: string, description: "Changes with anything in the answer; the ETag."}
+  open: {type: boolean, description: "true: read it again every every_s while the screen is open. false: nothing more will change."}
+  stale: {type: boolean, description: "The aircraft data is old or its sources are not answering."}
+  every_s: {type: number}
+  line: {type: string, description: "What the console says of it, to show; also when no aircraft is taken (e.g. two fit). May be empty."}
+  aircraft:
+    description: null when none is taken for it. Never a guess between two.
+    oneOf:
+      - $ref: ./AlertPlane.yaml
+      - type: "null"
+  credits: {type: array, items: {$ref: ./Credit.yaml}}

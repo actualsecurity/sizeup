@@ -125,6 +125,7 @@ ROUTES: list[Route] = [
     Route("GET", "/api/v1/units", reads.units, "device", "reads", "read"),
     Route("GET", "/api/v1/alarms", reads.alarms, "device", "reads", "read"),
     Route("GET", "/api/v1/prealerts/{id}", reads.prealert, "device", "reads", "read"),      # (#1461) who sees which: there
+    Route("GET", "/api/v1/prealerts/{id}/aircraft", reads.alert_aircraft, "device", "alert_aircraft", "read"),  # (#1464)
     Route("GET", "/api/v1/layers", layers.get_layers, "device", "reads", "read"),       # map layers (#565)
     Route("GET", "/api/v1/layers/{key}", layers.get_layer, "device", "reads", "read"),
     # the map's outlines by tile (#1709): the "map_outlines" flag

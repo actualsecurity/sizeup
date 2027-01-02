@@ -799,7 +799,7 @@
      "to": "alerts",
      "title": "Ended: AIRCRAFT EMERGENCY: GENERAL EMERGENCY · N123AB (C68A) on ADS-B (public data)",
      "message": "squawk ended (now 1200) at 12:05:00 · N123AB, C68A · general emergency · 2,400 ft ↓800 fpm · 3 NM N of HPN · arriving HPN · RWY 34 · 3.0 nm · via our receiver. Public ADS-B data, not official.",
-     "priority": 3,
+     "priority": 2,
      "tags": [
       "airplane",
       "white_check_mark"

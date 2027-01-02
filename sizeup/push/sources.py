@@ -78,6 +78,8 @@ class Alert:
     raised: float = 0.0                 # when the escalation happened, 0: not known
     tell: bool = False                  # still told though ended: a cleared alarm heard, a page matched to its call
     newest: float = 0.0                 # a pre-alert's newest source (a second one restarts its window)
+    loss: float = 0.0                   # an aircraft emergency's first "no longer heard" / "left the area", while it is
+                                        # that: when (it sounds once to a phone that had the alert, rule.py)
     told_only: bool = False             # never a new alert: only what follows one already given (updates, the close)
     first_until: float = 0.0            # a radio alarm: no first alert starts after this (as ntfy's), 0: no limit
     heard: float = 0.0                  # a mayday still open (no All clear): when it was heard on the radio, else 0
@@ -428,16 +430,33 @@ def alarms(cad, now: float, since: float) -> list[Alert]:
 
 def _squawk(r: dict, out: Read) -> Alert:
     """An aircraft's emergency, from its own data (who, what, how high, where): all of ntfy's line."""
-    at, ended = float(r["created_at"]), bool(r["ack_at"]) and str(r["ack_by"]).startswith("ADS-B")
-    title = ("DRILL: " if r["drill"] else "") + ("Aircraft emergency ended" if ended else "Aircraft emergency near HPN")
+    # ended_at: whoever had acknowledged it (#1467). The other half is a row from before it, never newly ended by this.
+    ended_at, note = r.get("ended_at"), str(r.get("ended_why") or "")
+    if ended_at is None and r["ack_at"] and str(r["ack_by"]).startswith("ADS-B"):
+        ended_at, note = r["ack_at"], str(r["ack_by"])
+    at, ended = float(r["created_at"]), ended_at is not None
+    # not heard any more is not known to be over: the words say no more than that
+    lost = ended and note.startswith("ADS-B: no longer reported")
+    left = ended and note.startswith("ADS-B: left the area")         # (still an emergency: never "ended")
+    title = ("DRILL: " if r["drill"] else "") + ("Aircraft emergency: no longer heard" if lost else
+                                                 "Aircraft emergency: left the area" if left else
+                                                 "Aircraft emergency ended" if ended else "Aircraft emergency near HPN")
     try:
-        how = how_ended({"status": "ended", "note": r["ack_by"], "outcome_at": r["ack_at"]}) if ended else ""
+        if lost:
+            last = note.partition(" · ")[2]
+            how = last[:1].upper() + last[1:] if last else f"Not heard as of {_hm(ended_at)}"
+        elif left:
+            still = note.partition(", ")[2]
+            how = still[:1].upper() + still[1:]
+        else:
+            how = how_ended({"status": "ended", "note": note, "outcome_at": ended_at}) if ended else ""
         body = _cut(" · ".join(x for x in (how, _line(r["text"], 600) or str(r["subject"]).capitalize()) if x), BODY_MAX)
     except Exception as e:  # noqa: BLE001 - told in fewer words, and in Health
         out.faults.append(f"squawk {r['id']}: {type(e).__name__}")
         body = _line(str(r["subject"]).capitalize(), BODY_MAX)
     return Alert(f"aircraft:squawk-{r['id']}", "aircraft", title, body or "See the app", at, ended, drill=bool(r["drill"]),
-                 born=at, matter=_matter(title + body))
+                 born=at, matter=_matter(title + body),
+                 loss=float(ended_at) if (lost or left) and r.get("lost_first_at") == ended_at else 0.0)
 
 
 def _alarm(cad, r: dict, out: Read) -> Alert:
