@@ -133,6 +133,21 @@ class Store:
         with self._lock:
             return self._conn(True).execute(sql, args).rowcount
 
+    def run_all(self, sql: str, rows: list[tuple]) -> None:
+        """One statement for many rows, in one transaction: all of them or none."""
+        if not rows:
+            return
+        with self._lock:
+            db = self._conn(True)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.executemany(sql, rows)
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+
     @contextmanager
     def briefly(self, wait_s: float = 0.2):
         """locked, for what may give up: waits wait_s at most for this process (else TimeoutError) and for another's
