@@ -125,7 +125,7 @@ from sizeup.cloud.autoupdate import describe
 from sizeup.cloud.cutoff import CutOff
 from sizeup.cloud.health import StationHealth, status_token
 from sizeup.cloud.hubstore import AudioDb, MonitorDb
-from sizeup.cloud.listen import COMPARED, Listen
+from sizeup.cloud.listen import COMPARED, Listen, began
 from sizeup.cloud.stations import FailLimit, Principal, Refused, StationRegistry
 from sizeup.cloud.stationstate import StationState
 from sizeup.cloud.stationview import StationView
@@ -147,6 +147,8 @@ JSON = "application/json"
 MAX_EVENTS_BODY = 32 * 1024 * 1024
 MAX_STATE_BODY = 4 * 1024 * 1024
 MAX_RESULT_BODY = 16 * 1024 * 1024
+CLOCK_WAIT_S = 60.0                   # a new primary's events wait this long at most for its first state post
+COPY_S = 1.5                          # two stations' starts of one transmission are this close
 RESUME_CHUNKS = 10                    # a deleted station's rows: chunks (of 20,000) a janitor turn at most (#1113)
 MAX_AIRCRAFT_BODY = 512 * 1024        # 300 aircraft as JSON are ~30 KB; gzipped, a few
 MAX_VESSELS_BODY = 512 * 1024         # 500 vessel records as JSON are ~150 KB; gzipped, far less
@@ -408,6 +410,7 @@ class Hub:
         # who each request is (sizeup/cloud/stations.py): stations' own tokens (hub.sqlite, made on first use)
         self.stations = StationRegistry(app.mdb, self.status_token, log=log)
         self.stations.on_delete = self._station_deleted
+        self.stations.heard = self._heard_at
         self.builds_pass = BuildsPass()
         self._refused_said: dict[tuple[str, str], float] = {}
         self.fails = FailLimit()                 # failed station auth per client: a bare 429 past it (#1069)
@@ -626,6 +629,22 @@ class Hub:
 
     def connected(self, me: StationState | None = None) -> bool:
         return (me or self._primary).connected(self.offline_s)
+
+    def _heard_at(self, sid: str, now: float) -> tuple[float | None, float]:
+        """(when this process last heard of a station, `now` while it is connected; its clock's skew)."""
+        me = self.station(sid)
+        return (None, 0.0) if me is None else (now if me.connected(self.offline_s) else me.last_seen, me.skew)
+
+    @staticmethod
+    def _clock_said(me: StationState, d: dict) -> tuple[tuple | None, tuple]:
+        """What a state post says of its station's clock, (skew, boot_id, wall_steps), None for what it can't tell: (the
+        post before's, this one's)."""
+        boot, steps, at = d.get("boot_id"), d.get("wall_steps"), d.get("at")
+        was, me.clock_said = me.clock_said, (
+            me.skew if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None,
+            boot[:64] if isinstance(boot, str) and boot else None,
+            steps if isinstance(steps, int) and not isinstance(steps, bool) else None)
+        return was, me.clock_said
 
     def _seen(self, me: StationState) -> None:
         me.last_seen = time.time()
@@ -900,6 +919,7 @@ class Hub:
         me.last_state = now
         me.skew_known = isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
         me.skew = now - float(at) if me.skew_known else 0.0
+        self._clock_said(me, d)
         for k in ("boot_id", "proc"):
             if isinstance(d.get(k), str) and d[k]:
                 setattr(me, k, d[k][:64])
@@ -1162,6 +1182,9 @@ class Hub:
         if isinstance(d.get("at"), (int, float)) and not isinstance(d["at"], bool) and math.isfinite(d["at"]):
             me.skew = now - float(d["at"])       # (never NaN: wire.loads reads a bare NaN as None)
             me.skew_known = True
+        was, said = self._clock_said(me, d)
+        if mine and me.id:
+            self.stations.primary_clock(me.id, was, said)
         try:
             me.cutoff.posted(now, d.get("at"), d.get("boot_id"), d.get("wall_steps"))
         except Exception as e:  # noqa: BLE001 - never in the way of the station's post
@@ -1204,6 +1227,9 @@ class Hub:
                 except Exception as e:  # noqa: BLE001 - never in the way of the station's post
                     self.log(f"hub: station {me.id}: its update not kept: {type(e).__name__}")
         if mine and isinstance(d.get("status"), dict):
+            box = st.get("outbox")
+            if isinstance(box, dict) and type(box.get("pending")) is int and box["pending"] == 0:
+                self.stations.backlog_over(me.id, "its outbox is empty")
             if self.health_ is not None:
                 self.health_.observe(st)           # each channel's gaps, for the silence hints
             self.app.channels_check()          # the station runs other channel choices than these: send them
@@ -1477,21 +1503,40 @@ class Hub:
         ("malformed") or apply ("apply_failed") is skipped, never blocking the ones behind it, and listed (by its index
         in the batch and its seq), so the station keeps it (sizeup/cloud/outbox.py quarantine). A batch it can't read
         at all: 413 {reason: too_large, max_bytes} / 400 {reason: bad_json | bad_batch}. A station from before this
-        ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it)."""
+        ignores "rejected"; a hub from before this sends none (and a 400 without a reason: the station splits it).
+
+        A station that took over from another one may hold what it heard while that one was the primary: acked, never
+        applied, when it began while the other was still there (StationRegistry.primary_since), or when it is the second
+        copy of one that the old one sent and that alerted already (HubApp.old_copy). Without a usable time it is
+        applied: a new page missed is worse than an old one shown. 503 until its first state post says its clock,
+        CLOCK_WAIT_S at most."""
         got = self._batch(raw, p)
         if isinstance(got[0], int):
             return got
         epoch, events, rejected = got
         me = me or self._state_of(p)             # (its own cursor; _ingest: one station's batch at a time, as ever)
+        before, now = self.stations._before(me.id), time.time()
+        if before is not None and events and me.last_state is None:
+            me.unheard_since = me.unheard_since or now
+            if now - me.unheard_since < CLOCK_WAIT_S:
+                return _json(503, {"error": "the station's clock isn't known yet: send it again after a state post"})
+        skew, old = me.skew if me.skew_known else None, 0
         with self._ingest:
             self._epoch(me, epoch)
             n = 0
+            if before is not None:
+                before = self.stations.primary_sent(me.id, self._own_ids(events, before, skew, now))
             for seq, i, ev in sorted(events, key=lambda x: (x[0], x[1])):
                 if seq <= me.seq:
                     # delivered before (the station retried): already applied. One it couldn't apply is listed again
                     # (the post that said so may have ended in a 503 later on, never reaching the station)
                     if (me.epoch, seq) in me._rejections:
                         rejected.append(dict(me._rejections[(me.epoch, seq)], i=i))
+                    continue
+                if before is not None and (t := began(ev, skew, now)) is not None and (
+                        t < before["at"] or t < before["until"] + COPY_S and self._copy(me, ev, t - before["skew"])):
+                    me.seq = seq
+                    old += 1
                     continue
                 kind = str(ev.get("type"))
                 refused = fence_mod.refused()
@@ -1536,10 +1581,41 @@ class Hub:
                     raise fence_mod.FencedWrite(f"not the leader: {kind} #{seq} not acked")
                 me.seq = seq
             self._save_cursor(me)
+            if old:
+                me.old += old
+                self.log(f"hub: station {me.id}: {old} event(s) from before it was the hub's station dropped "
+                         f"({me.old} so far)")
             if n:
                 self.app.sync()
                 me.live.on_change()         # push the display now, not on its next second
             return _json(200, {"ok": True, "acked": me.seq, "applied": n, **({"rejected": rejected} if rejected else {})})
+
+    @staticmethod
+    def _own_ids(events: list, before: dict, skew: float | None, now: float) -> list[str]:
+        """The ids in a new primary's batch that a later event of its could be taken for a copy of."""
+        return [str(ev["data"]["id"]) for _, _, ev in events
+                if ev.get("type") in ("traffic", "alarm") and isinstance(ev.get("data"), dict)
+                and ev["data"].get("id") and ((t := began(ev, skew, now)) is None
+                                              or before["at"] <= t < before["until"] + 2 * COPY_S)]
+
+    def _copy(self, me: StationState, ev: dict, start: float) -> bool:
+        """A new primary's event is its copy of one that the old one sent and that alerted (start: on the old one's clock):
+        dropped. One that says more than the old one's goes to that one's alarm (its alarm_key)."""
+        d = ev.get("data")
+        try:
+            before = self.stations._before(me.id)
+            got = self.app.old_copy(str(ev.get("type")), d, start, before) if before and isinstance(d, dict) else None
+            if got is None:
+                return False
+            old, drop = got
+            if drop:
+                self.stations.primary_copy(me.id, old, str(d.get("id") or ""))
+            else:
+                ev["data"] = {**d, "alarm_key": old}
+            return drop
+        except Exception as e:  # noqa: BLE001 - not sure: applied
+            self.log(f"hub: a copy not looked for: {type(e).__name__}")
+            return False
 
     def _epoch(self, me: StationState, epoch: str) -> None:
         """(_ingest held) A batch of this epoch comes."""
@@ -1617,6 +1693,10 @@ def _bounded(steps: list, wait_s: float, log: Callable[[str], None]) -> str:
 def _our_tg(t) -> int | None:
     """A transmission's talkgroup for its clip's row, None for another P25 system's (#409): see _where."""
     return None if sourcekeys.is_context(t.__dict__) else t.talkgroup
+
+
+def _radio_ids(said) -> set[str]:
+    return {x.strip() for x in str(said or "").split(",") if x.strip()}
 
 
 def _where(d: dict) -> dict:
@@ -2032,6 +2112,45 @@ class HubApp(SecondReading, App):
         if not CLIP_ID.fullmatch(cid) or ".." in cid:
             raise BadEvent(f"bad id {cid[:40]!r}")
         return cid
+
+    def old_copy(self, kind: str, d: dict, start: float, before: dict) -> tuple[str, bool] | None:
+        """A new primary's event (start: on the old one's clock) is its copy of one the OLD one sent: (that one's id, drop
+        it). Only when that is sure, as a repeat is better than a loss: the same channel and moment, never an id the new
+        one sent (before: StationRegistry._before), one copy for each. None: apply it as it is.
+        A button or a transmission: from the same known radio, and the old one's raised an alarm before the Delete.
+        Dropped when that alarm has all it says; else (False) its button or words go to that alarm.
+        Never a page: the old one may have misread it, and a second copy joins the first one's call."""
+        cid, sent, copies = str(d.get("id") or ""), set(before.get("sent") or []), before.get("copies") or {}
+        ids = {cid, str(d.get("alarm_key") or cid)}
+
+        def olds(oid: str) -> bool:
+            return oid not in sent and oid not in ids and copies.get(oid, cid) in ids
+
+        radios = _radio_ids(d.get("radio_id"))
+        if kind not in ("traffic", "alarm") or not radios:
+            return None
+        src, db = str(d.get("source") or ""), self.cad.store
+        if any(db.one("SELECT 1 AS x FROM alarms WHERE traffic_id = ?", (i,)) for i in ids):
+            return None                                  # (it has its own alarm here)
+        near = [a for a in db.q("SELECT * FROM alarms WHERE channel = ? AND talkgroup IS ? AND ABS(at - ?) <= ? AND "
+                                "created_at <= ?", (RENAMED.get(src, src), d.get("talkgroup"), start, COPY_S,
+                                                    before["deleted"]))
+                if olds(a["traffic_id"]) and _radio_ids(a["radio_id"]) == radios
+                and start < max(a["end"] or 0.0, a["at"] + 0.5)]       # (one radio's two transmissions never overlap)
+        if not near:
+            return None
+        a = min(near, key=lambda a: abs(a["at"] - start))
+        button = bool(d.get("emergency", kind == "alarm"))
+        drop = bool(a["emergency"]) or not button
+        if kind == "traffic" and drop:
+            row = db.one("SELECT text, end FROM radio_traffic WHERE id = ?", (a["traffic_id"],))
+            text = str(d.get("text") or "")
+            words = alarms.find(text, self.cad.alarms.config()["keywords"])[0]
+            length = float(d.get("end") or 0) - float(d.get("start") or 0)
+            drop = (row is not None and bool((row["text"] or "").strip()) and (bool(text) or d.get("status") == "no_speech")
+                    and row["end"] - a["at"] >= length - COPY_S
+                    and set(words) <= set(json.loads(a["keywords"] or "[]")))
+        return (a["traffic_id"], drop) if drop or a["clear_at"] is None else None
 
     def _apply_page(self, d: dict, audio: bytes | None) -> None:
         pid = self._id(d)

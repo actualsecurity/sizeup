@@ -14,6 +14,7 @@ from .errors import error
 from .rev import rev_of
 
 CACHE = "private, max-age=3600"
+_NO_TICKS: dict = {}                   # no line model yet (one object: "not changed" while there is none)
 MAX_POINTS = 5000                      # the spec's: a layer larger than this is not listed (never a part of one)
 
 
@@ -50,8 +51,25 @@ def _order(p: dict) -> tuple:
     return (p.get("route", ""), p.get("dir", ""), _number(p["label"]), p["label"], p["kind"], p["lat"], p["lon"])
 
 
-def _poles(doc: dict) -> list:
-    return [_point(p.get("lat"), p.get("lon"), "pole", p.get("id")) for p in doc.get("poles") or []]
+def _tick(ends) -> list | None:
+    """A structure's line across the tracks ([[lon, lat] x2], railassets.RailRef.ticks) as two points; None: no line."""
+    try:
+        (ax, ay), (bx, by) = ends
+        out = [{"lat": round(float(y), 6), "lon": round(float(x), 6)} for x, y in ((ax, ay), (bx, by))]
+    except (TypeError, ValueError):
+        return None
+    ok = all(math.isfinite(p["lat"]) and math.isfinite(p["lon"]) and abs(p["lat"]) <= 90 and abs(p["lon"]) <= 180 for p in out)
+    return out if ok else None
+
+
+def _poles(doc: dict, ticks: dict) -> list:
+    out = []
+    for p in doc.get("poles") or []:
+        point = _point(p.get("lat"), p.get("lon"), "pole", p.get("id"))
+        if point is not None and (tick := _tick(ticks.get(p.get("id")))) is not None:
+            point["tick"] = tick
+        out.append(point)
+    return out
 
 
 def _rail_mileposts(doc: dict) -> list:
@@ -77,32 +95,36 @@ def _highway(places: dict) -> list:
 
 
 class Layers:
-    """trains: sizeup/trains.py Trains (its rail assets); roads: sizeup/roads.py Roads (its mile markers). Either may
-    be None. Both sources replace their data whole, never edit it, so "the same object" means "not changed"."""
+    """trains: sizeup/trains.py Trains (its rail assets, and its line model's ticks); roads: sizeup/roads.py Roads (its
+    mile markers). Either may be None. Every source replaces its data whole, never edits it, so "the same object" means
+    "not changed"."""
 
     def __init__(self, trains=None, roads=None, log=None):
         self.trains, self.roads, self.log = trains, roads, log or (lambda msg: None)
         self._built: dict[str, tuple] = {}                  # key -> (the data it was built from, layer or None)
 
     def _sources(self):
-        """(key, data, build, source, date, credit) for each layer the hub has data for."""
+        """(key, data, build, source, date, credit) for each layer the hub has data for; data: what build() is given."""
         doc = getattr(getattr(self.trains, "assets", None), "doc", None)
         if doc:
             day = datetime.fromtimestamp(doc["at"], timezone.utc).date().isoformat()
-            for key, build in (("rail-poles", _poles), ("rail-mileposts", _rail_mileposts)):
-                yield key, doc, build, railassets.SOURCE, day, railassets.ATTRIBUTION
+            # the web map's line across the tracks at each structure: there once the trains' line is loaded
+            ticks = getattr(getattr(getattr(self.trains, "model", None), "ref", None), "ticks", None)
+            for key, data, build in (("rail-poles", (doc, ticks if ticks is not None else _NO_TICKS), _poles),
+                                     ("rail-mileposts", (doc,), _rail_mileposts)):
+                yield key, data, build, railassets.SOURCE, day, railassets.ATTRIBUTION
         places = getattr(self.roads, "places", None)
         if places:
-            yield ("highway-mileposts", places, _highway, roads_mod.MARKER_SOURCE, self.roads.places_built,
+            yield ("highway-mileposts", (places,), _highway, roads_mod.MARKER_SOURCE, self.roads.places_built,
                    roads_mod.MARKER_CREDIT)
 
-    def _layer(self, key: str, data, build) -> dict | None:
+    def _layer(self, key: str, data: tuple, build) -> dict | None:
         have = self._built.get(key)
-        if have is not None and have[0] is data:
+        if have is not None and all(a is b for a, b in zip(have[0], data)):
             return have[1]
         layer = None
         try:
-            points = sorted((p for p in build(data) if p is not None), key=_order)
+            points = sorted((p for p in build(*data) if p is not None), key=_order)
             if len(points) > MAX_POINTS:
                 self.log(f"api v1: layer {key}: {len(points)} points, over {MAX_POINTS}: not listed")
             elif points:

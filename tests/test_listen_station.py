@@ -181,7 +181,8 @@ def test_the_one_that_becomes_the_hubs_station_listens_no_more(hub):
     assert post(hub, [tx(1, now)])[1]["applied"] == 0
     h.stations.revoke("t")
     h.stations.delete("t")
-    assert post(hub, [tx(1, now), tx(2, now + 1)])[1] == {"ok": True, "acked": 2, "applied": 1}      # its cursor goes on
+    post_state(hub)
+    assert post(hub, [tx(1, now), tx(2, now + 30)])[1] == {"ok": True, "acked": 2, "applied": 1}      # its cursor goes on
     assert h.is_primary(h.station("st-b")) and h.listening() == [] and hub.app.mdb.get(META_LISTEN, "") == ""
 
 
@@ -417,7 +418,8 @@ def test_the_former_primary_added_again_to_listen(hub):
     assert post(hub, [tx(1, now), tx(2, now + 1)], token=T)[1] == {"ok": True, "acked": 2, "applied": 0}
     assert h._primary.id == "st-b" and [m.id for m in h.listening()] == ["t"]
     assert hub.app.mdb.get(CURSOR_OF) == "st-b" and json.loads(hub.app.mdb.get("station_cursor:t")) == ["e1", 2]
-    assert post(hub, [tx(1, now + 2)])[1] == {"ok": True, "acked": 1, "applied": 1}
+    post_state(hub)
+    assert post(hub, [tx(1, now + 30)])[1] == {"ok": True, "acked": 1, "applied": 1}
 
 
 def delete(h, sid: str) -> None:
@@ -430,7 +432,8 @@ def test_a_batch_under_way_while_it_becomes_the_primary_is_applied(hub, between)
     """Only the registry changes meanwhile; nobody has posted to the hub since."""
     h = hub.app.hub
     let_in(hub)
-    body = {"epoch": "e1", "events": [tx(1, time.time())]}
+    post_state(hub)
+    body = {"epoch": "e1", "events": [tx(1, time.time() + 30)]}            # (heard after the Revoke)
     code, out = in_flight(hub, "st-b", EVENTS, body, lambda: between(h))
     assert code == 200 and bare(out) == {"ok": True, "acked": 1, "applied": 1}
     assert h.is_primary(h.station("st-b")) and h.stations.record_primary() == "st-b"
@@ -454,11 +457,12 @@ def test_after_the_primarys_revoke_it_holds_what_it_hears(hub):
     let_in(hub, ago=60)
     assert post_state(hub)[0] == 200 and post(hub, [tx(1, now - 9)])[1]["applied"] == 0
     h.stations.revoke("t")
-    code, out = post(hub, [tx(2, now - 1)])
+    heard = tx(2, time.time() + 30)
+    code, out = post(hub, [heard])
     assert code == 409 and out["reason"] == "multi_station_off" and h.station("st-b").seq == 1
     assert post_state(hub)[1]["role"] == "listening"
     h.stations.delete("t")
-    assert post(hub, [tx(2, now - 1)]) == (200, {"ok": True, "acked": 2, "applied": 1})
+    assert post(hub, [heard]) == (200, {"ok": True, "acked": 2, "applied": 1})
 
 
 def test_a_revoke_while_its_batch_is_under_way(hub):
@@ -549,6 +553,7 @@ def test_a_real_station_is_refused_let_in_and_drains(tmp_path):
         until(lambda: link.outbox.pending()[0] == 0 and link.connected(), 90)
         until(lambda: link.hub_caps == frozenset({"traffic_pending", "p25_systems"}))
         until(lambda: h.app.hub.station("st-b").skew_known)
+        until(lambda: h.app.hub.station("st-b").polling > 0)       # (each of its threads has had its answer now)
         mark = len(said)
         assert cp.ids(h) == [] and not link.pool_takes() and not link.live_want.any()
         fresh = tx(0, time.time())["data"]
@@ -557,7 +562,9 @@ def test_a_real_station_is_refused_let_in_and_drains(tmp_path):
         until(lambda: link.outbox.pending()[0] == 0)
         until(lambda: cp.ids(h) == [("st-b", fresh["id"])])
         assert not link.outbox.summary()["n"] and link.last_error == "" and not link.restarts
-        assert said[mark:] == [] and not any("CRITICAL" in m or "raised" in m for m in said), said
+        bad = ("error", "refused", "http", "failed")               # (another line may still land: its "connected to", say)
+        assert not [m for m in said[mark:] if any(w in m.lower() for w in bad)], said
+        assert not any("CRITICAL" in m or "raised" in m for m in said), said
         assert h.app.hub.station_live("st-b")["listening"]["old"] == 31
     finally:
         app.stop()
