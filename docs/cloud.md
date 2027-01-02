@@ -1001,21 +1001,31 @@ the second worst. Nothing on the hub calls it yet.
 - **Moves:** at once when the carrier is unheard or its job doesn't work and another is *known* to work; for reception
   only on `Copies.best()` (a system: best on talkgroups with 2/3 of the transmissions compared); back, and for reception,
   after 10, 30, then 60 min of working without a break. Each is kept with from, to, when and why.
+  A trunked system's carrier that says it works and sends nothing while another sends three transmissions in a row (radio
+  ids, talkgroups it is known to send) is down too, from its last sign of life, until it sends something again.
 - **Events** go by who carried the unit when they were on the air, on the hub's clock. The carrier's are applied, unless
   another's copy was: then they join it. Another's are kept 5 min (3000 events, 24 MB). At a move, what it heard since the
   carrier last provably worked is applied in order, as `filled`. An old carrier's backlog fills what nobody else heard.
 - **A page or an emergency only another station heard** is applied 2 s after the carrier's copy should have been there (a
   page: 5 s after its end, the station's own hold), at once when the carrier is down. A late copy joins and never alerts.
-- **In doubt** whether two are one, a page or an emergency is applied and names what it may repeat; traffic is a repeat.
-- **After a takeover:** the choices, timelines, what was applied and the pages that wait are in `hub.sqlite`. Ordinary
-  traffic kept for a gap is in memory and lost; so is a waiting page's sound. A hub that dies between applying an event and
-  `done()` may alert it twice, never lose it.
+  One that can't be applied is tried again, every 30 s in the end, for 7 days. An emergency is a button, or a
+  transmission with one of the alarms' words (`cad/proof.py`'s `hears`), from the moment its text says so.
+- **In doubt** whether two are one, a page or an emergency is applied and names what it may repeat (`maybe`); traffic is a
+  repeat. So a page's event with tones that are in nothing applied, named or not, or going on 8 s past it, alerts. A button
+  is its radio's: a station may send `emergency_id`, the radio that pressed; without it any of the event's ids may have.
+- **Words of a copy that joined** go under the applied one's id: a page's when that one has none or was clearly shorter (with
+  its sound), and any with an alarm word it lacks (a `retext` with `fill`, which the alarms read and the row keeps out).
+- **After a takeover:** the choices, timelines, what was applied and what is kept and what is being applied are in
+  `hub.sqlite`; `due()` gives the last again, first, under the same id. The sound of what is kept is in memory and lost. A
+  kept choice that can't be read counts as never set, and is logged.
 
 **What the wiring touches in `hub.py`:**
 
 | Where | What |
 |---|---|
-| `Hub._events`, `Listen._events` | rename (`RENAMED`), then `decide()` before `HubApp.apply`, `done()` after it, the cursor as today (also for `keep`, `join`, `drop`); `FencedWrite` acks nothing. `due()` before each batch and, under `_ingest`, every second; `step()` every second with the `turn()` of each in `Hub.taken()` |
+| `Hub._events`, `Listen._events` | rename (`RENAMED`), then `decide()` before `HubApp.apply`, `done()` after it, the cursor as today (also for `keep`, `join`, `drop`); `FencedWrite` acks nothing. `due()` before each batch (a new hub's first: what the old one was applying) and, under `_ingest`, every second; `step()` every second with the `turn()` of each in `Hub.taken()` |
+| Errors | `decide()` raises anything but `FencedWrite`: log it and apply pages, `page_text` and alarms as they came, from any station, the rest from the primary. An error in `done()` is logged; it never turns an applied event into a rejected one |
+| `_apply_page_text` | it ignores a text once the page isn't pending: one from a `Decision` with `to` must replace the page's words (and its sound when `better`; added to them when `more`), or the other station's words are lost here |
 | `HubApp.apply` | `Decision.kind`, `.data`, `.audio`; a `join` that is `better`: the sound and, for a page, the words replaced under `to` |
 | Times | `_hub_time`, `cad.station_skew`, `cad.heard_cut_off` go by the primary's skew and outages: an event needs its own station's (`Decision.heard`, `.late`), or a filled page is dated wrong |
 | `_apply_page`, `_apply_page_text`, `_apply_traffic`, `_apply_alarm` | `late` and `maybe` shown and said; `late` for a page is `_page_late`'s job today |
@@ -1023,11 +1033,12 @@ the second worst. Nothing on the hub calls it yet.
 | `Hub.relay` (`_live`, `may_stream`, `live_want`, `station_live`) | live sound from each unit's carrier; ids mapped through `Decision.to` at the hand-over to the clip |
 | `HubApp.state` radio rows, `cad.station_report` | each channel's row from its carrier, and which station that is |
 | Health (`health.py` coverage alerts, `trunk_now`) | a job down on one station while another carries it: a warning, not "channel down"; the moves, and no cover left, on the page |
-| Jobs by a clip's station: `clip_origin`, `Hub.remote`, `stt_held`, `station_wait`'s boot, `_flag_waiting`, re-runs, `origin_station` | asked of the station the clip came from, under that station's own id for it |
+| Jobs by a clip's station: `clip_origin`, `Hub.remote`, `stt_held`, `station_wait`'s boot, `_flag_waiting`, re-runs, `origin_station` | asked of the station the clip came from, under that station's own id for it (`Decision.cid`) |
 | `channels_check`, `channel_desired`, `chan_push` | the channel choices to every taken station, each judged by its own answer |
 | `Hub.talkgroups` (`cad.source_rows`, `state`) | the rows of the system's carrier; a switch goes to both |
 | `_stt_inputs`, `station_of`, the pool, `stt_queue` | inputs, caps and the queue per station; a clip that is kept or joined is not transcribed here |
 | `listen.py` | a station let in to carry is taken, not only listened to; `Copies` gets `running()` and both stations' events as now |
+| `Choice(distress=)` | `proof.hears` with the phrases set in Settings |
 | Settings, the Stations card | the choice per unit, `table()` |
 
 Tests: `tests/test_choice.py`; `python -m tests.choice_sim 300` runs two stations with everything that goes wrong.

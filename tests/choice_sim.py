@@ -5,8 +5,10 @@ was lost, alerted twice or put on the log twice can be counted. Used by tests/te
 
 Modelled: clocks off by seconds and corrected to within 0.1 s, late squelches, missed transmissions (a station that hears a
 channel badly), two transmissions in one event and one in two, delays, a link that is down (its outbox comes later), a
-receiver that dies and is only noticed later, a station that starts again, a hub that is taken over. Not modelled: a hub
-that dies between applying an event and noting it (test_choice.py has that case by itself), wrong tones, wrong clocks."""
+receiver that dies and is only noticed later, a station that starts again, a hub that is taken over or dies between
+decide(), applying, done() and the ack, two radios on the air at once (each station gets one of them, or both), tones read
+wrong, without a name or not at all, texts with no words, maydays that only some of the texts have. Not modelled: clocks
+that are wrong by more than the hub knows, audio."""
 
 from __future__ import annotations
 
@@ -36,6 +38,8 @@ class Said:
     end: float
     who: int
     emergency: bool = False
+    mayday: bool = False
+    over: int = -1              # the other one of two radios at once
 
     @property
     def page(self) -> bool:
@@ -48,8 +52,14 @@ def air(rng: random.Random, secs: float) -> list[Said]:
         t = T0 + 30 + rng.uniform(0, 20)
         while t < T0 + secs:
             dur = rng.uniform(10, 30) if unit == PAGING else rng.uniform(1.2, 9)
-            out.append(Said(len(out), unit, key, t, t + dur, rng.randrange(1000, 1400),
-                            unit != PAGING and rng.random() < 0.015))
+            press = unit != PAGING and rng.random() < 0.015
+            n, who = len(out), rng.randrange(1000, 1400)
+            if unit != PAGING and rng.random() < 0.01:          # two radios at once
+                out.append(Said(n, unit, key, t, t + dur, who, rng.random() < 0.7, over=n + 1))
+                out.append(Said(n + 1, unit, key, t + rng.uniform(0, 0.8), t + dur + rng.uniform(-0.3, 0.3), who + 500,
+                                rng.random() < 0.7, over=n))
+            else:
+                out.append(Said(n, unit, key, t, t + dur, who, press, unit != PAGING and not press and rng.random() < 0.015))
             t += dur + (rng.uniform(0.4, 1.5) if rng.random() < 0.4 else rng.expovariate(1 / quiet) + 1.5)
     return out
 
@@ -73,6 +83,7 @@ class Station:
         self.deaf = {u: deaf * rng.random() for u in UNITS}
         self.out: list[tuple[float, int, str, dict, float, tuple[Said, ...], int]] = []
         self.heard: set[int] = set()
+        self.said: set[int] = set()                             # ... pages and maydays whose words it has
         self.sent = 0
         by = defaultdict(list)
         for s in said:
@@ -86,7 +97,9 @@ class Station:
         while i < len(rows):
             part = [rows[i]]
             i += 1
-            if i < len(rows) and rows[i].start - part[0].end < 1.5 and self.rng.random() < 0.3:
+            if part[0].over >= 0:
+                part, i = self.rng.choice(([rows[i - 1]], [rows[i]], [rows[i - 1], rows[i]])), i + 1
+            elif i < len(rows) and rows[i].over < 0 and rows[i].start - part[0].end < 1.5 and self.rng.random() < 0.3:
                 part.append(rows[i])                            # two of them in one event
                 i += 1
             got = [s for s in part if not inside(s.start, self.gone) and not inside(s.end, self.gone)
@@ -112,11 +125,20 @@ class Station:
             at = r[1] + 0.001 * (at - r[0]) if (r := inside(at, self.gone)) else at     # (kept over its restart)
             self.out.append((at, len(self.out), kind, data, start + self.off, tuple(part), half))
         if s.page:
-            d.update(label="Test Page", status="pending", tones=[
-                {"a_hz": TONES[x.n % 12][0], "b_hz": TONES[x.n % 12][1], "names": [f"Dept {x.n % 12}"],
-                 "start": x.start - start + rng.uniform(0, 0.2)} for x in part])
+            tones = []
+            for x in part:
+                how = rng.random()                              # read wrong, without a name, not at all
+                a, b = TONES[x.n % 12]
+                if how > 0.02:
+                    tones.append({"a_hz": a + 90 * (how < 0.04), "b_hz": b, "names": [] if how < 0.12 else [f"Dept {x.n % 12}"],
+                                  "start": x.start - start + rng.uniform(0, 0.2)})
+                half |= 8 * (how < 0.04)
+            d.update(label="Test Page", status="pending", tones=tones)
             put(end + 5 + rng.uniform(0, 0.5), "page", d)
-            put(end + 7 + rng.expovariate(1 / 8), "page_text", dict(d, status="done", raw="words"))
+            none = rng.random() < 0.1
+            self.said |= set() if none else {x.n for x in part}
+            put(end + 7 + rng.expovariate(1 / 8), "page_text",
+                dict(d, status="no_speech" if none else "done", raw="" if none else "words"))
             return
         d.update(source="Test 1" if s.unit == FIRE else "TG", talkgroup=int(s.key.rsplit(":", 1)[1]) if s.unit == P25 else None,
                  radio_id=", ".join(str(x.who) for x in part) if rng.random() < 0.8 or any(x.emergency for x in part) else "",
@@ -125,7 +147,10 @@ class Station:
             d["emergency"] = True
             put(end + rng.uniform(0.2, 1), "alarm", d)
         put(end + rng.uniform(1, 2), "traffic", d)
-        put(end + 3 + rng.expovariate(1 / 10), "retext", {"id": cid, "text": "words", "status": "done", "fill": True})
+        cry = any(x.mayday for x in part) and rng.random() < 0.8
+        self.said |= {x.n for x in part if x.mayday} if cry else set()
+        put(end + 3 + rng.expovariate(1 / 10), "retext",
+            {"id": cid, "text": "mayday mayday" if cry else "words", "status": "done", "fill": True})
 
     def view(self, now: float) -> dict:
         off = inside(now, self.cut) or inside(now, self.gone)
@@ -146,7 +171,7 @@ class Station:
 
 
 def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15, takeovers: bool = True,
-        mode: str = AUTO) -> dict:
+        mode: str = AUTO, crashes: bool = True) -> dict:
     rng = random.Random(seed)
     said = air(rng, secs)
     st = {s: Station(rng, s, said, secs, faults, deaf) for s in (A, B)}
@@ -167,15 +192,41 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
     when: dict[int, float] = {}
     order: dict[tuple, float] = {}
     bad: list[str] = []
-    joined = 0
+    joined = died = 0
+    dice = random.Random(seed + 1_000_003)
+    words: set[int] = set()
+    unsure: set[str] = set()
+    cried = defaultdict(set)
 
-    def take(d, part: tuple[Said, ...], half: int) -> None:
+    def dies() -> bool:
+        """The hub dies here: a new one has what was written."""
+        nonlocal c, died
+        if crashes and dice.random() < 0.0015:
+            c, died = make(), died + 1
+            down.append((now, now))
+            return True
+        return False
+
+    def take(d, part: tuple[Said, ...], half: int) -> bool:
+        """False: the hub died on the way."""
+        nonlocal joined
+        if dies():
+            return False
+        put(d, part, half)
+        if dies():
+            return False
+        c.done(d, now=now)
+        return not dies()
+
+    def put(d, part: tuple[Said, ...], half: int) -> None:
         nonlocal joined
         joined += d.act == JOIN
         if d.act != APPLY:
             return
         rid = d.data["id"]
         if d.kind == "alarm":
+            if d.maybe:
+                unsure.add(rid)
             if (rid, "alarm") not in rows:
                 rows[(rid, "alarm")] = set()
                 for s in part:
@@ -188,7 +239,7 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
             if rid not in rows:                                 # (the app knows its ids)
                 rows[rid] = set()
                 for s in part:
-                    log[s.n].append((d.station, half if len(part) == 1 else 7, bool(d.maybe)))
+                    log[s.n].append((d.station, half if len(part) == 1 else 7, bool(d.maybe) or rid in unsure))
                     alerts[s.n] += s.page
                     when.setdefault(s.n, now)
                     if s.emergency and d.data.get("emergency") and (rid, "alarm") not in rows:
@@ -200,9 +251,15 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
                     if d.heard < order.get(k, 0.0) - 0.5:
                         bad.append(f"out of order: {k} {d.heard - T0:.1f} after {order[k] - T0:.1f}")
                     order[k] = d.heard
-        elif rid not in rows:
-            bad.append(f"a {d.kind} without its transmission")
-        c.done(d, now=now)
+        else:
+            if rid not in rows:
+                bad.append(f"a {d.kind} without its transmission")
+            if d.kind == "page_text" and d.data["raw"]:
+                words.update(s.n for s in part)
+            if "mayday" in d.data.get("text", ""):
+                for s in part:
+                    if s.mayday:
+                        cried[s.n].add((rid, d.station, bool(d.maybe)))
     parts = {(s.id, e[3]["id"]): e[5:] for s in st.values() for e in s.out}
     was_down = False
     end = T0 + secs + 2400
@@ -214,24 +271,35 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
         if was_down:
             c, was_down = make(), False
         c.step({s.id: s.view(now) for s in st.values()}, now)
+        took = True
         for s in rng.sample(list(st.values()), 2):
             for d in c.due(now):
-                take(d, *parts.get((d.station, d._ev.cid if d._ev else ""), ((), 3)))
-            for _at, _n, kind, data, at, part, half in s.post(now):
-                take(c.decide(s.id, kind, data, at, now), part, half)
+                took = took and take(d, *parts.get((d.station, d.cid), ((), 3)))
+                if not took:
+                    break
+            got = s.post(now) if took else []
+            for i, (_at, _n, kind, data, at, part, half) in enumerate(got):
+                if not take(c.decide(s.id, kind, data, at, now), part, half):
+                    s.sent -= len(got) - i                      # (not acked: it comes again)
+                    took = False
+                    break
     heard = st[A].heard | st[B].heard
-    out = Counter(said=len(said), pages=sum(s.page for s in said), joined=joined, moves=sum(len(r["moves"]) for r in c.table()))
+    out = Counter(said=len(said), pages=sum(s.page for s in said), joined=joined, moves=sum(len(r["moves"]) for r in c.table()),
+                  crashes=died)
     waits = []
     for s in said:
         if s.n not in heard:
-            out["heard by nobody"] += 1
+            out["heard by nobody"] += s.over < 0
             continue
         line = c._units[s.unit]
         who = Choice._carried(line, s.start)
         got = log[s.n]                                          # [(station, 3 | 1, 2 a half | 7 with another one, may be a repeat)]
         # (a repeat that says so is let pass only when one of them is a part, or holds another transmission too)
         said_so = any(m for _s, _h, m in got) and any(h != 3 for _s, h, _m in got)
+        said_it = s.n in st[A].said | st[B].said
         if s.page:
+            out["page words"] += said_it
+            out["page words lost"] += said_it and s.n not in words
             out["pages lost"] += not got
             out["pages twice"] += len(got) > 1 and not said_so
             out["pages twice, said so"] += len(got) > 1 and said_so
@@ -244,6 +312,15 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
                 out["buttons lost"] += not buttons[s.n]
                 out["buttons twice"] += buttons[s.n] > 1 + doubt[("button", s.n)]
                 out["buttons twice, said so"] += 1 < buttons[s.n] <= 1 + doubt[("button", s.n)]
+            if s.mayday and said_it:
+                out["maydays"] += 1
+                out["maydays lost"] += not cried[s.n]
+                # (one station's two halves of it are two with the word in any case)
+                again = any(x[0] != y[0] and x[1] != y[1] for x in cried[s.n] for y in cried[s.n])
+                out["maydays twice"] += again and not any(x[2] for x in cried[s.n])
+                out["maydays twice, said so"] += again and any(x[2] for x in cried[s.n])
+            if s.over >= 0:                                     # (one of two at once: the log has one of them, mostly)
+                continue
             if not got:
                 out["the carrier's lost"] += s.n in st[who].heard
                 out["only the standby heard"] += s.n not in st[who].heard
@@ -261,7 +338,7 @@ def run(seed: int, secs: float = 3600.0, faults: bool = True, deaf: float = 0.15
             elif not inside(s.end + 5, other.cut) and not near:
                 waits.append(when[s.n] - s.end)
     return {"n": out, "bad": bad, "waits": sorted(waits), "lines": lines, "said": said, "log": log, "c": c, "st": st, "down": down,
-            "buttons": pressed}
+            "buttons": pressed, "cried": cried, "words": words}
 
 
 def total(rows: list[dict]) -> tuple[Counter, list[str], list[float]]:
@@ -283,7 +360,8 @@ if __name__ == "__main__":
     for i in range(first, first + int(sys.argv[1])):
         got.append(run(i))
         x = got[-1]["n"]
-        if got[-1]["bad"] or any(x[k] for k in ("pages lost", "pages twice", "buttons lost", "buttons twice", "twice", "the carrier's lost")):
+        if got[-1]["bad"] or any(x[k] for k in ("pages lost", "pages twice", "buttons lost", "buttons twice", "twice", "maydays lost", "maydays twice",
+                                         "page words lost", "the carrier's lost")):
             print(i, dict(x), got[-1]["bad"][:3])
     n, bad, waits = total(got)
     print(shown(n, waits), f"; {len(bad)} out of order or without a parent")

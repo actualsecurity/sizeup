@@ -4,6 +4,9 @@ tests/choice_sim.py's."""
 
 from __future__ import annotations
 
+import json
+import sqlite3
+
 import pytest
 
 from sizeup.cloud import choice as mod
@@ -567,28 +570,450 @@ def test_old_rows_go(rig):
     assert not rig.c._recs and not rig.c._ids and not any(rig.c._at.values())
 
 
+# -- the review of #1750 ------------------------------------------------------------------------------------------------------------
+
+def alarm(r, station, start, who, cid, secs=3.0, **more):
+    return r.fm(station, start, secs, cid=cid, kind="alarm", emergency=True, radio_id=who, **more)
+
+
+def ids(got, kind="alarm"):
+    return [d.data["id"] for d in got if d.act == APPLY and d.kind == kind]
+
+
+def test_two_radios_press_at_once_and_each_station_gets_one(rig):
+    t = rig.now
+    rig.now = t + 3.2
+    assert alarm(rig, A, t, "7", "a1").act == APPLY
+    assert rig.fm(A, t, cid="a1", emergency=True, radio_id="7").act == APPLY
+    rig.now = t + 3.3
+    got = [alarm(rig, B, t + 0.1, "8", "b1")]
+    rig.now = t + 4
+    got += [rig.fm(B, t + 0.1, cid="b1", emergency=True, radio_id="8"), *rig.tick(5)]
+    assert ids(got) == ["b1"]
+
+
+@pytest.mark.parametrize("who", ["8", "7, 8"])
+def test_the_others_alarm_waits_and_its_traffic_joins_meanwhile(rig, who):
+    t = rig.now
+    rig.now = t + 3
+    assert alarm(rig, B, t, who, "b1").act == KEEP              # (the carrier's may still come)
+    assert alarm(rig, A, t, "7", "a1").act == APPLY
+    assert rig.fm(A, t, cid="a1", emergency=True, radio_id="7").act == APPLY
+    rig.fm(B, t, cid="b1", radio_id="")                         # joins a1
+    assert ids(rig.tick(5)) == ["b1"]
+
+
+def test_one_event_with_two_radios_presses(rig):
+    t = rig.now
+    rig.now = t + 3
+    assert alarm(rig, A, t, "7", "a1").act == APPLY
+    got = [alarm(rig, B, t, "7, 8", "b1"), *rig.tick(5)]
+    assert ids(got) == ["b1"] and next(d for d in got if d.act == APPLY).maybe == "a1"
+    # the other way round, nothing is new in it
+    t = rig.now = rig.now + 60
+    rig.now = t + 3
+    assert alarm(rig, A, t, "7, 8", "a2").act == APPLY
+    assert ids([alarm(rig, B, t, "8", "b2"), *rig.tick(5)]) == []
+
+
+def test_a_button_whose_alarm_event_never_came(rig):
+    t = rig.now
+    rig.now = t + 4
+    assert rig.fm(A, t, cid="a1", emergency=True, radio_id="7").act == APPLY
+    got = [rig.fm(B, t, cid="b1", emergency=True, radio_id="8"), *rig.tick(5)]
+    assert [(d.kind, d.data["id"], d.data["emergency"]) for d in got if d.act == APPLY] == [("traffic", "b1", True)]
+
+
+def test_the_radio_that_pressed_when_the_event_says_it(rig):
+    t = rig.now
+    rig.now = t + 3
+    assert alarm(rig, A, t, "7, 9", "a1", emergency_id="7").act == APPLY
+    assert ids([alarm(rig, B, t, "7, 8", "b1", emergency_id="7"), *rig.tick(5)]) == []
+    assert ids([alarm(rig, B, t, "7, 9", "b2", emergency_id=9), *rig.tick(5)]) == ["b2"]
+    c = rig.make()                                              # (kept for a takeover)
+    c.step(rig.views, rig.now)
+    assert c._recs["a1"].button.ids == {"7"}
+
+
+@pytest.mark.parametrize("none", [{"status": "no_speech", "raw": ""}, {"status": "no_voice", "raw": ""}, {"status": "done", "raw": " "}])
+@pytest.mark.parametrize("first", [True, False])
+def test_a_page_whose_applied_copy_has_no_words_takes_the_others(rig, none, first):
+    t = rig.now
+    rig.now = t + 25
+    rig.page(A, t, cid="a1", audio=b"weak")
+    assert rig.page(B, t, cid="b1", audio=b"good").act == JOIN
+    its = {"id": "b1", "status": "done", "raw": "words"}
+    if first:
+        rig.send(A, "page_text", {"id": "a1", **none})
+        got = rig.send(B, "page_text", its)
+        assert (got.act, got.kind, got.data["id"], got.data["raw"]) == (APPLY, "page_text", "a1", "words")
+        assert (got.audio, got.better) == (b"good", True)
+    else:
+        assert rig.send(B, "page_text", its).act == APPLY
+        assert rig.send(A, "page_text", {"id": "a1", **none}).act == JOIN       # (never over the words there are)
+    assert rig.send(B, "page_text", its).act == JOIN
+
+
+def test_a_page_of_which_the_carrier_got_a_part(rig):
+    t = rig.now
+    rig.now = t + 25
+    rig.page(A, t, 13.0, cid="a1", audio=b"part")
+    rig.send(A, "page_text", {"id": "a1", "status": "done", "raw": "half"})
+    got = rig.page(B, t, 20.0, cid="b1", audio=b"all of it")
+    assert (got.act, got.to, got.better) == (JOIN, "a1", True)
+    rig.c.done(got)
+    got = rig.send(B, "page_text", {"id": "b1", "status": "done", "raw": "all the words"})
+    assert (got.act, got.data["id"], got.audio) == (APPLY, "a1", b"all of it")
+    assert rig.send(A, "page_text", {"id": "a1", "status": "done", "raw": "half"}).act == JOIN
+
+
+def test_two_pages_in_one_event_without_words_get_both_copies_words(rig):
+    t = rig.now
+    two = [*TONES, {"kind": "pair", "a_hz": 810.0, "b_hz": 1200.0, "names": ["Dept 2"], "start": 21.0, "end": 25.0}]
+    rig.now = t + 46
+    rig.page(A, t, 41.0, cid="a1", tones=two)
+    rig.send(A, "page_text", {"id": "a1", "status": "no_speech", "raw": ""})
+    assert rig.page(B, t, 20.0, cid="b1").act == rig.page(B, t + 21, 20.0, cid="b2", tones=[dict(two[1], start=0.0)]).act == JOIN
+    got = [rig.send(B, "page_text", {"id": i, "status": "done", "raw": i}) for i in ("b1", "b2")]
+    assert [(d.act, d.data["id"], d.more) for d in got] == [(APPLY, "a1", False), (APPLY, "a1", True)]
+
+
+def test_the_words_come_with_the_page_that_joins(rig):
+    """The carrier's is the other's whole event, text and all (its page never came)."""
+    t = rig.now
+    rig.now = t + 25
+    rig.page(A, t, cid="a1")
+    rig.send(A, "page_text", {"id": "a1", "status": "no_speech", "raw": ""})
+    d = {"id": "b1", "label": "Test Page", "start": t, "end": t + 20, "status": "done", "raw": "words", "tones": TONES}
+    got = rig.send(B, "page_text", d, audio=b"x")
+    assert (got.act, got.kind, got.data["id"]) == (APPLY, "page_text", "a1")
+    assert rig.send(B, "page_text", d).act == JOIN
+
+
+@pytest.mark.parametrize("kind", ["page", "alarm"])
+def test_what_wakes_people_is_never_given_up(rig, kind):
+    t = rig.now
+    rig.now = t + 25
+    d = {"id": "b1", "start": t, "end": t + 20, "emergency": True, "radio_id": "7", "source": "Test 1", "label": "Test Page", "tones": TONES}
+    assert rig.c.decide(B, kind, d, t, t + 20).act == KEEP
+    tries, gaps = [], []
+    while rig.now < t + 1200:
+        rig.now += 1
+        for x in rig.c.due(rig.now):
+            tries.append(rig.now)
+            rig.c.done(x, False, rig.now)
+    gaps = [b - a for a, b in zip(tries, tries[1:])]
+    assert gaps[0] == 5 and max(gaps) == gaps[-1] == 30 and len(tries) > 38
+    rig.make()                                                  # (nor by a takeover)
+    assert ids(rig.tick(2), kind) == ["b1"] and rig.tick(100) == []
+
+
+def test_unset_still_gives_what_waits(rig):
+    t = rig.now
+    rig.now = t + 24
+    assert rig.page(B, t, cid="b1").act == KEEP
+    assert alarm(rig, B, t + 21, "7", "b2").act == KEEP
+    assert rig.fm(B, t + 18, cid="b3").act == KEEP
+    rig.c.unset(PAGE)
+    rig.c.unset(FG)
+    rig.make()
+    assert sorted(d.data["id"] for d in rig.tick(8)) == ["b1", "b2"]
+
+
+@pytest.mark.parametrize("bad", ["{", "[]", "3", "null", json.dumps({FG: 3, PAGE: {"choice": {}}, P25: {"line": []}}),
+                                 json.dumps({PAGE: {"choice": None, "set": 1, "asked": False, "line": [{}], "holes": [], "mute": {}}})])
+def test_a_kept_choice_that_cant_be_read_is_none(bad):
+    db, lines = MonitorDb(":memory:"), []
+    db.put(mod.KEY, bad)
+    c = Choice(db, lambda: A, log=lines.append)
+    assert c.decide(A, "page", {"id": "p", "label": "Test Page", "start": T0, "end": T0 + 9}, T0, T0 + 20).act == APPLY
+    assert c.step({A: up(), B: up()}, T0 + 20) == [] and len(lines) >= 1
+    c.set(PAGE, B, now=T0 + 30)
+    assert json.loads(db.get(mod.KEY)).keys() == {PAGE}
+
+
+def test_one_bad_unit_leaves_the_others():
+    r = Rig(units=(FG, PAGE))
+    kept = json.loads(r.db.get(mod.KEY))
+    kept[FG]["line"] = "x"
+    r.db.put(mod.KEY, json.dumps(kept))
+    assert [x["unit"] for x in r.make().table()] == [PAGE]
+
+
+def test_a_page_that_cant_be_written_down_still_alerts(rig, monkeypatch):
+    def locked(*_a):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(rig.c, "_write", locked)
+    t = rig.now
+    rig.now = t + 25
+    assert rig.page(B, t, cid="b1").act == KEEP
+    assert rig.send(B, "page_text", {"id": "b1", "status": "done", "raw": "words"}).act == KEEP
+    assert [(d.kind, d.data["id"]) for d in rig.tick(5)] == [("page", "b1"), ("page_text", "b1")]
+    assert rig.page(A, t, cid="a1").act == JOIN                 # (and is known to have)
+
+
+def test_choices_that_cant_be_read_now_hold_up_no_page(rig, monkeypatch):
+    c = rig.make()
+
+    def locked(*_a):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(rig.db, "get", locked)
+    page = {"id": "p", "label": "Test Page", "start": rig.now, "end": rig.now + 9}
+    for s in (A, B):
+        assert c.decide(s, "page", page, rig.now, rig.now + 20).act == APPLY
+    assert c.decide(B, "traffic", {"id": "x", "source": "Test 1", "start": rig.now, "end": rig.now + 1}, rig.now, rig.now + 2).act == DROP
+    monkeypatch.undo()
+    assert c.decide(B, "page", page, rig.now, rig.now + 9).act == KEEP
+
+
+def known(r, n=2):
+    """Both stations send a few on two talkgroups."""
+    for i in range(n):
+        r.tick(5)
+        for s in (A, B):
+            r.p25(s, r.now - 4, tg=9001 + i % 2, radio_id="1001")
+    return r.now
+
+
+def test_a_carrier_that_says_it_works_and_hears_nothing(rig):
+    known(rig)
+    seen = []
+    for i in range(3):
+        rig.tick(10)
+        seen.append(f"q{i}")
+        assert rig.p25(B, rig.now - 4, cid=f"q{i}", radio_id=str(1002 + i), tg=9001 + i % 2).act == KEEP
+    got = rig.tick(15)
+    assert rig.c.carrier(P25) == B and rig.c.carrier(FG) == A
+    assert [d.data["id"] for d in got] == seen and all(d.filled for d in got)
+    table = next(x for x in rig.c.table() if x["unit"] == P25)
+    assert table["states"][A][0] is False and "hears nothing" in table["why"]
+    rig.make()                                                  # a takeover: its "I work" still counts for nothing
+    rig.tick(700, every=5)
+    assert rig.c.carrier(P25) == B
+    rig.p25(A, rig.now - 4, radio_id="1009")                    # it hears again: back after the hold
+    rig.tick(590, every=5)
+    assert rig.c.carrier(P25) == B
+    rig.tick(20, every=5)
+    assert rig.c.carrier(P25) == A
+
+
+@pytest.mark.parametrize("how", ["no radio ids", "a talkgroup it never sends", "it is only late", "it sent a radio id", "two"])
+def test_a_carrier_that_is_not_dead(rig, how):
+    known(rig)
+    if how == "it is only late":                                # (speech-to-text before it sends)
+        for i in range(4):
+            rig.tick(30)
+            rig.p25(A, rig.now - 25, radio_id="1001")
+    for i in range(2 if how == "two" else 6):
+        rig.tick(4)
+        rig.p25(B, rig.now - 3, radio_id="" if how == "no radio ids" else "1002", tg=9050 if "talkgroup" in how else 9001)
+        if how == "it sent a radio id":
+            rig.send(A, "heard", {"system": "p25", "radio_id": "1002", "alias": "", "channel": "TG"}, rig.now)
+    rig.tick(12)
+    assert rig.c.carrier(P25) == A
+
+
+@pytest.mark.parametrize("second", [[], [{"kind": "pair", "a_hz": 810.0, "b_hz": 1200.0, "names": [], "start": 21.0, "end": 25.0}]])
+def test_a_second_page_in_one_event_without_a_name_or_tones(rig, second):
+    t = rig.now
+    rig.now = t + 25
+    assert rig.page(A, t, cid="a1").act == APPLY
+    rig.now = t + 46
+    got = [rig.page(B, t, 41.0, cid="b1", tones=[*TONES, *second]), *rig.tick(6)]
+    assert [(d.data["id"], d.maybe) for d in got if d.act == APPLY] == [("b1", "a1")]
+
+
+def test_a_page_with_other_tones_alerts_at_once(rig):
+    """Not one that may have a second page in it, which waits for the carrier's other one."""
+    t = rig.now
+    rig.now = t + 28
+    assert rig.page(A, t, cid="a1").act == APPLY
+    got = rig.page(B, t, cid="b1", tones=[dict(TONES[0], a_hz=900.0, b_hz=1500.0)])
+    assert (got.act, got.maybe) == (APPLY, "a1")
+    a, ev = rig.c._recs["a1"].copy, got._ev
+    assert rig.c._alike(a, ev) == 1
+
+
+CRY = {"text": "mayday mayday", "status": "done", "fill": True}
+
+
+def test_a_mayday_only_the_other_heard(rig):
+    t = rig.now
+    rig.now = t + 4
+    assert rig.fm(B, t, cid="b1", text="", status="pending").act == KEEP
+    rig.tick(20)
+    assert rig.send(B, "retext", {"id": "b1", **CRY}).act == KEEP
+    rig.make()                                                  # (acked: a takeover doesn't lose it)
+    got = rig.tick(2)
+    assert [(d.kind, d.data["id"]) for d in got] == [("traffic", "b1"), ("retext", "b1")] and got[1].data["text"] == CRY["text"]
+    assert rig.fm(A, t, cid="a1").act == JOIN
+
+
+def test_what_is_kept_for_a_gap_survives_a_takeover(rig):
+    t = rig.now
+    rig.now = t + 4
+    assert rig.fm(B, t, cid="b1").act == rig.fm(B, t - 20, cid="b0").act == KEEP
+    rig.make()
+    rig.views = {A: BROKEN, B: up()}
+    assert [d.data["id"] for d in rig.tick(1)] == ["b0", "b1"]
+
+
+def test_a_new_hub_gives_first_what_the_old_one_was_applying(rig):
+    """The other's copy was due as well, and began earlier."""
+    t = rig.now
+    rig.now = t + 25.5
+    assert rig.page(B, t - 0.3, cid="b1").act == KEEP
+    d = {"id": "a1", "label": "Test Page", "start": t, "end": t + 20, "tones": TONES}
+    assert rig.c.decide(A, "page", d, t, rig.now).act == APPLY  # out, and the hub dies
+    rig.make()
+    assert [(d.act, d.data["id"]) for d in rig.tick(5)] == [(APPLY, "a1"), (JOIN, "b1")]
+
+
+def test_a_mayday_in_the_event_itself(rig):
+    got = rig.fm(B, rig.now - 9, cid="b1", text="Mayday, mayday")
+    assert got.act == APPLY and got.data["id"] == "b1"
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_a_mayday_in_what_was_let_go(pinned):
+    r = Rig(station=A, failover=False) if pinned else Rig()
+    assert r.fm(B, r.now - 4, cid="b1", text="", status="pending").act == (DROP if pinned else KEEP)
+    r.tick(20 if pinned else 400)
+    assert not r.c._kept
+    assert r.send(B, "retext", {"id": "b1", **CRY}).act == KEEP
+    assert [(d.kind, d.data["id"]) for d in r.tick(2)] == [("traffic", "b1"), ("retext", "b1")]
+
+
+@pytest.mark.parametrize("own", ["before", "after", "never"])
+def test_a_mayday_the_carriers_copy_reads_badly(rig, own):
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(A, t, cid="a1", text="", status="pending", transcript_pending="station")
+    assert rig.fm(B, t, cid="b1", text="", status="pending", transcript_pending="station").act == JOIN
+    bad = {"id": "a1", "text": "may they", "status": "done", "fill": True}
+    if own == "before":
+        rig.send(A, "retext", bad)
+    got = rig.send(B, "retext", {"id": "b1", **CRY})
+    assert (got.act, got.kind, got.data["id"], got.data["text"], got.data["fill"]) == (APPLY, "retext", "a1", CRY["text"], True)
+    if own == "after":
+        assert rig.send(A, "retext", bad).act == APPLY
+    assert rig.send(B, "retext", {"id": "b1", **CRY}).act == JOIN
+
+
+def test_a_mayday_in_the_event_that_joins(rig):
+    t = rig.now
+    rig.now = t + 4
+    rig.fm(A, t, cid="a1", text="may they")
+    got = rig.fm(B, t, cid="b1", text="mayday")
+    assert (got.act, got.kind, got.data["id"], got.data["text"]) == (APPLY, "retext", "a1", "mayday")
+    got = rig.fm(B, t, cid="b1", text="mayday")
+    assert got.act == JOIN
+
+
+def test_the_words_of_an_alarm_come_from_the_alarms_rule():
+    asked = []
+    c = Choice(MonitorDb(":memory:"), lambda: A, distress=lambda text: asked.append(text) or "help" in text)
+    c.set(FG, A, now=T0)
+    d = {"id": "b1", "source": "Test 1", "start": T0 + 9, "end": T0 + 12, "text": "send help"}
+    assert c.decide(B, "traffic", d, T0 + 9, T0 + 20).act == APPLY and asked
+
+
+def test_old_rows_go_with_one_statement(rig):
+    for i in range(50):
+        rig.fm(A, rig.now - 300 + 5 * i, cid=f"a{i}")
+    rig.now += 25 * 3600
+    write, n = rig.c._write, []
+    rig.c._write = lambda *a: n.append(a[0]) or write(*a)
+    rig.c.step(rig.views, rig.now)
+    assert len(n) == 1 and not rig.c._recs
+    assert rig.db.db.execute(f"SELECT count(*) FROM {mod.TABLE}").fetchone() == (0,)
+
+
+def test_two_hours_of_flapping_keep_a_short_table(rig):
+    for i in range(480):
+        rig.views = {A: BROKEN if i % 2 else up(), B: up() if i % 2 else BROKEN}
+        rig.tick(15, every=5)
+    u = rig.c._units[FG]
+    assert len(u["holes"]) <= mod.HOLES_N + 1 and len(u["line"]) <= mod.LINE_N
+    assert len(rig.db.get(mod.KEY)) < 120_000
+    assert rig.fm(B, rig.now - 7000, cid="old").act == APPLY    # (what was folded still counts as a gap)
+
+
+def test_far_apart_holes_are_capped():
+    u = {"line": [{"at": 0.0}], "holes": [{"from": 100.0 * i, "to": 100.0 * i + 5, "who": (A, B, None)[i % 3]} for i in range(200)]}
+    u["holes"].append({"from": 30000.0, "to": None, "who": A})
+    had = [dict(h) for h in u["holes"]]
+    mod._tidy(u)
+    assert len(u["holes"]) == mod.HOLES_N and u["holes"][-1]["to"] is None
+    for h in had:                                               # (never less than before)
+        assert any(x["who"] in (None, h["who"]) and x["from"] <= h["from"] and (x["to"] is None or x["to"] >= (h["to"] or 0)) for x in u["holes"])
+
+
+@pytest.mark.parametrize("dies", ["before it is applied", "before done()", "before the ack"])
+@pytest.mark.parametrize("kind", ["page", "alarm"])
+def test_a_hub_that_dies_on_the_way_alerts_once(rig, kind, dies):
+    """The new hub gets the other station's copy first."""
+    t, app = rig.now, []
+    d = {"start": t, "end": t + 20, "emergency": True, "radio_id": "7", "source": "Test 1", "label": "Test Page", "tones": TONES}
+    rig.now = t + 30
+
+    def take(station, cid):
+        got = rig.c.decide(station, kind, {**d, "id": cid}, t, rig.now)
+        return [got] if got.act == APPLY else []
+    (got,) = take(A, "a1")
+    if dies != "before it is applied":
+        app.append(got.data["id"])
+    if dies == "before the ack":
+        rig.c.done(got)
+    rig.make()
+    rig.c.step(rig.views, rig.now)
+    for x in rig.c.due(rig.now):
+        app.append(x.data["id"])
+        rig.c.done(x)
+    for station, cid in ((B, "b1"), (A, "a1")):
+        for x in take(station, cid):
+            app.append(x.data["id"])
+            rig.c.done(x)
+    app += [x.data["id"] for x in rig.tick(20)]
+    assert set(app) == {"a1"}                                   # (the same id: the app has it)
+
+
+def test_what_follows_a_kept_page_survives_a_hub_that_dies(rig):
+    t = rig.now
+    rig.now = t + 25
+    rig.page(B, t, cid="b1")
+    rig.send(B, "page_text", {"id": "b1", "status": "done", "raw": "words"})
+    rig.now = t + 28
+    first = next(iter(rig.c.due(rig.now)))
+    rig.c.done(first)
+    rig.make()                                                  # the page is out, its words aren't
+    assert ("page_text", "b1") in [(d.kind, d.data["id"]) for d in rig.tick(3)]
+    assert rig.tick(20) == [] and not rig.db.db.execute(f"SELECT 1 FROM {mod.TABLE} WHERE kind = 'kept'").fetchall()
+
+
 # -- everything at once ------------------------------------------------------------------------------------------------------------
 
 def checked(rows: list[dict]) -> tuple:
     n, bad, waits = sim.total(rows)
     print("\n" + sim.shown(n, waits))
-    for k in ("pages lost", "pages twice", "buttons lost", "buttons twice", "twice"):
+    for k in ("pages lost", "pages twice", "page words lost", "buttons lost", "buttons twice", "maydays lost", "maydays twice"):
         assert n[k] == 0, k
+    assert n["twice"] <= n["crashes"] / 50                      # (only a hub that died between applying one and done())
     return n, bad, waits
 
 
 def test_two_stations_with_everything_that_goes_wrong():
     n, _bad, waits = checked([sim.run(i) for i in range(12)])
-    assert n["moves"] > 20 and n["pages"] > 200 and n["in an outage"] > 100
+    assert n["moves"] > 20 and n["crashes"] > 20 and n["maydays"] > 20 and n["pages"] > 200 and n["in an outage"] > 100
     assert n["the carrier's lost"] <= 0.001 * n["said"]         # (a short one, inside an event whose rest was there)
 
 
 def test_without_a_takeover_an_outage_that_shows_loses_nothing():
-    n, bad, waits = checked([sim.run(i, takeovers=False) for i in range(20, 30)])
+    n, bad, waits = checked([sim.run(i, takeovers=False, crashes=False) for i in range(20, 30)])
     assert n["in an outage"] > 50 and n["in an outage, lost"] == 0 and bad == []
     assert waits[len(waits) // 2] < 60 and waits[-1] < 300
 
 
 def test_two_healthy_stations():
-    n, bad, _waits = checked([sim.run(i, faults=False, takeovers=False, deaf=0.0) for i in range(6)])
+    n, bad, _waits = checked([sim.run(i, faults=False, takeovers=False, deaf=0.0, crashes=False) for i in range(6)])
     assert n["only the standby heard"] == n["heard by nobody"] == 0 and bad == []
