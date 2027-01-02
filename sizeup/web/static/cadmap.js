@@ -27,7 +27,8 @@
 //                 estimated place (a rig really seen is drawn over such a mark). A stale fix is never in any mark: it
 //                 keeps its own age, and lying on another rig it is drawn full with its code and age beside it. A mark
 //                 covers another, a drawn rig or a call's pin: set below what it would touch (MARK_GAP; PIN_GAP under a pin),
-//                 live marks placed first; no drawn rig is moved.
+//                 live marks placed first; no drawn rig is moved, and a moving one pushes nothing. A firehouse's mark
+//                 stays beside its icon (HOUSE_PX; the pin's words give way). Set TETHER_PX off: a thin line to its place.
 //                 Worked out on a new state and on
 //                 zoomend, never on the frames.
 //   in quarters   (the firehouse's own point, or a live fix the hub says is in quarters: the marker's "quarters", only
@@ -110,6 +111,8 @@ window.CadMap = (() => {
   const MARK_AT = [-18, 0];            // the mark of the rigs still in quarters, its right end left of the firehouse's icon
   const PIN_R = 8, PIN_GAP = 6;        // a call's pin: its dot's radius, and a mark that would touch it this far under it
   const MARK_GAP = 4;                  // a mark set below what it would touch, this far under it
+  const HOUSE_PX = 40;                 // a firehouse's mark never farther than this from its icon
+  const TETHER_PX = 24;                // a mark set farther than this from its place gets a thin line to it
   const STILL_MS = 2;                  // a live fix this slow is standing (else never in a mark)
   // which status a mark takes: by the hub's look, the most urgent first
   const URGENCY = { dispatched: 0, responding: 1, onscene: 2, available: 3, oos: 4 };
@@ -195,6 +198,8 @@ window.CadMap = (() => {
     const incs = (typeof cad !== "undefined" && cad && cad.state && cad.state.incidents) || [];
     return incs.some((i) => i.id === m.incident_id && (i.assignments || []).some((a) => a.name === m.unit && !a.cleared_at && a.unconfirmed));
   }
+  // a rig drawn on the move: a live fix with speed, an estimate on its way (never pushes a mark: it passes)
+  const moving = (rec) => (rec.m.place === "position" ? rec.m.speed >= STILL_MS : !!(rec.m.est && rec.moving));
   // the words of a mark for these codes, the first the one to show: "E1", "E1 · L1", from three "E1 +2"
   const markWords = (codes) => (codes.length < 3 ? codes.join(" · ") : `${codes[0]} +${codes.length - 1}`);
   // s left of an active rig's FRESH_S since its status changed (0: not fresh); the hub's status_at, on the hub's clock
@@ -1344,12 +1349,18 @@ window.CadMap = (() => {
         e.style.setProperty("--c", st.bg || "#9AA3AD");
         // a span a rig (a reminder flashes the mark whichever it is for: reminders.js), the words on the first one or two
         const words = markWords(order.map((m) => m.unit));
-        e.replaceChildren(...order.map((m, i) => {
-          const n = h("span", "code", i === 0 ? (order.length > 2 ? words : m.unit) : i === 1 && order.length === 2 ? ` · ${m.unit}` : "");
+        // each span ends with its own rig's code (reminders.js adds "6 min" at its end): from three, "+2" after the
+        // first's, and the others' codes shown only with their minutes (cadmap.css .who)
+        const codes = order.map((m, i) => {
+          const named = i === 0 || order.length === 2;
+          const n = h("span", "code", named ? `${i ? " · " : ""}${m.unit}` : "");
+          if (!named) n.append(h("span", "who", ` · ${m.unit}`));
           n.dataset.remUnit = m.unit;
-          n.dataset.remChip = "age";                      // a due reminder's minutes, and the rig's code (cadmap.css)
+          n.dataset.remChip = "age";
           return n;
-        }));
+        });
+        if (order.length > 2) codes.splice(1, 0, h("span", "more", ` +${order.length - 1}`));
+        e.replaceChildren(...codes);
         e.title = title;
         e.setAttribute("aria-label", title.replace(/\n/g, ", "));
         rec.words = words;
@@ -1376,14 +1387,14 @@ window.CadMap = (() => {
           continue;
         }
         if (rec.size === "dot") {                             // an obstacle; its code to the right when it opens
-          items.push({ box: [x - 6, y - 6, x + 6, y + 6] });
+          items.push({ box: [x - 6, y - 6, x + 6, y + 6], moving: moving(rec) });
           if (rec.lblAt !== "r") { rec.lblAt = "r"; rec.lbl.className = "lbl"; rec.lbl.style.setProperty("--dy", "0px"); }
           continue;
         }
         const [L, W] = vehPx(rec.icon, ppm, far);
         if (rec.lblAt === "none") { rec.lblAt = ""; rec.lbl.className = "lbl"; }   // shown while it is measured
         const hx = (L * rec.as + W * rec.ac) / 2, hy = (L * rec.ac + W * rec.as) / 2;
-        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], w: rec.lbl.offsetWidth || rec.chars * CH + 8, ht: rec.lbl.offsetHeight || LH,
+        items.push({ rec, x, y, hx, hy, box: [x - hx, y - hy, x + hx, y + hy], moving: moving(rec), w: rec.lbl.offsetWidth || rec.chars * CH + 8, ht: rec.lbl.offsetHeight || LH,
                      pri: rec.over ? -1 : rec.pri, must: rec.over || rec.pri < 2,
                      parts: rec.m.spot && window.StreetPark ? StreetPark.boxes(x, y, L, W, rec.rot) : null });
       }
@@ -1402,7 +1413,7 @@ window.CadMap = (() => {
         }
         for (const rec of this.pins.values()) {
           const box = this.pinWords(rec);
-          if (box) items.push({ box });
+          if (box) items.push({ box, words: true });
         }
       }
       items.push(...this.placeMarks(items, CH, LH));          // the marks: clear of all that, then obstacles for the codes
@@ -1445,15 +1456,22 @@ window.CadMap = (() => {
       return [x, y, x + r.width, y + r.height];
     }
 
-    // #1752: no mark covers another, a drawn rig or a call's pin. Each at its place; one that would touch something is set
-    // below it, then below the next (MARK_GAP), live ones placed first, then the others in board order. Below a pin: centred
-    // on it, PIN_GAP under its dot. A label moves, never a vehicle. taken: the drawn rigs' boxes. The boxes the marks take.
+    // #1752: no mark covers another, a standing rig or a call's pin (a moving rig passes under: it pushes nothing). Each at
+    // its place; one that would touch something is set below it, then below the next (MARK_GAP), live ones placed first,
+    // then the others in board order. A call's mark under a pin: centred on it, PIN_GAP under its dot. A firehouse's
+    // mark stays with its firehouse: only straight down or further left, within HOUSE_PX of the icon, and if the pins'
+    // words leave no such place, they are not shown. Farther than TETHER_PX from its place: a thin line to it. A label
+    // moves, never a vehicle. taken: what is drawn. The boxes the marks take.
     placeMarks(taken, CH, LH) {
-      const pins = [], boxes = [];
+      const pins = [], boxes = [], words = [], tethered = [];
       for (const rec of this.pins.values()) {
+        const kids = [...rec.el.children], dot = kids.find((c) => c.className === "dot"), lbl = kids.find((c) => c.className === "lbl");
+        if (lbl) lbl.style.visibility = "";
         try {
-          const at = this.map.project(rec.marker.getLngLat()), dot = [...rec.el.children].find((c) => c.className === "dot");
+          const at = this.map.project(rec.marker.getLngLat());
           pins.push({ x: at.x, y: at.y, r: (dot && dot.offsetHeight / 2) || PIN_R });
+          const box = this.pinWords(rec);
+          if (box) words.push({ box, lbl });
         } catch (_) { /* */ }
       }
       const order = new Map((this.drawn || []).map((m, i) => [m.unit, i]));
@@ -1464,21 +1482,52 @@ window.CadMap = (() => {
         const w = rec.el.offsetWidth || (rec.words || "").length * CH + 10, ht = rec.el.offsetHeight || LH + 4;
         const station = rec.el.classList.contains("at-station");
         const x0 = p.x + (station ? MARK_AT[0] - w : -w / 2), y0 = p.y - ht / 2;
+        const meets = (x, y, b) => x < b[2] && b[0] < x + w && y < b[3] && b[1] < y + ht;
+        const drawn = [...boxes, ...taken.filter((t) => !t.moving && !t.words)].flatMap((t) => t.parts || [t.box]);
+        const pinBoxes = pins.map((q) => [q.x - q.r, q.y - q.r, q.x + q.r, q.y + q.r]);
         let x = x0, y = y0;
-        for (let n = 0; n < 40; n++) {
-          const pin = pins.find((q) => Math.hypot(Math.max(x - q.x, 0, q.x - x - w), Math.max(y - q.y, 0, q.y - y - ht)) <= q.r);
-          if (pin) { x = pin.x - w / 2; y = pin.y + pin.r + PIN_GAP; continue; }
-          const hit = [...boxes, ...taken].flatMap((t) => t.parts || [t.box])
-            .find((b) => x < b[2] && b[0] < x + w && y < b[3] && b[1] < y + ht);
-          if (!hit) break;
-          y = hit[3] + MARK_GAP;
+        if (station) {
+          const near = (ax, ay) => Math.hypot(Math.max(ax - p.x, 0, p.x - ax - w), Math.max(ay - p.y, 0, p.y - ay - ht)) <= HOUSE_PX;
+          const spot = (blocks) => {                       // the nearest free place: its own, straight down, or further left
+            const free = ([ax, ay]) => near(ax, ay) && !blocks.some((b) => meets(ax, ay, b));
+            return [[x0, y0], ...blocks.map((b) => [x0, b[3] + MARK_GAP]), ...blocks.map((b) => [b[0] - MARK_GAP - w, y0])]
+              .filter(([ax, ay]) => ax <= x0 && ay >= y0 && free([ax, ay]))
+              .sort((a, b) => Math.hypot(a[0] - x0, a[1] - y0) - Math.hypot(b[0] - x0, b[1] - y0))[0];
+          };
+          const blocks = [...drawn, ...pinBoxes];
+          [x, y] = spot([...blocks, ...words.map((t) => t.box)]) || spot(blocks) || [x0, y0];
+        } else {
+          for (let n = 0; n < 40; n++) {
+            const pin = pins.find((q) => Math.hypot(Math.max(x - q.x, 0, q.x - x - w), Math.max(y - q.y, 0, q.y - y - ht)) <= q.r);
+            if (pin) { x = pin.x - w / 2; y = pin.y + pin.r + PIN_GAP; continue; }
+            const hit = [...drawn, ...words.map((t) => t.box)].find((b) => meets(x, y, b));
+            if (!hit) break;
+            y = hit[3] + MARK_GAP;
+          }
         }
+        for (const t of words) if (t.lbl && meets(x, y, t.box)) t.lbl.style.visibility = "hidden";   // they give way
         const moved = x !== x0 || y !== y0;
         const off = moved ? [Math.round(x + (station ? w : w / 2) - p.x), Math.round(y + ht / 2 - p.y)] : station ? MARK_AT : [0, 0];
         if (String(rec.off) !== String(off)) { rec.off = off; rec.marker.setOffset(off); }
+        const far = Math.hypot(x0 - x, y0 - y);
+        this.tether(rec, w, ht, x0 - x, y0 - y);
+        if (far > TETHER_PX) tethered.push({ far, el: rec.el });
         boxes.push({ box: [x, y, x + w, y + ht] });
       }
+      // a farther mark's line passes under a nearer mark: the nearer one above it (cadmap.css --z)
+      tethered.sort((a, b) => a.far - b.far).forEach((t, i) => t.el.style.setProperty("--z", Math.max(1, 3 - i)));
       return boxes;
+    }
+    // the thin line from a mark set far from its place (dx, dy: from where it is to where it was), in its border's color
+    tether(rec, w, ht, dx, dy) {
+      const dist = Math.hypot(dx, dy), old = [...rec.el.children].find((c) => c.className === "tether");
+      if (dist <= TETHER_PX) { if (old) old.remove(); return; }
+      const line = old || h("i", "tether"), t = Math.min(1, w / 2 / (Math.abs(dx) || 1e-9), ht / 2 / (Math.abs(dy) || 1e-9));
+      line.style.setProperty("--x", `${Math.round(w / 2 + t * dx)}px`);
+      line.style.setProperty("--y", `${Math.round(ht / 2 + t * dy)}px`);
+      line.style.setProperty("--len", `${Math.round(dist * (1 - t))}px`);
+      line.style.setProperty("--turn", `${Math.round((Math.atan2(dy, dx) * 180) / Math.PI)}deg`);
+      if (!old) rec.el.append(line);
     }
 
     // #1752: a rig in a row has its code written along the vehicle, ahead of its nose, read left to right or bottom to

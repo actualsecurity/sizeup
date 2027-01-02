@@ -1514,7 +1514,7 @@
   button.rem-chip::after { content: ""; position: absolute; inset: calc(-1 * var(--s-1)); }
   button.rem-chip:hover { filter: brightness(1.1); }
   .cm-group:has([data-rem]):not(.talking) { outline: 2px solid var(--warn); outline-offset: 1px; animation: rempulse 2s ease-in-out infinite; }
-  .cm-group .rem-chip { margin-inline-start: var(--s-0); padding-inline: var(--s-0); font: inherit; }
+  .cm-group .rem-chip { margin-inline-start: 1ch; padding-inline: var(--s-0); font: inherit; }   /* not "E636 min" */
   .cm-rig .lbl .rem-chip { margin-inline-start: var(--s-0); padding-inline: var(--s-0); font: inherit; }
   @media (prefers-reduced-motion: reduce) {
     [data-rem], [data-rem] .lbl, .cm-group { animation: none !important; }

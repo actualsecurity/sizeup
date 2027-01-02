@@ -191,7 +191,12 @@
     border-radius: var(--radius-s); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7); cursor: pointer; white-space: nowrap; }
   .cm-group:hover { background: var(--panel); border-color: var(--c, var(--dim)); filter: brightness(1.15); }
   .cm-group .code { white-space: pre; }
-  .cm-group .code:empty[data-rem]::before { content: " " attr(data-rem-unit); }   /* a reminder's rig not among the words */
+  .cm-group .code:not([data-rem]) .who { display: none; }   /* a rig not among the words: named with its reminder */
+  /* a mark set far from its place: a thin line back to it (cadmap.js tether; the offsets from its border box) */
+  .cm-group .tether { position: absolute; inset-block-start: calc(var(--y) - 2px); inset-inline-start: calc(var(--x) - 2px);
+    inline-size: var(--len); block-size: var(--bw); background: var(--c, var(--dim)); transform-origin: 0 0;
+    transform: rotate(var(--turn)); pointer-events: none; }
+  .cm-group:has(> .tether) { z-index: var(--z, 3); }   /* its line passes under the marks and rigs between */
   .cm-group.other { opacity: 0.55; }
   .cm-group.followed { outline: 2px solid var(--text); outline-offset: 2px; }
   .cm-group.hl { z-index: 5; outline: 3px solid var(--text); outline-offset: 3px; }
