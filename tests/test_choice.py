@@ -1213,8 +1213,10 @@ def test_given_again_is_the_same_again(rig):
     assert (again.data["id"], again.data["emergency"], again.maybe) == (got.data["id"], got.data["emergency"], got.maybe)
 
 
-def test_two_alarms_under_one_id_wait_for_each_other():
-    assert sequence(91732, True) == []
+@pytest.mark.parametrize("seed", [91732, 101259, 127327])
+def test_sequences_that_lost_one(seed):
+    """Two stations' alarms under one id, and a mayday whose done() was refused and that came again."""
+    assert sequence(seed, True) == []
 
 
 # -- short sequences, in any order -----------------------------------------------------------------------------------------------

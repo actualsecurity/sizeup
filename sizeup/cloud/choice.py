@@ -1185,6 +1185,9 @@ class Choice:
             took = station == self.primary() or not data.get("fill") and any(
                 m["station"] == station for u in self._units.values() for m in u["line"])
             return Decision(APPLY if took else DROP, station, kind, data, audio, why="" if took else "its clip isn't here")
+        if rec.calls and rec.mayday and rec.mayday[2:4] == [station, cid]:
+            self._touch(rec)                                    # (given before, and nobody said how it went)
+            rec.mayday, rec.calls = rec.calls[0], None
         d = Decision(APPLY, station, kind, data if rec.id == cid else {**data, "id": rec.id}, audio, rec.id, rec.unit,
                      cid=str(cid), _rec=rec)
         mine = rec.slots.get("body", station) == station
@@ -1272,9 +1275,6 @@ class Choice:
         if given == self._round or now < at and (tries or rec.waits and self._state.get(
                 (rec.unit, rec.slots.get("body")), (None,))[0] is not False):
             return None
-        if rec.calls and rec.mayday and rec.mayday[2:4] == [ev.station, ev.cid]:
-            self._touch(rec)                                    # (given before, and nobody said how it went)
-            rec.mayday, rec.calls = rec.calls[0], None
         d = self._after(ev.station, kind, data, ev.audio if data == ev.data else None, now, last=at > 0)
         if d.act != APPLY:
             if d.act != KEEP:
